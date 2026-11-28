@@ -993,6 +993,19 @@ def create_patrol(factory, *, project_id: str, actor_id: str, body) -> dict[str,
     return patrol_service.create_patrol(
         factory, project_id=project_id, actor_id=actor_id, body=body
     )
+def _paginate_diagnosis_payload(
+    ref: str, payload: Any, *, offset: int = 0, limit: int = 14000
+) -> dict[str, Any]:
+    text = json.dumps(payload, ensure_ascii=False, indent=2, default=str)
+    safe_offset = max(0, int(offset or 0))
+    safe_limit = max(1000, min(20000, int(limit or 14000)))
+    return {
+        "reference": ref if not safe_offset else f"{ref}@{safe_offset}",
+        "offset": safe_offset,
+        "total_characters": len(text),
+        "truncated": safe_offset + safe_limit < len(text),
+        "content": text[safe_offset : safe_offset + safe_limit],
+    }
 
 
 def read_diagnosis_evidence_slice(
@@ -1003,12 +1016,23 @@ def read_diagnosis_evidence_slice(
     ref: str,
     offset: int = 0,
     limit: int = 14000,
+    status_filter: str | None = None,
+    error_category_filter: str | None = None,
 ) -> dict[str, Any]:
     """Return bounded, paginated diagnosis evidence for runtime-service eval_diagnosis."""
+    from platform_api.modules.evaluation.diagnosis_cleaner import sanitize_structured
+
     detail = get_run_detail(factory, project_id=project_id, run_id=run_id)
     if ref == "overview":
         payload = {"run": detail["run"], "case_count": len(detail["cases"])}
     elif ref == "list_cases":
+        cases = detail["cases"]
+        if status_filter:
+            cases = [c for c in cases if c.get("status") == status_filter]
+        if error_category_filter:
+            cases = [
+                c for c in cases if c.get("error_category") == error_category_filter
+            ]
         payload = [
             {
                 "case_key": c["case_key"],
@@ -1017,9 +1041,10 @@ def read_diagnosis_evidence_slice(
                 "rule_passed": c["rule_passed"],
                 "overall_score": c["overall_score"],
                 "ttft_ms": c["ttft_ms"],
+                "duration_ms": c["duration_ms"],
                 "error_category": c["error_category"],
             }
-            for c in detail["cases"][:500]
+            for c in cases[:500]
         ]
     elif ref.startswith("case:"):
         key = ref.removeprefix("case:")
@@ -1028,17 +1053,160 @@ def read_diagnosis_evidence_slice(
             raise NotFoundError(
                 code="eval_case_not_found", message="未找到该用例证据。"
             )
-        payload = matches
+        payload, _ = sanitize_structured(matches, max_chars=2400)
     else:
         raise BadRequestError(code="eval_ref_invalid", message="不支持的证据引用。")
-    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    return _paginate_diagnosis_payload(ref, payload, offset=offset, limit=limit)
+
+
+def get_diagnosis_cluster(factory, *, project_id: str, run_id: str) -> dict[str, Any]:
+    """Aggregate global failure distribution, error tools, and latency/token outliers."""
+    from platform_api.modules.evaluation.diagnosis_cleaner import cluster_run_failures
+
+    detail = get_run_detail(factory, project_id=project_id, run_id=run_id)
+    return cluster_run_failures(detail["run"], detail["cases"])
+
+
+def get_diagnosis_compare(
+    factory, *, project_id: str, baseline_run_id: str, candidate_run_id: str
+) -> dict[str, Any]:
+    """Return compact baseline-vs-candidate delta summary for diagnosis discussion."""
+    full = compare_runs(
+        factory,
+        project_id=project_id,
+        baseline_id=baseline_run_id,
+        candidate_id=candidate_run_id,
+    )
+
+    def _compact_case(item: dict[str, Any]) -> dict[str, Any]:
+        b = item.get("baseline") or {}
+        c = item.get("candidate") or {}
+        return {
+            "case_key": item.get("case_key"),
+            "attempt_idx": item.get("attempt_idx"),
+            "baseline_status": item.get("baseline_status"),
+            "candidate_status": item.get("candidate_status"),
+            "baseline_score": item.get("baseline_score"),
+            "candidate_score": item.get("candidate_score"),
+            "baseline_ttft_ms": item.get("baseline_ttft_ms"),
+            "candidate_ttft_ms": item.get("candidate_ttft_ms"),
+            "baseline_duration_ms": item.get("baseline_duration_ms"),
+            "candidate_duration_ms": item.get("candidate_duration_ms"),
+            "baseline_error": b.get("error_category"),
+            "candidate_error": c.get("error_category"),
+            "candidate_failed_metrics": [
+                m.get("name")
+                for m in (c.get("metrics") or [])
+                if isinstance(m, dict) and m.get("passed") is False
+            ],
+        }
+
     return {
-        "reference": ref if not offset else f"{ref}@{offset}",
-        "offset": offset,
-        "total_characters": len(text),
-        "truncated": offset + limit < len(text),
-        "content": text[offset : offset + limit],
+        "compatible": full["compatible"],
+        "counts": full["counts"],
+        "baseline": {
+            "id": full["baseline"]["id"],
+            "version_id": full["baseline"]["version_id"],
+            "target_graph_id": full["baseline"]["target_graph_id"],
+            "target_model_id": full["baseline"]["target_model_id"],
+            "summary_metrics": full["baseline"].get("summary_metrics"),
+        },
+        "candidate": {
+            "id": full["candidate"]["id"],
+            "version_id": full["candidate"]["version_id"],
+            "target_graph_id": full["candidate"]["target_graph_id"],
+            "target_model_id": full["candidate"]["target_model_id"],
+            "summary_metrics": full["candidate"].get("summary_metrics"),
+        },
+        "regressed": [_compact_case(x) for x in full["regressed"][:25]],
+        "improved": [_compact_case(x) for x in full["improved"][:25]],
     }
+
+
+def get_diagnosis_history(
+    factory, *, project_id: str, run_id_or_suite_id: str, limit: int = 10
+) -> dict[str, Any]:
+    """List recent evaluation runs for the suite resolved from run_id or suite_id."""
+    suite_id = run_id_or_suite_id
+    with session_scope(factory) as session:
+        run = session.get(EvalRun, run_id_or_suite_id)
+        if run is not None:
+            if run.owner_project_id != project_id:
+                raise NotFoundError(
+                    code="eval_run_not_found", message="评测运行记录不存在。"
+                )
+            suite_id = run.suite_id
+    runs_resp = list_runs(factory, project_id=project_id, suite_id=suite_id)
+    capped = max(1, min(20, int(limit or 10)))
+    items = [
+        {
+            "run_id": r["id"],
+            "status": r["status"],
+            "version_num": r.get("version_num"),
+            "target_graph_id": r.get("target_graph_id"),
+            "target_model_name": r.get("target_model_name"),
+            "trigger_type": r.get("trigger_type"),
+            "created_at": r.get("created_at"),
+            "overall_score": (r.get("summary_metrics") or {}).get("overall_score"),
+            "tsr_pass_at_1": (r.get("summary_metrics") or {}).get("tsr_pass_at_1"),
+            "ttft_p95": ((r.get("summary_metrics") or {}).get("ttft_ms") or {}).get(
+                "p95"
+            ),
+            "loop_rate": (r.get("summary_metrics") or {}).get("loop_rate"),
+            "total_cost_usd": (r.get("summary_metrics") or {}).get("total_cost_usd"),
+        }
+        for r in runs_resp["items"][:capped]
+    ]
+    return {"suite_id": suite_id, "items": items}
+
+
+def get_diagnosis_case_context(
+    factory, *, project_id: str, run_id: str, case_key: str = ""
+) -> dict[str, Any]:
+    """Return frozen case definitions and target graph real available tools (read-only audit)."""
+    with session_scope(factory) as session:
+        run = session.get(EvalRun, run_id)
+        if run is None or run.owner_project_id != project_id:
+            raise NotFoundError(
+                code="eval_run_not_found", message="评测运行记录不存在。"
+            )
+        ver = session.get(EvalSuiteVersion, run.version_id)
+        frozen = (
+            ver.frozen_cases_json
+            if ver and isinstance(ver.frozen_cases_json, list)
+            else []
+        )
+        if case_key:
+            selected = [
+                c
+                for c in frozen
+                if isinstance(c, dict) and c.get("case_key") == case_key
+            ]
+            if not selected:
+                raise NotFoundError(
+                    code="eval_case_not_found",
+                    message=f"未找到考题 {case_key} 的冻结定义。",
+                )
+        else:
+            selected = [
+                {
+                    "case_key": c.get("case_key"),
+                    "split": c.get("split"),
+                    "metrics": c.get("metrics"),
+                    "has_simulation": bool(c.get("simulation")),
+                }
+                for c in frozen[:100]
+                if isinstance(c, dict)
+            ]
+        graph_id = run.target_graph_id
+        return {
+            "run_id": run.id,
+            "suite_id": run.suite_id,
+            "version_num": ver.version_num if ver else None,
+            "target_graph_id": graph_id,
+            "target_graph_tools": GRAPH_KNOWN_TOOLS.get(graph_id, []),
+            "cases": selected,
+        }
 
 
 COPILOT_KNOWN_METRICS: frozenset[str] = frozenset(

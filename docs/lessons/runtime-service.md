@@ -5,6 +5,24 @@
 
 ---
 
+## [坑] LangGraph `ToolNode(handle_tool_error=True)` 不拦截原生 Python 异常
+
+- **场景：** 为 `eval_diagnosis` / `eval_copilot` 等工具节点配置 `handle_tool_error=True`，期望工具内部输入校验失败时能把错误文本喂回模型自纠。
+- **错误：** 工具函数（如 `safe_calculate`）直接抛出 `ValueError`、`SyntaxError`、`ZeroDivisionError` 或 `TypeError`；`ToolNode` 默认只捕获 `ToolException`，原生异常会直接击穿整条 Graph 并触发 `runtime.execution_failed`。
+- **正确：** 在可预期用户输入或参数错误的工具实现中，显式捕获校验异常并转换为 `langchain_core.tools.ToolException` 抛出，确保 `handle_tool_error=True` 正常接管并把错误信息回传给模型重试。
+- **日期：** 2026-11-29，用户批准沉淀；证据见[专题 11：AI 诊断分析师能力升级](../projects/20261128-independent-eval-platform/11-eval-diagnosis-skills-and-trace-analysis.md)。
+
+---
+
+## [坑] 远程 MLflow 串行查询叠加默认超时会拖垮内网工具链
+
+- **场景：** `eval_diagnosis` 通过 `platform-api` 内网桥批量拉取多条 `trace_ids` 的 MLflow Trace 骨架进行多 Case 对比或聚类。
+- **错误：** 在 `platform-api` 路由中串行逐条请求 `runtime-service` 的 MLflow 查询接口（单条远程查询约 6.7s），叠加 `eval_shared` 默认短超时，3 条 Trace 即触发 `ReadTimeout` 并阻断诊断。
+- **正确：** 在控制面内网桥（如 `studio_router.py`）使用 `asyncio.gather` 并发拉取多条 Trace，并将诊断类内网调用超时放宽至 `30s`，同时在 `runtime-service` 侧控制单项目 Experiment 查找上限与单次查询超时（`12s`）。
+- **日期：** 2026-11-29，用户批准沉淀；证据见[专题 11：AI 诊断分析师能力升级](../projects/20261128-independent-eval-platform/11-eval-diagnosis-skills-and-trace-analysis.md)。
+
+---
+
 ## [坑] 缓存实验检查器超出题目要求会误报质量失败
 
 - **场景：** 对真实多轮 Agent 任务检查当前偏好和数值答案。

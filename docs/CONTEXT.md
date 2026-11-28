@@ -18,7 +18,7 @@ Task23当前批准的双机迁移、单并发连续容量及合并后联合读�
 
 用户于2026-11-21批准沉淀OOM经验：Runtime内部CHAIN采集去重写入本仓经验库；有界取证、软内存阈值与Loki标签治理写入关联EvalFlow经验库，索引已更新。该知识提交仅文档；随后Task22的正式加载与生产验收单独留证。
 
-> **最后更新：** 2026-11-28（完成独立评测中台[专题 10](projects/20261128-independent-eval-platform/10-scheduled-patrol-and-alerting.md) 定时巡检调度与退化告警闭环：数据库迁移 `20261128_0018`、控制面 CRUD/trigger/cron-preview 与 HMAC 调度告警桥、`eval-runner` 轻量 Cron Tick 与 `Forbid` 防重入/基线退化判定、前端「定时巡检」Tab 与站内信联动；API 3 passed / Runner 17 passed / Web 9 套件 38 passed + `vue-tsc` + `vite build` 及两轮 `/browser` 全链路实测与 9 张截图留存通过，未部署生产）。
+> **最后更新：** 2026-11-29（完成独立评测中台[专题 11](projects/20261128-independent-eval-platform/11-eval-diagnosis-skills-and-trace-analysis.md) AI 诊断分析师能力升级与真实链路清洗分析：`runtime-service` 补齐 6 篇优化知识 Skills、`query_run_trace_spans` + `trace_cleaner.py` 脱敏去噪/折叠历史/Span 瀑布与 11 项只读工具、`platform-api` 新增 `diagnosis_cleaner.py`、并发 Trace 拉取与 6 个 HMAC 内部接口（免 Bearer 白名单）、`platform-web` 新增单题「🔬 深挖 Trace 诊断」/ PK 弹窗「🩺 AI 诊断分析 PK 退化」穿透与结构化优化行动卡一键复制；API 7 passed / Runtime 15 passed / Web 6 passed + `vue-tsc` + `vite build` 及三轮 `/browser` 真实大模型全链路复验与 5 张截图通过，未部署生产）。
 > **AI 读取规则：** 每次新会话开始前主动读此文件；改动完成后更新对应行。
 > **维护规则（渐进式快照）：**
 > - 「最近改动」只保留最新一条完整描述；新条目写入时将上一条折叠进「本月归并」
@@ -134,7 +134,7 @@ EvalFlow全链路专项在本仓仅追加通知同origin判定、旧评测工作
 
 ## 最近改动
 
-2026-11-28 | **定时巡检调度与平台告警闭环全栈交付（本地已验，未部署生产）**：Alembic 迁移 `20261128_0018` 补齐 `eval_patrol_schedules`（`target_agent_id`、`target_model_id`、`version_policy`、`case_keys_json`、`timezone`、`gate_config_json`、`next_run_at`、`last_status`、`consecutive_failures`）与 `eval_runs`（`trigger_type`、`patrol_schedule_id`）；控制面新增 `PATCH`/`DELETE`/`trigger`/`cron-preview` 与 HMAC `/internal/patrol-dispatch`、`/internal/patrol-report` 并复用 `NotificationService`（站内信 + `AlertGovernanceEngine` 防抖 + 飞书交互卡片/恢复通知）；`eval-runner` 新增 `patrol.py` 严格时区 Cron/Misfire 与相对基线退化判定及 `FOR UPDATE SKIP LOCKED` + `Forbid` 防重入周期调度；`platform-web` 新增「定时巡检」Tab 与配置弹窗及大厅巡检筛选标签。API 3 passed、Runner 17 passed、Web 9 套件 38 passed / `vue-tsc` / `vite build` 及两轮 `/browser` 实测（含真实 `*/1 * * * *` 后台自动触发与 🔔 站内信跳转）通过。
+2026-11-29 | **AI 诊断分析师 (`eval_diagnosis`) 全栈能力升级与真实链路清洗闭环（本地已验，未部署生产）**：在 `runtime-service` 为 `eval_diagnosis` 补齐 6 篇领域优化 Skills（链路分析/三层归因/Prompt 调优/Tool 契约与死循环/RAG 调优/TTFT 与缓存路由）、`/internal/threads/{thread_id}/runs/{run_id}/trace-spans` MLflow Span 清洗引擎（脱敏/去噪/跨轮重复 `messages` 折叠/瀑布流与循环段检测）、11 项只读分析工具（`analyze_run_failures`、`fetch_cleaned_agent_trace`、`fetch_agent_runtime_logs`、`inspect_case_definition_and_capabilities`、`compare_eval_runs`、`list_suite_run_history`、`calculate`、`emit_optimization_plan` 等），并将 `ToolCallLimitMiddleware` 调优为 `run_limit=48, exit_behavior="end"`；在 `platform-api` 落地 `diagnosis_cleaner.py`、并发多 Trace 拉取及 6 个免 Bearer 的 HMAC `/api/evaluation/internal/diagnosis-*` 接口；在 `platform-web` 实装单题与 PK 弹窗直达上下文穿透、4 项诊断快捷卡片及结构化「Agent 优化行动建议卡」渲染与一键复制。API 7 passed、Runtime 15 passed、Web 6 passed / `vue-tsc` / `vite build` 及三轮 `/browser` 真机全链路实测（`TC-11-01`–`TC-11-05` 全部通过并留存 5 张截图）通过。
 
 ## 近期评测基础
 
@@ -142,6 +142,7 @@ EvalFlow全链路专项在本仓仅追加通知同origin判定、旧评测工作
 
 ## 本月归并
 
+2026-11-28 | 完成定时巡检调度与平台告警闭环全栈交付（PG 迁移 `20261128_0018`、防重入 Cron Tick、退化判定与飞书/站内信联动）。
 2026-11-28 | 完成打擂任务大厅深度优化（安全删除、历史多维对比工坊、实时进度与终端增量日志流）。
 
 2026-11-28 | 完成 `RunResultsPanel.vue` 取证行内就地展开重构，消除跳底割裂。

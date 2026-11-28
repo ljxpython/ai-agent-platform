@@ -8,7 +8,10 @@ import MarkdownContent from "@/components/platform/MarkdownContent.vue";
 import StateBanner from "@/components/platform/StateBanner.vue";
 import StatusPill from "@/components/platform/StatusPill.vue";
 import ChatModelSelector from "@/modules/chat/components/ChatModelSelector.vue";
-import { useEvalExpertChat } from "@/modules/evaluation/composables/useEvalExpertChat";
+import {
+  useEvalExpertChat,
+  type OptimizationPlanCard,
+} from "@/modules/evaluation/composables/useEvalExpertChat";
 import type { CaseUpsertPayload } from "@/services/evaluation/studio";
 import { getActivePinia } from "pinia";
 import { useAuthStore } from "@/stores/auth";
@@ -19,6 +22,8 @@ const props = defineProps<{
   projectId: string;
   kind: "eval_copilot" | "eval_diagnosis";
   refId: string;
+  caseKey?: string;
+  baselineRunId?: string;
   defaultModelId: string;
   modelOptions?: Array<{ label: string; value: string; isBroken?: boolean }>;
   models?: RuntimeModelItem[];
@@ -108,46 +113,126 @@ const avatarSrc = computed(() =>
 const title = computed(() =>
   isCopilot.value
     ? "AI 出题专家 · Eval Copilot"
-    : "AI 白盒诊断专家 · Eval Diagnosis",
+    : "AI 诊断分析师 · Eval Diagnosis",
 );
 const subtitle = computed(() => {
-  const scope = props.refId ? `关联 ${props.refId.slice(0, 8)} · ` : "";
-  return isCopilot.value
-    ? `${scope}多轮出题 · 资料提取 · 试跑与闭环修复`
-    : `${scope}三层归因 · 瓶颈排查 · 改造建议`;
+  const scope = props.refId ? `关联 #${props.refId.slice(0, 8)} · ` : "";
+  if (isCopilot.value) {
+    return `${scope}多轮出题 · 资料提取 · 试跑与闭环修复`;
+  }
+  const caseScope = props.caseKey ? `用例 ${props.caseKey} · ` : "";
+  const cmpScope = props.baselineRunId
+    ? `对比基线 #${props.baselineRunId.slice(0, 8)} · `
+    : "";
+  return `${scope}${caseScope}${cmpScope}链路清洗 · 优化知识 · 讨论改造`;
 });
 
-const quickPrompts = computed(() =>
-  isCopilot.value
-    ? [
-        {
-          icon: "📝",
-          title: "设计多轮博弈 Case",
-          desc: "读取题库与工具清单并生成草稿",
-          text: `请先查看 suite_id=${props.refId} 现有考题与目标图工具清单，为我设计 1 道带动态追问的多轮博弈 Case 并写入草稿`,
-        },
-        {
-          icon: "🧪",
-          title: "巡检试跑与补建回归",
-          desc: "排查最近一次试跑失败原因",
-          text: `帮我检查 suite_id=${props.refId} 最近一次试跑或失败记录，指出可改进的考题或补建 1 道回归用例`,
-        },
-      ]
-    : [
-        {
-          icon: "🔍",
-          title: "三层白盒归因分析",
-          desc: "Data / Retrieval / Reasoning Gap",
-          text: `请读取 run_id=${props.refId} 的概览与失败用例证据，按 Data / Retrieval / Reasoning Gap 三层归因`,
-        },
-        {
-          icon: "⚡",
-          title: "耗时与工具瓶颈诊断",
-          desc: "定位 TTFT 偏高或工具调用异常",
-          text: `分析 run_id=${props.refId} 中 TTFT 偏高或工具调用异常的具体瓶颈并给出改造建议`,
-        },
-      ],
-);
+const quickPrompts = computed(() => {
+  if (isCopilot.value) {
+    return [
+      {
+        icon: "📝",
+        title: "设计多轮博弈 Case",
+        desc: "读取题库与工具清单并生成草稿",
+        text: `请先查看 suite_id=${props.refId} 现有考题与目标图工具清单，为我设计 1 道带动态追问的多轮博弈 Case 并写入草稿`,
+      },
+      {
+        icon: "🧪",
+        title: "巡检试跑与补建回归",
+        desc: "排查最近一次试跑失败原因",
+        text: `帮我检查 suite_id=${props.refId} 最近一次试跑或失败记录，指出可改进的考题或补建 1 道回归用例`,
+      },
+    ];
+  }
+  const focusCaseText = props.caseKey
+    ? `请对 run_id=${props.refId} 的用例 case_key=${props.caseKey} 调用 fetch_cleaned_agent_trace（waterfall）与 fetch_agent_runtime_logs 拉取脱敏清洗后的真实链路 Span 和运行日志，结合优化 Skill 给出具体 Agent 改造方案`
+    : `请先对 run_id=${props.refId} 调用 analyze_run_failures 做全局失败聚类，再挑选最典型失败用例调用 fetch_cleaned_agent_trace 获取清洗后的真实链路瀑布流，给出可落地的 Agent 优化建议`;
+  const compareText = props.baselineRunId
+    ? `请调用 compare_eval_runs 对比 baseline_run_id=${props.baselineRunId} 与 candidate_run_id=${props.refId}，定位退化原因与性能/Token变化，并给出针对性的 Agent 优化建议与权衡分析`
+    : `请调用 list_suite_run_history 查看 run_id=${props.refId} 所属评测集的近期走势，如有多场记录请对比最近一次变化并分析质量与成本趋势`;
+  return [
+    {
+      icon: "🔍",
+      title: "全局失败聚类与三层归因",
+      desc: "analyze_run_failures + 优化 Skill 诊断",
+      text: `请先读取诊断技能清单并调用 analyze_run_failures(run_id=${props.refId}) 做全局失败聚类，结合 read_evidence 区分 infra_error、考题配置误伤与三层能力 Gap，给出具体优化方案`,
+    },
+    {
+      icon: "🧵",
+      title: props.caseKey
+        ? `深挖 ${props.caseKey} 真实链路`
+        : "真实 Trace 瀑布与日志清洗诊断",
+      desc: "脱敏清洗 MLflow Span + 跨服务日志",
+      text: focusCaseText,
+    },
+    {
+      icon: "⚡",
+      title: "TTFT / Token / 前缀缓存优化",
+      desc: "定位慢节点与上下文膨胀拐点",
+      text: `请分析 run_id=${props.refId} 的 TTFT、端到端耗时与 Token 消耗，读取代表性用例的 fetch_cleaned_agent_trace 定位慢 Span 与缓存失效点，并按 latency-cost-and-model-routing 指南给优化方案`,
+    },
+    {
+      icon: "🆚",
+      title: props.baselineRunId
+        ? "PK 版本退化对比归因"
+        : "历史走势与版本退化排查",
+      desc: "横向对比质量涨跌、延迟与费用",
+      text: compareText,
+    },
+  ];
+});
+
+const copiedPlanMsgId = ref<string | null>(null);
+
+async function copyOptimizationPlan(msgId: string, plan: OptimizationPlanCard) {
+  const lines = [
+    `# ${plan.title} [${plan.root_cause_layer}]`,
+    "",
+    plan.summary,
+    "",
+    "## 具体改造方案",
+    ...plan.action_items.map(
+      (a, idx) =>
+        `${idx + 1}. [${a.area || "Agent"}] ${a.change || ""}${a.diff ? `\n\`\`\`\n${a.diff}\n\`\`\`` : ""}`,
+    ),
+  ];
+  if (plan.tradeoffs.length) {
+    lines.push("", "## 权衡与副作用", ...plan.tradeoffs.map((t) => `- ${t}`));
+  }
+  if (plan.verification_focus) {
+    lines.push("", "## 建议复测重点", plan.verification_focus);
+  }
+  const text = lines.join("\n");
+  let copied = false;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    }
+  } catch {
+    copied = false;
+  }
+  if (!copied) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      copied = document.execCommand("copy");
+      document.body.removeChild(ta);
+    } catch {
+      copied = false;
+    }
+  }
+  if (copied) {
+    copiedPlanMsgId.value = msgId;
+    setTimeout(() => {
+      if (copiedPlanMsgId.value === msgId) copiedPlanMsgId.value = null;
+    }, 2000);
+  }
+}
 
 function scrollToBottom() {
   void nextTick(() => {
@@ -646,6 +731,72 @@ const trialFinished = computed(() =>
                 >
                   一键写入当前题库草稿
                 </BaseButton>
+              </div>
+
+              <div
+                v-if="msg.optimizationPlan"
+                data-testid="diagnosis-optimization-card"
+                class="mt-1.5 p-3 rounded-xl border border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/50 dark:bg-indigo-950/20 space-y-2 text-xs"
+              >
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex items-center gap-2">
+                    <span
+                      class="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 font-mono text-[10px]"
+                    >
+                      {{ msg.optimizationPlan.root_cause_layer }}
+                    </span>
+                    <span
+                      class="font-semibold text-indigo-900 dark:text-indigo-200"
+                    >
+                      {{ msg.optimizationPlan.title }}
+                    </span>
+                  </div>
+                  <BaseButton
+                    size="sm"
+                    variant="secondary"
+                    @click="copyOptimizationPlan(msg.id, msg.optimizationPlan!)"
+                  >
+                    {{
+                      copiedPlanMsgId === msg.id
+                        ? "已复制 ✓"
+                        : "📋 一键复制改造方案"
+                    }}
+                  </BaseButton>
+                </div>
+                <p
+                  v-if="msg.optimizationPlan.summary"
+                  class="text-[11px] text-gray-700 dark:text-dark-200"
+                >
+                  {{ msg.optimizationPlan.summary }}
+                </p>
+                <div class="space-y-1.5">
+                  <div
+                    v-for="(act, aIdx) in msg.optimizationPlan.action_items"
+                    :key="aIdx"
+                    class="p-2 rounded bg-white/80 dark:bg-dark-900/80 border border-indigo-100 dark:border-dark-700 text-[11px] space-y-1"
+                  >
+                    <div class="font-medium text-gray-800 dark:text-dark-100">
+                      <span
+                        v-if="act.area"
+                        class="font-mono text-indigo-600 dark:text-indigo-400 mr-1"
+                        >[{{ act.area }}]</span
+                      >
+                      {{ act.change }}
+                    </div>
+                    <pre
+                      v-if="act.diff"
+                      class="p-1.5 rounded bg-slate-900 text-slate-100 font-mono text-[10px] overflow-x-auto whitespace-pre-wrap"
+                      >{{ act.diff }}</pre
+                    >
+                  </div>
+                </div>
+                <div
+                  v-if="msg.optimizationPlan.tradeoffs.length"
+                  class="text-[11px] text-amber-800 dark:text-amber-300"
+                >
+                  <span class="font-semibold">权衡提示：</span>
+                  {{ msg.optimizationPlan.tradeoffs.join("；") }}
+                </div>
               </div>
             </div>
           </div>

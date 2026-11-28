@@ -22,7 +22,7 @@ const emit = defineEmits<{
     action: "pause" | "resume" | "retry_failed" | "rescore" | "cancel",
   ];
   review: [runCaseId: string, verdict: "pass" | "fail", reason: string];
-  openDiagnosis: [runId: string];
+  openDiagnosis: [runId: string, caseKey?: string];
   openLogs: [run: EvalRunItem];
 }>();
 
@@ -380,6 +380,13 @@ function barPct(count: number) {
           </div>
 
           <div class="flex flex-wrap items-center gap-1.5">
+            <BaseButton
+              size="sm"
+              variant="secondary"
+              @click="emit('openDiagnosis', activeRun.id, rc.case_key)"
+            >
+              🔬 深挖 Trace 诊断
+            </BaseButton>
             <BaseButton
               v-if="rc.thread_id || rc.trace_ids?.length"
               size="sm"

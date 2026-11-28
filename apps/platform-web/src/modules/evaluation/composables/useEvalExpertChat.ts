@@ -14,12 +14,128 @@ import {
 } from "@/services/evaluation/studio";
 import { resolvePlatformHttpErrorMessage } from "@/utils/http-error";
 
+export interface OptimizationActionItem {
+  area?: string;
+  change?: string;
+  diff?: string;
+}
+
+export interface OptimizationPlanCard {
+  title: string;
+  root_cause_layer: string;
+  summary: string;
+  action_items: OptimizationActionItem[];
+  tradeoffs: string[];
+  verification_focus?: string;
+}
+
 export interface ExpertMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
   attachments?: string[];
   candidates?: CaseUpsertPayload[];
+  optimizationPlan?: OptimizationPlanCard | null;
+}
+
+function normalizeOptimizationItem(raw: unknown): OptimizationActionItem {
+  if (!raw || typeof raw !== "object") {
+    return { area: "agent", change: String(raw ?? "") };
+  }
+  const obj = raw as Record<string, unknown>;
+  const area = String(
+    obj.area ??
+      obj.category ??
+      obj.module ??
+      obj.owner ??
+      obj.priority ??
+      obj["归属"] ??
+      obj["模块"] ??
+      obj["优先级"] ??
+      "agent",
+  ).trim();
+  const change = String(
+    obj.change ??
+      obj.action ??
+      obj.description ??
+      obj.summary ??
+      obj.title ??
+      obj.proposal ??
+      obj["动作"] ??
+      obj["改法"] ??
+      obj["修改建议"] ??
+      obj["方案"] ??
+      obj["描述"] ??
+      "",
+  ).trim();
+  const diff = String(
+    obj.diff ??
+      obj.example ??
+      obj.code ??
+      obj.before_after ??
+      obj["示例"] ??
+      "",
+  ).trim();
+  if (change) {
+    return { area, change, ...(diff ? { diff } : {}) };
+  }
+  const fallback = Object.entries(obj)
+    .filter(
+      ([k, v]) =>
+        !["area", "diff"].includes(k) && v != null && String(v).trim() !== "",
+    )
+    .map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`)
+    .join(" · ");
+  return {
+    area,
+    change: fallback || JSON.stringify(obj),
+    ...(diff ? { diff } : {}),
+  };
+}
+
+export function parseOptimizationPlans(
+  markdown: string,
+): OptimizationPlanCard | null {
+  const blocks = [...markdown.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)];
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    try {
+      const raw = JSON.parse(blocks[i][1].trim());
+      const plan =
+        raw && typeof raw === "object" && raw.optimization_plan
+          ? raw.optimization_plan
+          : raw;
+      const rawItems =
+        plan && typeof plan === "object"
+          ? (plan.action_items ??
+            plan.actions ??
+            plan.items ??
+            plan.steps ??
+            [])
+          : null;
+      if (
+        plan &&
+        typeof plan === "object" &&
+        typeof plan.title === "string" &&
+        Array.isArray(rawItems)
+      ) {
+        return {
+          title: String(plan.title),
+          root_cause_layer: String(plan.root_cause_layer || "reasoning_gap"),
+          summary: String(plan.summary || ""),
+          action_items: rawItems.map(normalizeOptimizationItem),
+          tradeoffs: Array.isArray(plan.tradeoffs)
+            ? plan.tradeoffs.map(String)
+            : [],
+          verification_focus: plan.verification_focus
+            ? String(plan.verification_focus)
+            : "",
+        };
+      }
+    } catch {
+      // Ignore non-JSON fenced blocks.
+    }
+  }
+  return null;
 }
 
 export interface ExpertChatHooks {
@@ -206,6 +322,9 @@ export function useEvalExpertChat(
         ...(m.role === "assistant" && kind.value === "eval_copilot"
           ? { candidates: parseCandidateCases(m.content) }
           : {}),
+        ...(m.role === "assistant" && kind.value === "eval_diagnosis"
+          ? { optimizationPlan: parseOptimizationPlans(m.content) }
+          : {}),
       }));
       pendingInterrupts.value = state.interrupts;
     } catch (cause) {
@@ -388,6 +507,10 @@ export function useEvalExpertChat(
       assistantMsg.content = finalText || assistantMsg.content;
       if (kind.value === "eval_copilot" && assistantMsg.content) {
         assistantMsg.candidates = parseCandidateCases(assistantMsg.content);
+      } else if (kind.value === "eval_diagnosis" && assistantMsg.content) {
+        assistantMsg.optimizationPlan = parseOptimizationPlans(
+          assistantMsg.content,
+        );
       }
       if (pendingInterrupts.value.length === 0) {
         await _syncPendingInterrupts();

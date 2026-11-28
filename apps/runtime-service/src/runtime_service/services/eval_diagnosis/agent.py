@@ -1,62 +1,162 @@
-"""Diagnostic Expert graph with bounded paginated evidence reading and 3-layer RCA Gap."""
+"""Composition root for eval_diagnosis: identity/context validation, model resolution, middleware, and graph tracing."""
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Mapping
 
-from langchain.tools import tool
+from deepagents.graph import DeepAgentState
+from langchain.agents import create_agent
+from langchain.agents.middleware import ToolCallLimitMiddleware
 from langchain_core.runnables import RunnableConfig
+from langchain_openai import ChatOpenAI
 from langgraph.pregel import Pregel
 
-from runtime_service.runtime import AgentDefaults
-from runtime_service.services.eval_shared import (
-    build_eval_expert_graph,
-    eval_internal_post,
+from runtime_service.errors import RuntimeAuthError
+from runtime_service.middlewares import (
+    ExecutionBudgetMiddleware,
+    MessageQueueMiddleware,
+    ModelCallTimeoutMiddleware,
+    ModelErrorMiddleware,
+    ModelResilienceMiddleware,
+    PiiRedactionMiddleware,
+    RuntimeConfigMiddleware,
+    TimeoutWrapupMiddleware,
+    TokenBudgetMiddleware,
 )
+from runtime_service.observability import with_langfuse_tracing
+from runtime_service.observability.startup import StartupDiagnostics
+from runtime_service.runtime import (
+    AgentDefaults,
+    RuntimeContext,
+    build_fallback_model,
+    build_model,
+    fetch_model_bundle,
+    parse_runtime_context,
+    resolve_runtime_config,
+    runtime_context_hash,
+    verified_delegation_from_user,
+)
+from runtime_service.runtime.pii import pii_config_for_facts
+from runtime_service.runtime.run_budget import RUN_BUDGET_KEY, read_run_budget
+from runtime_service.services.eval_diagnosis.capabilities import TOOL_NAMES
+from runtime_service.services.eval_diagnosis.prompts import SYSTEM_PROMPT
+from runtime_service.services.eval_diagnosis.tools import make_tools
 
-SYSTEM_PROMPT = """你是平台独立评测诊断专家（Eval Diagnosis Expert），依据真实运行证据用中文解释评测结果并给出可执行改进建议。
-规则：
-1. 你不能修改题库、不能改分或重新运行被测 Agent。
-2. 必须先调用 read_evidence 读取 overview 或 list_cases，下结论必须引用工具返回过的精确 reference（如 overview、case:c1、case:c1@14000）。
-3. 严格区分故障与业务未达标：infra_error（运行时故障/流超时/裁判报错）与业务失败分开归因；业务失败必须按三层 Gap 归因：
-   - data_gap（数据源缺失）
-   - retrieval_gap（检索召回或排序不足）
-   - reasoning_gap（工具选择/参数提取/推理规划偏离或死循环）
-4. 证据不足时诚实说明边界并建议补采，不得凭空猜测。"""
-
-
-def make_tools(facts: Any):
-    @tool
-    def read_evidence(
-        run_id: str, ref: str = "overview", offset: int = 0
-    ) -> dict[str, Any]:
-        """Read paginated run evidence (overview, list_cases, or case:<case_key>)."""
-        return eval_internal_post(
-            "diagnosis-evidence",
-            "/api/evaluation/internal/diagnosis-evidence",
-            {
-                "project_id": facts.principal.project_id,
-                "run_id": run_id,
-                "ref": ref,
-                "offset": offset,
-            },
-        )
-
-    return [read_evidence]
-
+GRAPH_ID = "eval_diagnosis"
 
 DEFAULTS = AgentDefaults(
     model_id="deepseek:DeepSeek-V4-Flash",
     system_prompt=SYSTEM_PROMPT,
-    prompt_version="eval-diagnosis-v1",
-    optional_tool_names=("read_evidence",),
+    prompt_version="eval-diagnosis-v2",
+    optional_tool_names=TOOL_NAMES,
 )
 
 
 async def get_agent(config: RunnableConfig) -> Pregel:
-    return await build_eval_expert_graph(
-        config,
-        graph_id="eval_diagnosis",
-        defaults=DEFAULTS,
-        tools_factory=make_tools,
-    )
+    """Build the eval_diagnosis graph; schema-only probe returns a side-effect-free stub."""
+    with StartupDiagnostics(GRAPH_ID) as startup:
+        configurable = config.get("configurable") or {}
+        if (
+            not isinstance(configurable, Mapping)
+            or "langgraph_auth_user" not in configurable
+        ):
+            return create_agent(
+                model=ChatOpenAI(
+                    model="schema-only", api_key="schema-only", max_retries=0
+                ),
+                tools=[],
+                system_prompt=DEFAULTS.system_prompt,
+                context_schema=RuntimeContext,
+                name=GRAPH_ID,
+            )
+
+        facts = verified_delegation_from_user(configurable.get("langgraph_auth_user"))
+        startup.authorize(config, facts)
+        context = parse_runtime_context(config.get("context"))
+        if config.get(
+            "context"
+        ) is not None and facts.context_hash != runtime_context_hash(context):
+            raise RuntimeAuthError("runtime.auth.context_hash_mismatch", "context_hash")
+
+        resolved = resolve_runtime_config(
+            principal=facts.principal,
+            context=context,
+            policy=facts.policy,
+            defaults=DEFAULTS,
+        )
+        bundle = await fetch_model_bundle(
+            configurable.get("runtime_model_ref"),
+            model_id=resolved.model_id,
+            project_id=facts.principal.project_id,
+            allowed_model_ids=facts.policy.allowed_model_ids,
+        )
+        if not bundle.primary:
+            raise RuntimeAuthError("eval_expert.managed_model_required")
+
+        def model_builder(candidate):
+            return build_model(candidate, connection=bundle.primary, max_retries=0)
+
+        model = model_builder(resolved)
+        pii = pii_config_for_facts(facts, configurable.get("thread_id"))
+        budget = read_run_budget(config, required=facts.scope.operation == "run-create")
+        startup.metadata["model_id"] = resolved.model_id
+        middleware = [
+            RuntimeConfigMiddleware(
+                principal=facts.principal,
+                policy=facts.policy,
+                defaults=DEFAULTS,
+                base_model=model,
+                model_builder=model_builder,
+            ),
+            TokenBudgetMiddleware(exit_behavior="end"),
+            ExecutionBudgetMiddleware(
+                run_limit=32, exit_behavior="end", graph_key=GRAPH_ID
+            ),
+            ToolCallLimitMiddleware(run_limit=48, exit_behavior="end"),
+            *(
+                [
+                    ModelResilienceMiddleware(
+                        bundle.policy,
+                        build_fallback_model(resolved, bundle),
+                        primary_model_id=resolved.model_id,
+                    )
+                ]
+                if bundle.policy.enabled
+                else []
+            ),
+            TimeoutWrapupMiddleware(budget, graph_key=GRAPH_ID),
+            ModelErrorMiddleware(startup.metadata),
+            ModelCallTimeoutMiddleware(
+                bundle.policy.attempt_timeout_seconds if bundle.policy.enabled else None
+            ),
+            MessageQueueMiddleware(),
+            *([PiiRedactionMiddleware(pii)] if pii.enabled else []),
+        ]
+
+        agent = create_agent(
+            model=model,
+            tools=make_tools(facts),
+            system_prompt=DEFAULTS.system_prompt,
+            middleware=middleware,
+            state_schema=DeepAgentState,
+            context_schema=RuntimeContext,
+            name=GRAPH_ID,
+        )
+        bound = dict(config)
+        bound["configurable"] = {
+            key: value for key, value in configurable.items() if key != RUN_BUDGET_KEY
+        }
+        return with_langfuse_tracing(
+            agent,
+            bound,
+            graph_id=GRAPH_ID,
+            startup=startup,
+            trusted_metadata={
+                "user_id": facts.principal.user_id,
+                "tenant_id": facts.principal.tenant_id,
+                "project_id": facts.principal.project_id,
+                "model_id": resolved.model_id,
+                "request_id": facts.request_id,
+                "platform_trace_id": facts.platform_trace_id,
+            },
+        )

@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- AI 诊断分析师（`eval_diagnosis`）能力全面升级：新增 6 篇面向 Agent 优化的内置领域 Skills、后端 `TraceLogCleaner` 确定性清洗引擎（敏感脱敏、噪声剥离、跨轮历史消息折叠、Span 耗时瀑布流与循环段检测）、真实 MLflow Trace（并发拉取）与 Loki/`eval_run_logs` 跨服务日志检索、全局失败聚类/PK 对比/冻结考题只读核对 11 项分析工具，以及单题「🔬 深挖 Trace 诊断」、PK 弹窗「🩺 AI 诊断分析 PK 退化」穿透入口和可一键复制的结构化优化行动建议卡。
 - 独立评测中台定时巡检与退化告警闭环落地：新增「定时巡检」独立标签页与配置工坊（Cron 预设与未来 5 次执行时间预览、版本策略追踪最新或锁定、冒烟用例范围勾选、立即试跑与启停编辑删除），`eval-runner` 内置时区感知 Cron 周期调度、`FOR UPDATE SKIP LOCKED` 与 `Forbid` 并发防重入、绝对门禁与相对上次通过基线退化检测，并复用平台站内信（🔔）与告警渠道推送退化告警及自愈恢复通知，打擂大厅同步支持定时巡检徽标与来源筛选。
 
 - 打擂任务大厅能力补齐：新增评测结果安全删除（`DELETE /api/evaluation/studio/runs/{run_id}` + 二次确认弹窗，拦截进行中任务并级联清理评审与日志）、同评测集历史多维指标趋势与对照矩阵工坊（`SuiteHistoryMetricsDialog.vue`，含 `metrics_breakdown` 子指标对比与 ECharts 三组维度趋势）、以及进行中评测队列进度条、Case 执行状态明细筛选与深色终端级实时增量日志弹窗（`eval_run_logs` + `RunLogTerminalDialog.vue`）。

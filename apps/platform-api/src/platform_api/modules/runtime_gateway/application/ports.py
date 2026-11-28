@@ -131,6 +131,17 @@ class RuntimeGatewayUpstreamProtocol(Protocol):
         self, thread_id: str, run_id: str
     ) -> dict[str, Any]: ...
 
+    async def get_run_trace_spans(
+        self,
+        thread_id: str,
+        run_id: str,
+        *,
+        focus: str = "waterfall",
+        span_id: str = "",
+        offset: int = 0,
+        limit: int = 12000,
+    ) -> dict[str, Any]: ...
+
     async def get_execution_evidence(
         self, thread_id: str, run_id: str
     ) -> dict[str, Any]: ...

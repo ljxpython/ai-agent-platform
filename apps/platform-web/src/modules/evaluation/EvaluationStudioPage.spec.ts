@@ -305,4 +305,89 @@ describe("EvaluationStudioPage", () => {
     await wrapper.find('[data-testid="expert-history-btn"]').trigger("click");
     expect(wrapper.text()).toContain("历史会话");
   });
+
+  it("parses optimization plans and renders diagnosis drawer with caseKey, baselineRunId, and optimization action card", async () => {
+    const { parseOptimizationPlans } =
+      await import("@/modules/evaluation/composables/useEvalExpertChat");
+    const parsed = parseOptimizationPlans(
+      '结论如下：\n```json\n{"optimization_plan":{"title":"Prompt 澄清守卫改造","root_cause_layer":"reasoning_gap","summary":"缺少参数时直接猜数","action_items":[{"优先级":"P0","归属":"prompt","动作":"补充 request_information 触发规则","示例":"+ 缺字段必须先追问"}],"tradeoffs":["简单任务可能多问一轮"],"verification_focus":"重跑 CASE-1"}}\n```',
+    );
+    expect(parsed?.title).toBe("Prompt 澄清守卫改造");
+    expect(parsed?.action_items).toHaveLength(1);
+    expect(parsed?.action_items[0]?.area).toBe("prompt");
+    expect(parsed?.action_items[0]?.change).toBe(
+      "补充 request_information 触发规则",
+    );
+    expect(parsed?.action_items[0]?.diff).toBe("+ 缺字段必须先追问");
+
+    const studioMod = await import("@/services/evaluation/studio");
+    vi.spyOn(studioMod, "listExpertThreads").mockResolvedValueOnce([
+      { thread_id: "th-diag-1", title: "诊断会话", status: "idle" },
+    ]);
+    vi.spyOn(studioMod, "getExpertThreadState").mockResolvedValueOnce({
+      thread_id: "th-diag-1",
+      status: "idle",
+      interrupts: [],
+      messages: [
+        { id: "u1", role: "user", content: "分析失败原因" },
+        {
+          id: "a1",
+          role: "assistant",
+          content:
+            '建议如下：\n```json\n{"optimization_plan":{"title":"消除 read_file 死循环","root_cause_layer":"reasoning_gap","summary":"连续报错未换策略","action_items":[{"area":"tool_prompt","change":"连续失败2次停止重试","diff":"- 一直重试\\n+ 连续2次失败改问用户"}],"tradeoffs":["需用户补充路径"]}}\n```',
+        },
+      ],
+    });
+
+    const { default: EvaluationExpertDrawer } =
+      await import("@/modules/evaluation/components/EvaluationExpertDrawer.vue");
+    const wrapper = mount(EvaluationExpertDrawer, {
+      props: {
+        show: true,
+        projectId: "proj-1",
+        kind: "eval_diagnosis",
+        refId: "run-cand-1234",
+        caseKey: "G-MULT-01",
+        baselineRunId: "run-base-5678",
+        defaultModelId: "model-1",
+      },
+      global: {
+        stubs: {
+          BaseDrawer: {
+            template:
+              "<div><slot name='title' /><slot name='header-actions' /><slot /></div>",
+            props: ["show", "title", "resizable", "customWidth", "minWidth"],
+          },
+          BaseIcon: { template: "<span />", props: ["name", "size"] },
+          BaseButton: {
+            template: "<button @click=\"$emit('click')\"><slot /></button>",
+          },
+          BaseInput: { template: "<input />" },
+          MarkdownContent: {
+            template: "<div>{{ content }}</div>",
+            props: ["content"],
+          },
+          StateBanner: { template: "<div />" },
+          StatusPill: { template: "<span />" },
+          RouterLink: { template: "<a><slot /></a>", props: ["to"] },
+        },
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(wrapper.text()).toContain("AI 诊断分析师 · Eval Diagnosis");
+    expect(wrapper.text()).toContain("用例 G-MULT-01");
+    expect(wrapper.text()).toContain("对比基线 #run-base");
+    expect(wrapper.text()).toContain("全局失败聚类与三层归因");
+    expect(wrapper.text()).toContain("深挖 G-MULT-01 真实链路");
+
+    // Restore history thread containing optimization card.
+    await wrapper.find('[data-testid="expert-history-btn"]').trigger("click");
+    await wrapper.find('[data-testid="expert-history-item"]').trigger("click");
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(
+      wrapper.find('[data-testid="diagnosis-optimization-card"]').exists(),
+    ).toBe(true);
+    expect(wrapper.text()).toContain("消除 read_file 死循环");
+    expect(wrapper.text()).toContain("一键复制改造方案");
+  });
 });

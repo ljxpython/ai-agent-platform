@@ -669,6 +669,129 @@ async def _query_mlflow_run_diagnostics(expected: dict) -> dict:
         return empty_diagnostics("backend_unavailable")
 
 
+def _query_mlflow_trace_spans_sync(
+    expected: dict,
+    *,
+    focus: str = "waterfall",
+    span_id: str = "",
+    offset: int = 0,
+    limit: int = 12000,
+) -> dict[str, Any]:
+    import mlflow
+
+    from runtime_service.observability.trace_cleaner import clean_mlflow_spans
+
+    tracking_uri = os.getenv("MLFLOW_TRACKING_URI", "").strip()
+    client = mlflow.tracking.MlflowClient(tracking_uri=tracking_uri)
+    exp_names = [f"project-{expected['project_id']}"]
+    default_exp = os.getenv(
+        "MLFLOW_EXPERIMENT_NAME", "ai-agent-platform-traces"
+    ).strip()
+    if default_exp and default_exp not in exp_names:
+        exp_names.append(default_exp)
+
+    exp_ids: list[str] = []
+    project_exp = client.get_experiment_by_name(f"project-{expected['project_id']}")
+    if project_exp is not None:
+        exp_ids.append(project_exp.experiment_id)
+    elif default_exp:
+        fallback_exp = client.get_experiment_by_name(default_exp)
+        if fallback_exp is not None:
+            exp_ids.append(fallback_exp.experiment_id)
+    if not exp_ids:
+        return {"availability": "not_recorded", "traces": []}
+
+    thread_id = expected["thread_id"]
+    filter_string = (
+        f"metadata.`mlflow.trace.session` = '{thread_id}'"
+        if _identifier(thread_id) and "'" not in thread_id
+        else None
+    )
+    try:
+        page = client.search_traces(
+            locations=exp_ids,
+            filter_string=filter_string,
+            order_by=["timestamp DESC"],
+            max_results=10,
+            include_spans=False,
+        )
+    except Exception:
+        page = client.search_traces(
+            locations=exp_ids,
+            max_results=10,
+            include_spans=False,
+        )
+
+    matched = [trace for trace in page if _mlflow_trace_matches(trace.info, expected)]
+    if not matched:
+        return {"availability": "not_recorded", "traces": []}
+
+    cleaned_traces: list[dict[str, Any]] = []
+    for trace in matched[:5]:
+        tid = getattr(trace.info, "trace_id", None)
+        spans = list(getattr(getattr(trace, "data", None), "spans", None) or [])
+        if not spans and tid:
+            try:
+                full = client.get_trace(tid)
+                trace = full
+                spans = list(getattr(getattr(full, "data", None), "spans", None) or [])
+            except Exception:
+                spans = []
+        cleaned = clean_mlflow_spans(
+            trace.info,
+            spans,
+            focus=focus,
+            span_id=span_id,
+            offset=offset,
+            limit=limit,
+        )
+        cleaned_traces.append(cleaned)
+        if focus == "span_detail" and cleaned.get("found"):
+            break
+
+    return {
+        "availability": "available" if cleaned_traces else "not_recorded",
+        "source": "mlflow",
+        "traces": cleaned_traces,
+    }
+
+
+async def query_run_trace_spans(
+    *,
+    tenant_id: str,
+    project_id: str,
+    graph_id: str,
+    thread_id: str,
+    run_id: str,
+    focus: str = "waterfall",
+    span_id: str = "",
+    offset: int = 0,
+    limit: int = 12000,
+) -> dict[str, Any]:
+    """Fetch and deterministically clean MLflow Trace spans for one execution run."""
+    if not _mlflow_configured():
+        return {"availability": "not_configured", "source": "mlflow", "traces": []}
+    expected = {
+        "tenant_id": tenant_id,
+        "project_id": project_id,
+        "graph_id": graph_id,
+        "thread_id": thread_id,
+        "run_id": run_id,
+    }
+    try:
+        async with asyncio.timeout(12):
+            return await asyncio.to_thread(
+                _query_mlflow_trace_spans_sync,
+                expected,
+                focus=focus,
+                span_id=span_id,
+                offset=offset,
+                limit=limit,
+            )
+    except Exception:
+        return {"availability": "backend_unavailable", "source": "mlflow", "traces": []}
+
+
 async def query_run_diagnostics(
     *, tenant_id: str, project_id: str, graph_id: str, thread_id: str, run_id: str
 ) -> dict:
@@ -702,4 +825,8 @@ async def query_run_diagnostics(
     return await _query_langfuse_run_diagnostics(expected)
 
 
-__all__ = ["diagnostics_client_lifespan", "query_run_diagnostics"]
+__all__ = [
+    "diagnostics_client_lifespan",
+    "query_run_diagnostics",
+    "query_run_trace_spans",
+]

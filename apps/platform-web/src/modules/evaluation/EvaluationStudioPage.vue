@@ -53,6 +53,8 @@ const showPkModal = ref(false);
 const showExpertDrawer = ref(false);
 const expertKind = ref<"eval_copilot" | "eval_diagnosis">("eval_copilot");
 const expertRefId = ref("");
+const expertCaseKey = ref("");
+const expertBaselineRunId = ref("");
 const modalSubmitError = ref("");
 
 const projectOptions = ref<Array<{ label: string; value: string }>>([]);
@@ -349,9 +351,12 @@ async function handleViewPatrolRun(runId: string) {
 function handleExpertDrawer(
   kind: "eval_copilot" | "eval_diagnosis",
   refId: string,
+  opts?: { caseKey?: string; baselineRunId?: string },
 ) {
   expertKind.value = kind;
   expertRefId.value = refId;
+  expertCaseKey.value = opts?.caseKey || "";
+  expertBaselineRunId.value = opts?.baselineRunId || "";
   showExpertDrawer.value = true;
 }
 
@@ -536,7 +541,9 @@ function openMlflowDashboard() {
       @review="studio.reviewCase"
       @rerun-suite="handleRerunBySuiteId"
       @toggle-sandbox="() => studio.toggleSandbox(true)"
-      @open-diagnosis="(id) => handleExpertDrawer('eval_diagnosis', id)"
+      @open-diagnosis="
+        (id, ck) => handleExpertDrawer('eval_diagnosis', id, { caseKey: ck })
+      "
       @delete-run="handleRequestDeleteRun"
       @open-logs="handleOpenRunLogs"
       @open-suite-history="handleOpenSuiteHistory"
@@ -629,6 +636,14 @@ function openMlflowDashboard() {
       :runs="studio.runs.value"
       @close="showPkModal = false"
       @switch-compare="handleCompare"
+      @open-diagnosis="
+        (candId, baseId) => {
+          showPkModal = false;
+          handleExpertDrawer('eval_diagnosis', candId, {
+            baselineRunId: baseId,
+          });
+        }
+      "
     />
 
     <EvaluationExpertDrawer
@@ -636,6 +651,8 @@ function openMlflowDashboard() {
       :project-id="projectId"
       :kind="expertKind"
       :ref-id="expertRefId"
+      :case-key="expertCaseKey"
+      :baseline-run-id="expertBaselineRunId"
       :default-model-id="defaultModelId"
       :model-options="modelOptions"
       :models="runtimeModels"

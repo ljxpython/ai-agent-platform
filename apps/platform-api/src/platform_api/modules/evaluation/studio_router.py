@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -17,6 +18,7 @@ from platform_api.core.errors import (
     BadRequestError,
     ConflictError,
     ForbiddenError,
+    NotFoundError,
     PlatformApiError,
 )
 from platform_api.entrypoints.http.dependencies import get_actor_context
@@ -972,6 +974,285 @@ async def internal_diagnosis_evidence(request: Request) -> dict[str, Any]:
         run_id=str(payload["run_id"]),
         ref=str(payload.get("ref") or "overview"),
         offset=int(payload.get("offset") or 0),
+        status_filter=payload.get("status_filter"),
+        error_category_filter=payload.get("error_category_filter"),
+    )
+
+
+@router.post("/internal/diagnosis-cluster")
+async def internal_diagnosis_cluster(request: Request) -> dict[str, Any]:
+    raw = await request.body()
+    _verify_internal_hmac(request, "diagnosis-cluster", raw)
+    payload = json.loads(raw or b"{}")
+    return await run_in_threadpool(
+        studio_service.get_diagnosis_cluster,
+        request.app.state.db_session_factory,
+        project_id=str(payload["project_id"]),
+        run_id=str(payload["run_id"]),
+    )
+
+
+@router.post("/internal/diagnosis-compare")
+async def internal_diagnosis_compare(request: Request) -> dict[str, Any]:
+    raw = await request.body()
+    _verify_internal_hmac(request, "diagnosis-compare", raw)
+    payload = json.loads(raw or b"{}")
+    return await run_in_threadpool(
+        studio_service.get_diagnosis_compare,
+        request.app.state.db_session_factory,
+        project_id=str(payload["project_id"]),
+        baseline_run_id=str(payload["baseline_run_id"]),
+        candidate_run_id=str(payload["candidate_run_id"]),
+    )
+
+
+@router.post("/internal/diagnosis-history")
+async def internal_diagnosis_history(request: Request) -> dict[str, Any]:
+    raw = await request.body()
+    _verify_internal_hmac(request, "diagnosis-history", raw)
+    payload = json.loads(raw or b"{}")
+    return await run_in_threadpool(
+        studio_service.get_diagnosis_history,
+        request.app.state.db_session_factory,
+        project_id=str(payload["project_id"]),
+        run_id_or_suite_id=str(payload["run_id_or_suite_id"]),
+        limit=int(payload.get("limit") or 10),
+    )
+
+
+@router.post("/internal/diagnosis-case-context")
+async def internal_diagnosis_case_context(request: Request) -> dict[str, Any]:
+    raw = await request.body()
+    _verify_internal_hmac(request, "diagnosis-case-context", raw)
+    payload = json.loads(raw or b"{}")
+    return await run_in_threadpool(
+        studio_service.get_diagnosis_case_context,
+        request.app.state.db_session_factory,
+        project_id=str(payload["project_id"]),
+        run_id=str(payload["run_id"]),
+        case_key=str(payload.get("case_key") or ""),
+    )
+
+
+@router.post("/internal/diagnosis-trace")
+async def internal_diagnosis_trace(request: Request) -> dict[str, Any]:
+    from platform_api.modules.evaluation.diagnosis_cleaner import (
+        merge_cleaned_case_trace,
+    )
+
+    raw = await request.body()
+    _verify_internal_hmac(request, "diagnosis-trace", raw)
+    payload = json.loads(raw or b"{}")
+    project_id = str(payload["project_id"])
+    run_id = str(payload["run_id"])
+    case_key = str(payload["case_key"])
+    attempt_idx = int(payload.get("attempt_idx") or 1)
+    focus = str(payload.get("focus") or "waterfall")
+    if focus not in {"waterfall", "errors", "span_detail"}:
+        focus = "waterfall"
+    span_id = str(payload.get("span_id") or "")
+    offset = int(payload.get("offset") or 0)
+
+    detail = await run_in_threadpool(
+        studio_service.get_run_detail,
+        request.app.state.db_session_factory,
+        project_id=project_id,
+        run_id=run_id,
+    )
+    matches = [c for c in detail["cases"] if c["case_key"] == case_key]
+    case_rec = next(
+        (c for c in matches if int(c.get("attempt_idx") or 1) == attempt_idx), None
+    ) or (matches[0] if matches else None)
+    if case_rec is None:
+        raise NotFoundError(
+            code="eval_case_not_found", message=f"未找到用例 {case_key}。"
+        )
+
+    mlflow_results: list[dict[str, Any]] = []
+    runtime_diagnostics: list[dict[str, Any]] = []
+    thread_id = case_rec.get("thread_id")
+    trace_ids = [str(x) for x in (case_rec.get("trace_ids") or []) if x]
+    if thread_id and trace_ids:
+        try:
+            _run_info, target_pid, actor, gateway = await _load_eval_execution_context(
+                request, run_id
+            )
+
+            async def _fetch_one_trace(
+                rid: str,
+            ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+                spans_res: dict[str, Any] | None = None
+                diag_res: dict[str, Any] | None = None
+
+                async def _get_spans() -> dict[str, Any] | None:
+                    try:
+                        res = await gateway.get_thread_run_trace_spans(
+                            actor=actor,
+                            project_id=target_pid,
+                            thread_id=str(thread_id),
+                            run_id=rid,
+                            focus=focus,
+                            span_id=span_id,
+                            offset=offset if focus == "span_detail" else 0,
+                            limit=12000,
+                        )
+                        return res if isinstance(res, dict) else None
+                    except Exception:  # noqa: BLE001
+                        return None
+
+                async def _get_diag() -> dict[str, Any] | None:
+                    if focus == "span_detail":
+                        return None
+                    try:
+                        res = await gateway.get_thread_run_diagnostics(
+                            actor=actor,
+                            project_id=target_pid,
+                            thread_id=str(thread_id),
+                            run_id=rid,
+                            request_id=f"diag-trace:{run_id}:{rid}",
+                        )
+                        return res if isinstance(res, dict) else None
+                    except Exception:  # noqa: BLE001
+                        return None
+
+                spans_res, diag_res = await asyncio.gather(_get_spans(), _get_diag())
+                return spans_res, diag_res
+
+            gathered = await asyncio.gather(
+                *(_fetch_one_trace(rid) for rid in trace_ids[:3])
+            )
+            for sp_res, dg_res in gathered:
+                if sp_res is not None:
+                    mlflow_results.append(sp_res)
+                if dg_res is not None:
+                    runtime_diagnostics.append(dg_res)
+        except Exception:  # noqa: BLE001
+            pass
+
+    merged = merge_cleaned_case_trace(
+        case_record=case_rec,
+        mlflow_results=mlflow_results,
+        runtime_diagnostics=runtime_diagnostics,
+        focus=focus,
+    )
+    ref_label = f"trace:{case_key}#{case_rec.get('attempt_idx', 1)}:{focus}"
+    return studio_service._paginate_diagnosis_payload(
+        ref_label,
+        merged,
+        offset=0 if focus == "span_detail" else offset,
+        limit=14000,
+    )
+
+
+@router.post("/internal/diagnosis-logs")
+async def internal_diagnosis_logs(request: Request) -> dict[str, Any]:
+    from datetime import UTC, datetime, timedelta
+
+    from platform_api.modules.evaluation.diagnosis_cleaner import clean_runtime_logs
+    from platform_api.modules.observability.service import ObservabilityService
+
+    raw = await request.body()
+    _verify_internal_hmac(request, "diagnosis-logs", raw)
+    payload = json.loads(raw or b"{}")
+    project_id = str(payload["project_id"])
+    run_id = str(payload["run_id"])
+    case_key = str(payload.get("case_key") or "").strip() or None
+    level = str(payload.get("level") or "WARN_ERROR")
+    source = str(payload.get("source") or "all")
+    offset = int(payload.get("offset") or 0)
+
+    detail = await run_in_threadpool(
+        studio_service.get_run_detail,
+        request.app.state.db_session_factory,
+        project_id=project_id,
+        run_id=run_id,
+    )
+    eval_logs: list[dict[str, Any]] = []
+    if source in {"all", "eval_run_logs"}:
+        logs_resp = await run_in_threadpool(
+            studio_service.get_run_logs,
+            request.app.state.db_session_factory,
+            project_id=project_id,
+            run_id=run_id,
+            after_seq=0,
+            limit=300,
+            case_key=case_key,
+        )
+        eval_logs = list(logs_resp.get("logs") or [])
+
+    loki_logs: list[dict[str, Any]] = []
+    loki_availability = "skipped"
+    if source in {"all", "loki"}:
+        settings = request.app.state.settings
+        run_info = detail["run"]
+        target_pid = str(run_info.get("target_project_id") or "")
+        # Resolve correlation IDs from target case thread_id or runtime diagnostics.
+        search_ids: list[str] = []
+        target_cases = (
+            [c for c in detail["cases"] if c["case_key"] == case_key]
+            if case_key
+            else detail["cases"][:5]
+        )
+        for c in target_cases:
+            if c.get("thread_id"):
+                search_ids.append(str(c["thread_id"]))
+        if search_ids:
+            try:
+                created_raw = run_info.get("created_at")
+                finished_raw = run_info.get("finished_at")
+                start_dt = (
+                    datetime.fromisoformat(str(created_raw)) - timedelta(minutes=2)
+                    if created_raw
+                    else datetime.now(UTC) - timedelta(hours=1)
+                )
+                end_dt = (
+                    datetime.fromisoformat(str(finished_raw)) + timedelta(minutes=2)
+                    if finished_raw
+                    else datetime.now(UTC)
+                )
+                if start_dt.tzinfo is None:
+                    start_dt = start_dt.replace(tzinfo=UTC)
+                if end_dt.tzinfo is None:
+                    end_dt = end_dt.replace(tzinfo=UTC)
+                if end_dt - start_dt > timedelta(hours=24):
+                    start_dt = end_dt - timedelta(hours=24)
+                if getattr(settings, "assistant_log_files", None):
+                    from platform_api.modules.platform_assistant.logs import file_logs
+
+                    res = await run_in_threadpool(
+                        file_logs, settings.assistant_log_files, search_ids[0]
+                    )
+                    loki_availability = "error" if res.error else "available"
+                    for e in res.logs:
+                        p = e.payload if isinstance(e.payload, dict) else {}
+                        if not target_pid or p.get("project_id") in {None, target_pid}:
+                            loki_logs.append(e.model_dump(mode="json"))
+                elif getattr(settings, "loki_url", ""):
+                    obs = ObservabilityService(settings)
+                    res = await obs.get_trace_logs(
+                        search_ids[0],
+                        start=start_dt.timestamp(),
+                        end=end_dt.timestamp(),
+                    )
+                    loki_availability = res.error or (
+                        "available" if res.logs else "empty"
+                    )
+                    for e in res.logs:
+                        p = e.payload if isinstance(e.payload, dict) else {}
+                        if not target_pid or p.get("project_id") in {None, target_pid}:
+                            loki_logs.append(e.model_dump(mode="json"))
+                else:
+                    loki_availability = "not_configured"
+            except Exception as exc:  # noqa: BLE001
+                loki_availability = f"unavailable:{type(exc).__name__}"
+
+    cleaned = clean_runtime_logs(eval_logs, loki_logs, level=level, max_entries=100)
+    cleaned["run_id"] = run_id
+    cleaned["case_key"] = case_key
+    cleaned["loki_availability"] = loki_availability
+    ref_label = f"logs:{case_key or 'run'}:{level}"
+    return studio_service._paginate_diagnosis_payload(
+        ref_label, cleaned, offset=offset, limit=14000
     )
 
 

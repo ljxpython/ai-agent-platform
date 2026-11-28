@@ -23,6 +23,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: [];
   switchCompare: [baselineId: string, candidateId: string];
+  openDiagnosis: [candidateRunId: string, baselineRunId: string];
 }>();
 
 const activeTab = ref<"macro" | "cases" | "perf">("macro");
@@ -471,14 +472,30 @@ function maxBarWidth(val: number | null, other: number | null): string {
           >
           <span>持平: {{ comparison.counts.unchanged }}</span>
         </div>
-        <BaseButton
-          size="sm"
-          variant="secondary"
-          @click="swapBaselineAndCandidate"
-        >
-          <BaseIcon name="refresh" size="xs" />
-          <span class="ml-1">对调基准</span>
-        </BaseButton>
+        <div class="flex items-center gap-2">
+          <BaseButton
+            v-if="!isSameRunComparison"
+            size="sm"
+            variant="primary"
+            @click="
+              emit(
+                'openDiagnosis',
+                comparison.candidate.id,
+                comparison.baseline.id,
+              )
+            "
+          >
+            🩺 AI 诊断分析 PK 退化
+          </BaseButton>
+          <BaseButton
+            size="sm"
+            variant="secondary"
+            @click="swapBaselineAndCandidate"
+          >
+            <BaseIcon name="refresh" size="xs" />
+            <span class="ml-1">对调基准</span>
+          </BaseButton>
+        </div>
       </div>
 
       <div

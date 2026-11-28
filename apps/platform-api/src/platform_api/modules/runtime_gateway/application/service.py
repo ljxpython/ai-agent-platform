@@ -4704,6 +4704,47 @@ class RuntimeGatewayService:
             "request_id": request_id,
         }
 
+    async def get_thread_run_trace_spans(
+        self,
+        *,
+        actor: ActorContext,
+        project_id: str,
+        thread_id: str,
+        run_id: str,
+        focus: str = "waterfall",
+        span_id: str = "",
+        offset: int = 0,
+        limit: int = 12000,
+    ) -> dict[str, Any]:
+        thread_id = str(parse_uuid(thread_id, code="invalid_thread_id"))
+        run_id = str(parse_uuid(run_id, code="invalid_run_id"))
+        thread = await self._load_thread(
+            actor=actor,
+            project_id=project_id,
+            thread_id=thread_id,
+            write=False,
+        )
+        snapshot = await self._upstream.get_thread_run(thread_id, run_id)
+        if (
+            not isinstance(snapshot, dict)
+            or snapshot.get("thread_id") != thread_id
+            or snapshot.get("run_id") != run_id
+        ):
+            raise NotFoundError(code="run_not_found", message="Run not found")
+        upstream = await self._thread_upstream(
+            project_id=project_id,
+            thread=thread,
+            operation="diagnostics-read",
+        )
+        return await upstream.get_run_trace_spans(
+            thread_id,
+            run_id,
+            focus=focus,
+            span_id=span_id,
+            offset=offset,
+            limit=limit,
+        )
+
     async def get_thread_run_usage(
         self,
         *,

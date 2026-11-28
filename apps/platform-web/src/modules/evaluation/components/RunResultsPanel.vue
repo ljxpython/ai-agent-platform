@@ -28,7 +28,7 @@ const emit = defineEmits<{
   ];
   compare: [baselineId: string, candidateId: string];
   review: [runCaseId: string, verdict: "pass" | "fail", reason: string];
-  openDiagnosis: [runId: string];
+  openDiagnosis: [runId: string, caseKey?: string];
   rerunSuite: [suiteId: string];
   toggleSandbox: [];
   deleteRun: [run: EvalRunItem];
@@ -427,7 +427,7 @@ function statusTone(status: string) {
             @review="
               (rcId, verdict, reason) => emit('review', rcId, verdict, reason)
             "
-            @open-diagnosis="(id) => emit('openDiagnosis', id)"
+            @open-diagnosis="(id, ck) => emit('openDiagnosis', id, ck)"
             @open-logs="(targetRun) => emit('openLogs', targetRun)"
           />
         </div>
@@ -738,7 +738,7 @@ function statusTone(status: string) {
                   (rcId, verdict, reason) =>
                     emit('review', rcId, verdict, reason)
                 "
-                @open-diagnosis="(id) => emit('openDiagnosis', id)"
+                @open-diagnosis="(id, ck) => emit('openDiagnosis', id, ck)"
                 @open-logs="(targetRun) => emit('openLogs', targetRun)"
               />
             </template>
