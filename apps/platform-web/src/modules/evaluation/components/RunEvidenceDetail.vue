@@ -5,6 +5,7 @@ import BaseInput from "@/components/base/BaseInput.vue";
 import BaseSelect from "@/components/base/BaseSelect.vue";
 import MetricCard from "@/components/platform/MetricCard.vue";
 import StatusPill from "@/components/platform/StatusPill.vue";
+import FixturePreviewList from "@/modules/evaluation/components/FixturePreviewList.vue";
 import { buildMlflowTraceUrl } from "@/services/observability/langfuse-url";
 import type {
   EvalRunCaseItem,
@@ -114,7 +115,17 @@ const filteredRunCases = computed(() => {
       ["running", "pending", "paused", "completed"].includes(rc.status)
     )
       return false;
-    if (kw && !rc.case_key.toLowerCase().includes(kw)) return false;
+    if (kw) {
+      const snapSummary = (
+        rc.case_snapshot?.prompt_summary || ""
+      ).toLowerCase();
+      if (
+        !rc.case_key.toLowerCase().includes(kw) &&
+        !snapSummary.includes(kw)
+      ) {
+        return false;
+      }
+    }
     return true;
   });
 });
@@ -161,6 +172,66 @@ function caseTranscript(rc: EvalRunCaseItem) {
   return Array.isArray(res?.transcript)
     ? (res.transcript as Array<Record<string, unknown>>)
     : [];
+}
+
+function caseModeLabel(rc: EvalRunCaseItem): string {
+  const mode = rc.case_snapshot?.mode;
+  if (mode === "simulation") return "动态仿真";
+  if (mode === "multi_turn") {
+    return `多轮 (${rc.case_snapshot?.turns?.length || 2}轮)`;
+  }
+  return "单轮";
+}
+
+function errorCategoryLabel(cat: string | null | undefined): {
+  text: string;
+  hint: string;
+} {
+  if (cat === "fail") {
+    return {
+      text: "异常: fail (业务未达标)",
+      hint: "Agent 已正常收口答复，但未通过 L1 规则或 L2 裁判评分",
+    };
+  }
+  if (cat === "runtime_error") {
+    return {
+      text: "异常: runtime_error (执行中断)",
+      hint: "执行未正常收口（如服务端报错、工具阻塞中断或超出审批轮次上限）",
+    };
+  }
+  if (cat === "stream_timeout") {
+    return {
+      text: "异常: stream_timeout (流式超时)",
+      hint: "SSE 流式响应超时",
+    };
+  }
+  if (cat === "eval_error") {
+    return {
+      text: "异常: eval_error (取证/裁判故障)",
+      hint: "Trace 取证或大模型裁判打分环节出错",
+    };
+  }
+  return { text: `异常: ${cat}`, hint: "" };
+}
+
+function snapshotMetricSpecText(m: Record<string, unknown> | string): string {
+  if (typeof m === "string") return m;
+  const name = String(m.name || "");
+  const params =
+    m.params && typeof m.params === "object"
+      ? (m.params as Record<string, unknown>)
+      : {};
+  const parts: string[] = [name];
+  if (params.ground_truth !== undefined) {
+    parts.push(`期望=${String(params.ground_truth)}`);
+  }
+  if (m.threshold !== undefined && name !== "gaia_exact_match") {
+    parts.push(`阈值=${String(m.threshold)}`);
+  }
+  if (m.criteria) {
+    parts.push(String(m.criteria).slice(0, 80));
+  }
+  return parts.join(" · ");
 }
 
 function barPct(count: number) {
@@ -391,37 +462,74 @@ function barPct(count: number) {
         :key="rc.id"
         class="rounded-lg border border-gray-200 dark:border-dark-700 overflow-hidden text-xs bg-white dark:bg-dark-800"
       >
-        <div class="p-3 flex flex-wrap items-center justify-between gap-3">
-          <div class="flex flex-wrap items-center gap-2">
-            <span class="font-mono font-semibold">{{ rc.case_key }}</span>
-            <span class="text-gray-400">#{{ rc.attempt_idx }}</span>
-            <StatusPill :tone="statusTone(rc.status)">
-              <span v-if="rc.status === 'running'" class="animate-pulse"
-                >●
+        <div class="p-3 flex flex-wrap items-start justify-between gap-3">
+          <div class="space-y-1.5 min-w-0 flex-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="font-mono font-semibold">{{ rc.case_key }}</span>
+              <span class="text-gray-400">#{{ rc.attempt_idx }}</span>
+              <StatusPill v-if="rc.case_snapshot" tone="neutral">
+                {{ caseModeLabel(rc) }}
+              </StatusPill>
+              <span
+                v-if="rc.case_snapshot?.fixtures?.length"
+                class="px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 text-[11px]"
+                :title="rc.case_snapshot.fixtures.map((f) => f.name).join(', ')"
+              >
+                📎 {{ rc.case_snapshot.fixtures.length }} 附件
               </span>
-              {{ caseStatusLabel(rc.status) }}
-            </StatusPill>
-            <span v-if="rc.overall_score != null" class="font-semibold">
-              得分 {{ Math.round(rc.overall_score * 100) }}%
-            </span>
-            <span v-if="rc.ttft_ms != null" class="text-gray-500">
-              TTFT {{ rc.ttft_ms }} ms
-            </span>
-            <span v-if="rc.duration_ms != null" class="text-gray-500">
-              耗时 {{ rc.duration_ms }} ms
-            </span>
-            <span v-if="rc.status === 'pending'" class="text-gray-400 italic">
-              排队等待执行槽位...
-            </span>
-            <span
-              v-if="rc.error_category && rc.error_category !== 'none'"
-              class="text-rose-500"
+              <StatusPill :tone="statusTone(rc.status)">
+                <span v-if="rc.status === 'running'" class="animate-pulse"
+                  >●
+                </span>
+                {{ caseStatusLabel(rc.status) }}
+              </StatusPill>
+              <span v-if="rc.overall_score != null" class="font-semibold">
+                得分 {{ Math.round(rc.overall_score * 100) }}%
+              </span>
+              <span v-if="rc.ttft_ms != null" class="text-gray-500">
+                TTFT {{ rc.ttft_ms }} ms
+              </span>
+              <span v-if="rc.duration_ms != null" class="text-gray-500">
+                耗时 {{ rc.duration_ms }} ms
+              </span>
+              <span v-if="rc.status === 'pending'" class="text-gray-400 italic">
+                排队等待执行槽位...
+              </span>
+              <span
+                v-if="rc.error_category && rc.error_category !== 'none'"
+                class="text-rose-600 dark:text-rose-400"
+                :title="errorCategoryLabel(rc.error_category).hint"
+              >
+                {{ errorCategoryLabel(rc.error_category).text }}
+              </span>
+            </div>
+
+            <div
+              v-if="
+                rc.case_snapshot?.prompt_summary ||
+                rc.case_snapshot?.expected_answer
+              "
+              class="text-[11px] text-gray-600 dark:text-dark-300 flex flex-wrap items-center gap-x-3 gap-y-0.5"
             >
-              异常: {{ rc.error_category }}
-            </span>
+              <span
+                v-if="rc.case_snapshot?.prompt_summary"
+                class="truncate max-w-2xl"
+                :title="rc.case_snapshot.prompt_summary"
+              >
+                <span class="text-gray-400">题目：</span
+                >{{ rc.case_snapshot.prompt_summary }}
+              </span>
+              <span
+                v-if="rc.case_snapshot?.expected_answer"
+                class="font-mono text-emerald-700 dark:text-emerald-300 shrink-0"
+              >
+                <span class="text-gray-400 font-sans">标准答案：</span
+                >{{ rc.case_snapshot.expected_answer }}
+              </span>
+            </div>
           </div>
 
-          <div class="flex flex-wrap items-center gap-1.5">
+          <div class="flex flex-wrap items-center gap-1.5 shrink-0">
             <BaseButton
               size="sm"
               variant="secondary"
@@ -451,6 +559,91 @@ function barPct(count: number) {
           v-if="expandedCaseId === rc.id"
           class="p-3 bg-gray-50 dark:bg-dark-800/50 border-t border-gray-100 dark:border-dark-700 space-y-3"
         >
+          <div
+            v-if="rc.case_snapshot"
+            class="grid gap-3 md:grid-cols-2 p-2.5 rounded-lg bg-white dark:bg-dark-900 border border-gray-200/80 dark:border-dark-700"
+          >
+            <div class="space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-semibold text-gray-700 dark:text-dark-200">
+                  原题干与输入附件 ({{ caseModeLabel(rc) }})
+                </span>
+              </div>
+              <div
+                v-if="rc.case_snapshot.simulation"
+                class="text-[11px] space-y-1 text-gray-700 dark:text-dark-200"
+              >
+                <div>
+                  <span class="font-semibold text-indigo-600">仿真目标：</span>
+                  <span class="whitespace-pre-wrap">{{
+                    String(rc.case_snapshot.simulation.goal || "")
+                  }}</span>
+                </div>
+                <div class="text-gray-500 font-mono">
+                  user_mode={{
+                    rc.case_snapshot.simulation.user_mode || "cooperative"
+                  }}
+                  · max_turns={{ rc.case_snapshot.simulation.max_turns || 6 }}
+                </div>
+              </div>
+              <div v-else class="space-y-1.5 max-h-48 overflow-y-auto">
+                <div
+                  v-for="(t, tidx) in rc.case_snapshot.turns"
+                  :key="tidx"
+                  class="text-[11px] whitespace-pre-wrap text-gray-700 dark:text-dark-200"
+                >
+                  <span
+                    v-if="rc.case_snapshot.turns.length > 1"
+                    class="font-mono font-semibold text-primary-600"
+                    >Turn {{ tidx + 1 }} [{{
+                      (t as any).role || "user"
+                    }}]：</span
+                  >{{ String((t as any).content || "") }}
+                </div>
+              </div>
+              <FixturePreviewList
+                v-if="rc.case_snapshot.fixtures?.length"
+                :snapshots="rc.case_snapshot.fixtures"
+                compact
+              />
+            </div>
+
+            <div class="space-y-2">
+              <div class="font-semibold text-gray-700 dark:text-dark-200">
+                判定标准与黄金答案
+              </div>
+              <div
+                v-if="rc.case_snapshot.expected_answer"
+                class="p-2 rounded bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/40 text-[11px]"
+              >
+                <span
+                  class="font-semibold text-emerald-800 dark:text-emerald-200"
+                  >标准黄金答案：</span
+                >
+                <span
+                  class="font-mono text-emerald-700 dark:text-emerald-300"
+                  >{{ rc.case_snapshot.expected_answer }}</span
+                >
+              </div>
+              <div v-if="rc.case_snapshot.metrics?.length" class="space-y-1">
+                <div
+                  v-for="(ms, midx) in rc.case_snapshot.metrics"
+                  :key="midx"
+                  class="text-[11px] px-2 py-1 rounded bg-gray-50 dark:bg-dark-800 border border-gray-200/60 dark:border-dark-700 font-mono text-gray-700 dark:text-dark-200"
+                >
+                  {{ snapshotMetricSpecText(ms) }}
+                </div>
+              </div>
+              <div
+                v-if="rc.error_category && rc.error_category !== 'none'"
+                class="p-2 rounded bg-rose-50/60 dark:bg-rose-950/20 border border-rose-200/70 dark:border-rose-900/40 text-[11px] text-rose-700 dark:text-rose-300"
+              >
+                {{ errorCategoryLabel(rc.error_category).text }} —
+                {{ errorCategoryLabel(rc.error_category).hint }}
+              </div>
+            </div>
+          </div>
+
           <div class="grid gap-3 md:grid-cols-2">
             <div class="space-y-1">
               <div class="font-semibold text-gray-600 dark:text-dark-300">

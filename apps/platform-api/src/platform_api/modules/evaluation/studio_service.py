@@ -575,6 +575,92 @@ def get_run_execution_target(factory, *, run_id: str) -> dict[str, Any]:
         return _serialize_run(run)
 
 
+def _build_case_snapshot(case_def: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(case_def, dict):
+        return None
+    import base64
+    import mimetypes
+
+    turns = case_def.get("turns") if isinstance(case_def.get("turns"), list) else []
+    sim = (
+        case_def.get("simulation")
+        if isinstance(case_def.get("simulation"), dict)
+        else None
+    )
+    exp = (
+        case_def.get("expectations")
+        if isinstance(case_def.get("expectations"), dict)
+        else {}
+    )
+    metrics = (
+        case_def.get("metrics") if isinstance(case_def.get("metrics"), list) else []
+    )
+    meta = (
+        case_def.get("metadata") if isinstance(case_def.get("metadata"), dict) else {}
+    )
+    raw_fixture = case_def.get("fixture") or meta.get("fixture") or {}
+
+    mode = "simulation" if sim else ("multi_turn" if len(turns) > 1 else "single_turn")
+    if sim:
+        prompt_summary = str(sim.get("goal") or "")
+    elif turns:
+        first = turns[0] if isinstance(turns[0], dict) else {}
+        prompt_summary = str(first.get("content") or "")
+    else:
+        prompt_summary = ""
+
+    expected_answer = str(exp.get("expected_answer") or exp.get("gaia_answer") or "")
+
+    fixtures: list[dict[str, Any]] = []
+    if isinstance(raw_fixture, dict):
+        for fname, raw_val in raw_fixture.items():
+            name_str = str(fname)
+            val_str = str(raw_val or "")
+            guessed_mime, _ = mimetypes.guess_type(name_str)
+            mime = guessed_mime or "application/octet-stream"
+            if val_str.startswith("base64:"):
+                b64_body = val_str[len("base64:") :]
+                try:
+                    raw_bytes = base64.b64decode(b64_body, validate=True)
+                    size_bytes = len(raw_bytes)
+                except Exception:  # noqa: BLE001
+                    size_bytes = len(b64_body)
+                kind = "image" if mime.startswith("image/") else "binary"
+                fixtures.append(
+                    {
+                        "name": name_str,
+                        "kind": kind,
+                        "mime": mime,
+                        "size_bytes": size_bytes,
+                        "data_url": f"data:{mime};base64,{b64_body}",
+                    }
+                )
+            else:
+                encoded = base64.b64encode(val_str.encode("utf-8")).decode("ascii")
+                text_mime = guessed_mime or "text/plain"
+                fixtures.append(
+                    {
+                        "name": name_str,
+                        "kind": "text",
+                        "mime": text_mime,
+                        "size_bytes": len(val_str.encode("utf-8")),
+                        "text_preview": val_str[:4000],
+                        "data_url": f"data:{text_mime};charset=utf-8;base64,{encoded}",
+                    }
+                )
+
+    return {
+        "mode": mode,
+        "prompt_summary": prompt_summary[:240],
+        "turns": turns,
+        "simulation": sim,
+        "expected_answer": expected_answer,
+        "expectations": exp,
+        "metrics": metrics,
+        "fixtures": fixtures,
+    }
+
+
 def get_run_detail(factory, *, project_id: str, run_id: str) -> dict[str, Any]:
     with session_scope(factory) as session:
         run = session.get(EvalRun, run_id)
@@ -589,10 +675,25 @@ def get_run_detail(factory, *, project_id: str, run_id: str) -> dict[str, Any]:
         ).all()
         suite = session.get(EvalSuite, run.suite_id)
         version = session.get(EvalSuiteVersion, run.version_id)
+        frozen_list = (
+            version.frozen_cases_json
+            if version and isinstance(version.frozen_cases_json, list)
+            else []
+        )
+        case_def_map = {
+            str(item.get("case_key")): item
+            for item in frozen_list
+            if isinstance(item, dict) and item.get("case_key")
+        }
         model_names = {
             str(m.id): m.display_name
             for m in session.scalars(select(RuntimeCatalogModelRecord)).all()
         }
+        serialized_cases = []
+        for c in cases:
+            row = _serialize_run_case(c)
+            row["case_snapshot"] = _build_case_snapshot(case_def_map.get(c.case_key))
+            serialized_cases.append(row)
         return {
             "run": {
                 **_serialize_run(run),
@@ -603,7 +704,7 @@ def get_run_detail(factory, *, project_id: str, run_id: str) -> dict[str, Any]:
                     model_names.get(run.judge_model_id) if run.judge_model_id else None
                 ),
             },
-            "cases": [_serialize_run_case(c) for c in cases],
+            "cases": serialized_cases,
         }
 
 

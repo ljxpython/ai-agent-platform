@@ -1536,3 +1536,65 @@ def test_l2_position_swap_and_promote_few_shot(monkeypatch):
         == 403
     )
     app.dependency_overrides[get_actor_context] = orig_override
+
+
+def test_fixture_binary_decode_and_content_type() -> None:
+    import base64
+
+    from platform_api.modules.evaluation.studio_router import (
+        _decode_fixture_payload,
+        _fixture_content_type,
+    )
+
+    assert _fixture_content_type("report.pdf", is_binary=True) == "application/pdf"
+    assert _fixture_content_type("chart.png", is_binary=True) == "image/png"
+    assert _fixture_content_type("script.py", is_binary=False) == "text/plain"
+    assert _fixture_content_type("notes.txt", is_binary=False) == "text/plain"
+
+    raw_pdf = b"%PDF-1.4\n\x00\xffbinary"
+    encoded = "base64:" + base64.b64encode(raw_pdf).decode("ascii")
+    data, ctype, is_bin = _decode_fixture_payload("paper.pdf", encoded)
+    assert data == raw_pdf
+    assert ctype == "application/pdf"
+    assert is_bin is True
+
+    txt_data, txt_ctype, txt_is_bin = _decode_fixture_payload("data.csv", "a,b\n1,2\n")
+    assert txt_data == b"a,b\n1,2\n"
+    assert txt_ctype == "text/csv"
+    assert txt_is_bin is False
+
+
+def test_build_case_snapshot_extracts_mode_fixtures_and_expected_answer() -> None:
+    import base64
+
+    from platform_api.modules.evaluation.studio_service import _build_case_snapshot
+
+    png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\nfake").decode("ascii")
+    snap = _build_case_snapshot(
+        {
+            "case_key": "gaia-img-1",
+            "turns": [{"role": "user", "content": "Count the apples."}],
+            "expectations": {"expected_answer": "90"},
+            "metrics": [
+                {
+                    "name": "gaia_exact_match",
+                    "params": {"ground_truth": "90"},
+                }
+            ],
+            "metadata": {
+                "fixture": {
+                    "sheet.png": f"base64:{png_b64}",
+                    "notes.py": "print(90)\n",
+                }
+            },
+        }
+    )
+    assert snap is not None
+    assert snap["mode"] == "single_turn"
+    assert snap["prompt_summary"] == "Count the apples."
+    assert snap["expected_answer"] == "90"
+    by_name = {f["name"]: f for f in snap["fixtures"]}
+    assert by_name["sheet.png"]["kind"] == "image"
+    assert by_name["sheet.png"]["data_url"].startswith("data:image/png;base64,")
+    assert by_name["notes.py"]["kind"] == "text"
+    assert "print(90)" in by_name["notes.py"]["text_preview"]

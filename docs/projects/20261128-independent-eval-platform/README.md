@@ -54,6 +54,7 @@
 | **10** | [定时巡检调度、退化基线门禁与平台告警闭环](10-scheduled-patrol-and-alerting.md) | `eval_patrol_schedules` 模型补齐、`eval-runner` 轻量 Cron 调度与 `Forbid` 防重入、绝对/相对退化判定、复用 `notifications` 站内信与飞书卡片、前端「定时巡检」Tab（Task 10.1–10.4） | **已完成（done：数据库迁移 `20261128_0018`、控制面 CRUD/trigger/cron-preview 与 HMAC 调度告警桥、`eval-runner` 周期领锁与基线对比、前端「定时巡检」Tab 及两轮 `/browser` 实测与 9 张截图留存全部通过，未部署生产）** | `platform-api`、`apps/eval-runner`、`platform-web` |
 | **11** | [AI 诊断分析师能力升级、真实链路日志清洗与优化指导方案](11-eval-diagnosis-skills-and-trace-analysis.md) | 为 `eval_diagnosis` 补齐 6 篇优化知识 Skills、后端 `TraceLogCleaner` 真实 MLflow Span/Loki 日志脱敏清洗与瀑布流引擎、全局聚类/PK对比/只读核对 11 项工具及前端多入口协同讨论（Task 11.1–11.6） | **已完成（done：三端编码、单测/类型/构建及三轮 `/browser` 全链路真实问答复验与 5 张关键步骤截图全部通过，未部署生产）** | `platform-api`、`runtime-service`、`platform-web` |
 | **12** | [L2 裁判防偏见配置化（Position Swap + Few-shot 标尺闭环）](12-l2-anti-bias-configuration.md) | 零迁移复用 `MetricSpec.params` 与 `target_snapshot_json`，落地单题/全局 `Position Swap`、轻量 `Few-shot` 标尺注入与 L3 一键沉淀闭环（Task 12.1–12.4） | **已完成（done：三端编码、单测/类型/构建及 `/browser` 真机全链路实测与 5 张关键截图全部通过，未部署生产）** | `apps/eval-runner`、`platform-api`、`platform-web` |
+| **13** | [业界基准评测集（GAIA）接入方案与 SWE-bench 评估边界](13-industry-benchmark-gaia-integration.md) | 评估 GAIA 与 SWE-bench 评测方向及沙箱/附件卡点，落地 GAIA L1 算子、`base64:` 二进制与图片/源码 Fixture 注入、前端批量文件导入及 Validation Batch 1 转换导入（Task 13.1–13.3） | **已完成（done：双端单测、前端构建及 `/browser` 3 题代表集全链路 100% 通过，未部署生产）** | `apps/eval-runner`、`platform-api`、`platform-web` |
 
 ---
 

@@ -365,4 +365,74 @@ describe("L2 Anti-Bias Configuration UI", () => {
 
     upsertSpy.mockRestore();
   });
+
+  it("RunEvidenceDetail renders case_snapshot prompt summary, expected answer, image preview, and error explanation", async () => {
+    const activeRun: EvalRunItem = {
+      id: "run-snap-1",
+      suite_id: "s1",
+      version_id: "v1",
+      version_num: 1,
+      owner_project_id: "p1",
+      target_project_id: "p1",
+      target_graph_id: "dearflow_agent",
+      target_snapshot: {},
+      mode: "single",
+      concurrency: 3,
+      repeat_k: 1,
+      status: "failed",
+      gate_exit_code: 1,
+      summary_metrics: {},
+      created_by: "admin",
+      created_at: null,
+      finished_at: null,
+    };
+    const rc: EvalRunCaseItem = {
+      id: "rc-snap-1",
+      run_id: "run-snap-1",
+      case_key: "gaia-img-demo",
+      attempt_idx: 1,
+      status: "error",
+      thread_id: null,
+      trace_ids: [],
+      rule_passed: false,
+      overall_score: 0,
+      duration_ms: 1200,
+      ttft_ms: 400,
+      token_usage: {},
+      cost_usd: 0,
+      error_category: "runtime_error",
+      evidence_path: null,
+      results: { final_answer: "", metrics: [] },
+      case_snapshot: {
+        mode: "single_turn",
+        prompt_summary: "What is the area of the polygon?",
+        turns: [{ role: "user", content: "What is the area of the polygon?" }],
+        simulation: null,
+        expected_answer: "39",
+        expectations: { expected_answer: "39" },
+        metrics: [{ name: "gaia_exact_match", params: { ground_truth: "39" } }],
+        fixtures: [
+          {
+            name: "poly.png",
+            kind: "image",
+            mime: "image/png",
+            size_bytes: 12,
+            data_url: "data:image/png;base64,iVBORw0KGgo=",
+          },
+        ],
+      },
+    };
+    const wrapper = mount(RunEvidenceDetail, {
+      props: { activeRun, runCases: [rc] },
+      global: { stubs: { BaseDialog: true } },
+    });
+    expect(wrapper.text()).toContain("What is the area of the polygon?");
+    expect(wrapper.text()).toContain("39");
+    expect(wrapper.text()).toContain("📎 1 附件");
+    expect(wrapper.text()).toContain("执行中断");
+
+    expect(wrapper.text()).toContain("原题干与输入附件");
+    expect(wrapper.text()).toContain("判定标准与黄金答案");
+    expect(wrapper.find('img[alt="poly.png"]').exists()).toBe(true);
+  });
 });

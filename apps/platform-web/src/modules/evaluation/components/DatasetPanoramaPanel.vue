@@ -153,40 +153,113 @@ function submitCreate() {
   showCreateModal.value = false;
 }
 
+function _normalizeImportedRow(
+  row: Record<string, unknown>,
+  idx: number,
+): CaseUpsertPayload {
+  const q = String(row.question ?? row.query ?? row.input ?? "");
+  const gt = String(row.ground_truth ?? row.expected_output ?? "");
+  const baseMeta =
+    row.metadata && typeof row.metadata === "object"
+      ? { ...(row.metadata as Record<string, unknown>) }
+      : {};
+  if (row.fixture && typeof row.fixture === "object" && !baseMeta.fixture) {
+    baseMeta.fixture = row.fixture;
+  }
+  const item: CaseUpsertPayload = {
+    case_key: String(
+      row.case_key || row.id || `import_${String(idx + 1).padStart(3, "0")}`,
+    ),
+    split: row.split === "holdout" ? "holdout" : "dev",
+    turns: Array.isArray(row.turns)
+      ? (row.turns as Array<Record<string, unknown>>)
+      : [{ role: "user", content: q }],
+    simulation: (row.simulation as Record<string, unknown> | null) ?? null,
+    expectations:
+      (row.expectations as Record<string, unknown>) ??
+      (gt ? { expected_answer: gt } : {}),
+    metrics: Array.isArray(row.metrics)
+      ? (row.metrics as Array<Record<string, unknown> | string>)
+      : ["completion"],
+  };
+  if (typeof row.schema_version === "string" && row.schema_version) {
+    item.schema_version = row.schema_version;
+  }
+  if (Array.isArray(row.required_capabilities)) {
+    item.required_capabilities = row.required_capabilities.map(String);
+  }
+  if (Object.keys(baseMeta).length > 0) {
+    item.metadata = baseMeta;
+  }
+  return item;
+}
+
+async function handleImportFileSelected(event: Event) {
+  const input = event.target as HTMLInputElement | null;
+  const file = input?.files?.[0];
+  if (!file) return;
+  importError.value = "";
+  importText.value = await file.text();
+  if (!importName.value.trim()) {
+    importName.value = file.name.replace(/\.(jsonl|json)$/i, "");
+  }
+}
+
 function submitImportJsonl() {
   importError.value = "";
-  const lines = importText.value
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  if (!lines.length || !importName.value.trim()) {
-    importError.value = "请输入题库名称与至少一行 JSONL 用例。";
+  const raw = importText.value.trim();
+  if (!raw || !importName.value.trim()) {
+    importError.value = "请输入题库名称与至少一条 JSON/JSONL 用例。";
     return;
   }
   const parsed: CaseUpsertPayload[] = [];
-  for (let i = 0; i < lines.length; i++) {
+  if (raw.startsWith("{") || raw.startsWith("[")) {
     try {
-      const row = JSON.parse(lines[i]) as Record<string, unknown>;
-      const q = String(row.question ?? row.query ?? row.input ?? "");
-      const gt = String(row.ground_truth ?? row.expected_output ?? "");
-      parsed.push({
-        case_key: String(
-          row.case_key || row.id || `import_${String(i + 1).padStart(3, "0")}`,
-        ),
-        split: row.split === "holdout" ? "holdout" : "dev",
-        turns: Array.isArray(row.turns)
-          ? row.turns
-          : [{ role: "user", content: q }],
-        simulation: (row.simulation as Record<string, unknown> | null) ?? null,
-        expectations:
-          (row.expectations as Record<string, unknown>) ??
-          (gt ? { expected_answer: gt } : {}),
-        metrics: Array.isArray(row.metrics) ? row.metrics : ["completion"],
-      });
+      const whole = JSON.parse(raw) as unknown;
+      if (Array.isArray(whole)) {
+        whole.forEach((r, idx) => {
+          if (r && typeof r === "object") {
+            parsed.push(
+              _normalizeImportedRow(r as Record<string, unknown>, idx),
+            );
+          }
+        });
+      } else if (
+        whole &&
+        typeof whole === "object" &&
+        Array.isArray((whole as Record<string, unknown>).items)
+      ) {
+        const items = (whole as Record<string, unknown>).items as unknown[];
+        items.forEach((r, idx) => {
+          if (r && typeof r === "object") {
+            parsed.push(
+              _normalizeImportedRow(r as Record<string, unknown>, idx),
+            );
+          }
+        });
+      }
     } catch {
-      importError.value = `第 ${i + 1} 行 JSON 格式错误。`;
-      return;
+      // Fall through to line-by-line JSONL parsing
     }
+  }
+  if (!parsed.length) {
+    const lines = raw
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    for (let i = 0; i < lines.length; i++) {
+      try {
+        const row = JSON.parse(lines[i]) as Record<string, unknown>;
+        parsed.push(_normalizeImportedRow(row, i));
+      } catch {
+        importError.value = `第 ${i + 1} 行 JSON 格式错误。`;
+        return;
+      }
+    }
+  }
+  if (!parsed.length) {
+    importError.value = "未解析出有效考题条目。";
+    return;
   }
   emit("importJsonlSuite", {
     name: importName.value.trim(),
@@ -531,14 +604,26 @@ function submitImportJsonl() {
 
     <BaseDialog
       :show="showImportModal"
-      title="批量导入 JSONL 考题"
+      title="批量导入 JSON / JSONL 考题"
       @close="showImportModal = false"
     >
       <div class="space-y-3 text-xs">
-        <div class="grid grid-cols-2 gap-3">
+        <div class="grid grid-cols-3 gap-3">
           <div>
             <label class="block font-medium mb-1">新建题库名称</label>
             <BaseInput v-model="importName" />
+          </div>
+          <div>
+            <label class="block font-medium mb-1">评测集类型</label>
+            <BaseSelect
+              v-model="draftType"
+              :options="[
+                { label: '黄金基准 (golden)', value: 'golden' },
+                { label: '外部基准 (benchmark)', value: 'benchmark' },
+                { label: '回归集 (regression)', value: 'regression' },
+                { label: '精选集 (curated)', value: 'curated' },
+              ]"
+            />
           </div>
           <div>
             <label class="block font-medium mb-1">默认目标 Graph</label>
@@ -547,8 +632,19 @@ function submitImportJsonl() {
         </div>
         <div>
           <label class="block font-medium mb-1">
-            每行一条 JSON（支持 <code>question</code> /
-            <code>ground_truth</code> / <code>case_key</code>）
+            选择本地文件（`.json` / `.jsonl`）或直接粘贴内容
+          </label>
+          <input
+            data-testid="import-jsonl-file-input"
+            type="file"
+            accept=".json,.jsonl,application/json"
+            class="block w-full text-xs text-gray-600 file:mr-3 file:rounded file:border-0 file:bg-primary-50 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-primary-700 hover:file:bg-primary-100"
+            @change="handleImportFileSelected"
+          />
+        </div>
+        <div>
+          <label class="block font-medium mb-1">
+            JSON（含 <code>items</code>）或每行一条 JSONL
           </label>
           <textarea
             v-model="importText"

@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import BaseButton from "@/components/base/BaseButton.vue";
+import BaseDialog from "@/components/base/BaseDialog.vue";
 import BaseInput from "@/components/base/BaseInput.vue";
 import BaseSelect from "@/components/base/BaseSelect.vue";
 import SurfaceCard from "@/components/base/SurfaceCard.vue";
 import EmptyState from "@/components/platform/EmptyState.vue";
 import StatusPill from "@/components/platform/StatusPill.vue";
 import CaseAdvancedDrawer from "@/modules/evaluation/components/CaseAdvancedDrawer.vue";
+import FixturePreviewList from "@/modules/evaluation/components/FixturePreviewList.vue";
 import type {
   CaseUpsertPayload,
   EvalCaseItem,
@@ -48,6 +50,25 @@ const keyword = ref("");
 const rows = ref<EditableRow[]>([]);
 const drawerItem = ref<EvalCaseItem | null>(null);
 const showAdvancedDrawer = ref(false);
+const previewCaseRow = ref<EditableRow | null>(null);
+
+function rowFixtureMap(row: EditableRow): Record<string, unknown> {
+  const meta = row.raw.metadata as Record<string, unknown> | undefined;
+  const f = meta?.fixture;
+  return f && typeof f === "object" ? (f as Record<string, unknown>) : {};
+}
+
+function rowFixtureNames(row: EditableRow): string[] {
+  return Object.keys(rowFixtureMap(row));
+}
+
+function rowModeLabel(row: EditableRow): string {
+  if (row.raw.simulation) return "动态仿真";
+  if ((row.raw.turns?.length ?? 0) > 1) {
+    return `多轮 (${row.raw.turns.length}轮)`;
+  }
+  return "单轮";
+}
 
 const suiteSelectOptions = computed(() =>
   props.suites.map((s) => ({
@@ -205,6 +226,8 @@ function rowToPayload(row: EditableRow): CaseUpsertPayload {
   return {
     case_key: row.case_key.trim(),
     split: row.split,
+    schema_version: row.raw.schema_version || "3",
+    required_capabilities: row.raw.required_capabilities ?? [],
     turns,
     simulation: sim,
     expectations: {
@@ -450,7 +473,7 @@ function removeRow(row: EditableRow) {
                   class="pw-input w-full py-1 px-2 text-xs font-mono"
                   @input="row.dirty = true"
                 />
-                <div class="flex items-center gap-1.5">
+                <div class="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     class="text-[11px] px-1.5 py-0.5 rounded border border-gray-200 dark:border-dark-700"
@@ -462,8 +485,17 @@ function removeRow(row: EditableRow) {
                     {{ row.split }}
                   </button>
                   <StatusPill :tone="row.raw.simulation ? 'info' : 'neutral'">
-                    {{ row.raw.simulation ? "多轮博弈" : "单轮/脚本" }}
+                    {{ rowModeLabel(row) }}
                   </StatusPill>
+                  <button
+                    v-if="rowFixtureNames(row).length"
+                    type="button"
+                    class="text-[11px] px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 hover:bg-sky-100 cursor-pointer"
+                    :title="rowFixtureNames(row).join(', ')"
+                    @click="previewCaseRow = row"
+                  >
+                    📎 {{ rowFixtureNames(row).length }} 附件
+                  </button>
                 </div>
               </td>
               <td class="py-2.5 px-3">
@@ -533,5 +565,19 @@ function removeRow(row: EditableRow) {
       @close="showAdvancedDrawer = false"
       @save="(payload) => emit('saveCase', payload)"
     />
+
+    <BaseDialog
+      v-if="previewCaseRow"
+      :show="true"
+      :title="`挂载附件预览 · ${previewCaseRow?.case_key || ''}`"
+      @close="previewCaseRow = null"
+    >
+      <div v-if="previewCaseRow" class="space-y-3 text-xs">
+        <p class="text-gray-500 dark:text-dark-400">
+          以下附件已打包保存在评测集夹具（<code>metadata.fixture</code>）中，开考时会自动解码注入目标线程工作区。
+        </p>
+        <FixturePreviewList :raw-fixtures="rowFixtureMap(previewCaseRow)" />
+      </div>
+    </BaseDialog>
   </div>
 </template>

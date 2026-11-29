@@ -919,3 +919,97 @@ def test_judge_reason_language_parameter_zh_default_and_en_override():
     ev = Evidence(case_key="c-lang", attempt_idx=1, final_answer="ok")
     assert "简体中文" in _build_criteria("BusinessFacts", "", case, ev, reason_language="zh")
     assert "简体中文" not in _build_criteria("BusinessFacts", "", case, ev, reason_language="en")
+
+
+def test_gaia_exact_match_l1_rule() -> None:
+    from eval_runner.domain.contracts import Case, Evidence, MetricSpec, Turn
+    from eval_runner.scorers.rules import evaluate_l1_rules
+
+    case_num = Case(
+        case_key="gaia-num",
+        turns=[Turn(content="calc")],
+        metrics=[MetricSpec(name="gaia_exact_match", params={"ground_truth": "1234.5"})],
+    )
+    ev_num = Evidence(
+        case_key="gaia-num",
+        final_answer="Let's think step by step.\nFINAL ANSWER: [$1,234.50]",
+    )
+    res_num = evaluate_l1_rules(case_num, ev_num)
+    assert len(res_num) == 1
+    assert res_num[0].passed is True
+    assert res_num[0].layer == "L1"
+
+    case_list = Case(
+        case_key="gaia-list",
+        turns=[Turn(content="list")],
+        metrics=[MetricSpec(name="gaia_exact_match", params={"ground_truth": "apple, 42, banana"})],
+    )
+    ev_list_ok = Evidence(
+        case_key="gaia-list",
+        final_answer="FINAL ANSWER: apple, 42.0, Banana",
+    )
+    assert evaluate_l1_rules(case_list, ev_list_ok)[0].passed is True
+
+    ev_list_bad = Evidence(
+        case_key="gaia-list",
+        final_answer="FINAL ANSWER: apple, 43",
+    )
+    assert evaluate_l1_rules(case_list, ev_list_bad)[0].passed is False
+
+    case_str = Case(
+        case_key="gaia-str",
+        turns=[Turn(content="str")],
+        metrics=[MetricSpec(name="gaia_exact_match", params={"ground_truth": "Sea Gull"})],
+    )
+    ev_str = Evidence(
+        case_key="gaia-str",
+        final_answer="FINAL ANSWER: seagull!",
+    )
+    assert evaluate_l1_rules(case_str, ev_str)[0].passed is True
+
+
+def test_gaia_batch_classify_and_case_conversion() -> None:
+    import base64
+    from eval_runner.domain.contracts import Case
+    from eval_runner.domain.gaia_import import (
+        classify_gaia_batch,
+        convert_gaia_row_to_case,
+    )
+
+    row_offline_pdf = {
+        "task_id": "t-pdf",
+        "Level": "1",
+        "Question": "Read the attached PDF and sum the total.",
+        "Final answer": "42",
+        "file_name": "report.pdf",
+        "Annotator Metadata": {"Tools": "1. PDF reader\n2. Python"},
+    }
+    assert classify_gaia_batch(row_offline_pdf) == ("batch1_offline_local", "ok")
+    payload = convert_gaia_row_to_case(row_offline_pdf, file_bytes=b"%PDF-1.4\x00test")
+    case = Case.model_validate({**payload, "fixture": payload["metadata"]["fixture"]})
+    assert case.case_key == "gaia-val-t-pdf"
+    assert case.required_capabilities == ["workspace_files"]
+    assert payload["expectations"]["expected_answer"] == "42"
+    assert payload["metadata"]["fixture"]["report.pdf"] == "base64:" + base64.b64encode(b"%PDF-1.4\x00test").decode("ascii")
+    assert any(m.name == "gaia_exact_match" and m.params["ground_truth"] == "42" for m in case.metrics)
+    assert any(m.name == "protected_unchanged" for m in case.metrics)
+
+    row_web = {
+        "task_id": "t-web",
+        "Level": "2",
+        "Question": "Search the web for X.",
+        "Final answer": "Yes",
+        "file_name": "",
+        "Annotator Metadata": {"Tools": "1. Web browser\n2. Search engine"},
+    }
+    assert classify_gaia_batch(row_web)[0] == "batch2_web_research"
+
+    row_audio = {
+        "task_id": "t-mp3",
+        "Level": "1",
+        "Question": "Listen to audio.",
+        "Final answer": "hello",
+        "file_name": "clip.mp3",
+        "Annotator Metadata": {"Tools": "1. Audio"},
+    }
+    assert classify_gaia_batch(row_audio)[0] == "batch3_unsupported_media"

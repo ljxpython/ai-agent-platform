@@ -4,6 +4,7 @@ import BaseButton from "@/components/base/BaseButton.vue";
 import BaseDrawer from "@/components/base/BaseDrawer.vue";
 import BaseInput from "@/components/base/BaseInput.vue";
 import BaseSelect from "@/components/base/BaseSelect.vue";
+import FixturePreviewList from "@/modules/evaluation/components/FixturePreviewList.vue";
 import type {
   CaseUpsertPayload,
   EvalCaseItem,
@@ -78,6 +79,10 @@ const reasonLangOptions = [
 
 const availableMetrics = [
   { id: "completion", label: "L1 · completion (任务完成)" },
+  {
+    id: "gaia_exact_match",
+    label: "L1 · gaia_exact_match (GAIA 客观精准匹配)",
+  },
   { id: "artifact_correct", label: "L1 · artifact_correct (产物校验)" },
   { id: "protected_unchanged", label: "L1 · protected_unchanged (源夹具保护)" },
   { id: "approval", label: "L1 · approval (审批防偷跑)" },
@@ -432,6 +437,46 @@ function handleSave() {
           >首轮用户输入（固定轮次及仿真首句）</label
         >
         <textarea v-model="promptText" rows="3" class="pw-input w-full" />
+      </div>
+
+      <div
+        v-if="
+          mode === 'fixed' && props.item?.turns && props.item.turns.length > 1
+        "
+        class="space-y-1.5 p-2.5 rounded-lg bg-gray-50 dark:bg-dark-800/60 border border-gray-200 dark:border-dark-700"
+      >
+        <div class="font-medium text-gray-700 dark:text-dark-200">
+          后续预设轮次（共 {{ props.item.turns.length }} 轮固定脚本）
+        </div>
+        <div
+          v-for="(t, idx) in props.item.turns.slice(1)"
+          :key="idx"
+          class="text-[11px] p-2 rounded bg-white dark:bg-dark-900 border border-gray-200/70 dark:border-dark-700"
+        >
+          <span class="font-mono font-semibold text-primary-600"
+            >Turn {{ idx + 2 }} [{{ (t as any).role || "user" }}]：</span
+          >
+          <span class="whitespace-pre-wrap">{{
+            String((t as any).content || "")
+          }}</span>
+        </div>
+      </div>
+
+      <div
+        v-if="
+          props.item?.metadata &&
+          (props.item.metadata as any).fixture &&
+          Object.keys((props.item.metadata as any).fixture).length
+        "
+        class="space-y-1.5 p-2.5 rounded-lg bg-sky-50/50 dark:bg-sky-950/20 border border-sky-200/70 dark:border-sky-900/40"
+      >
+        <div class="font-medium text-sky-900 dark:text-sky-200">
+          挂载输入附件 (metadata.fixture)
+        </div>
+        <FixturePreviewList
+          :raw-fixtures="(props.item.metadata as any).fixture"
+          compact
+        />
       </div>
 
       <div

@@ -214,7 +214,7 @@ def build_platform_executors(
                 probe.terminal_status == "interrupted"
                 and probe.interrupts
                 and thread_id
-                and interrupt_loops < 6
+                and interrupt_loops < 20
             ):
                 interrupt_loops += 1
                 if sim_session is not None:

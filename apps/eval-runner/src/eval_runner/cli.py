@@ -8,6 +8,12 @@ from pathlib import Path
 import typer
 
 from eval_runner.domain.contracts import Case, Evidence, GateLimits
+from eval_runner.domain.gaia_import import (
+    classify_gaia_batch,
+    convert_gaia_row_to_case,
+    fetch_gaia_attachment,
+    fetch_gaia_validation_rows,
+)
 from eval_runner.domain.legacy_import import convert_legacy_case_payload
 from eval_runner.engine.concurrent_runner import ConcurrentEvalRunner
 
@@ -28,6 +34,66 @@ def import_legacy_jsonl(
     payload = json.dumps({"items": items}, ensure_ascii=False, indent=2)
     if output_json:
         output_json.write_text(payload, encoding="utf-8")
+    else:
+        typer.echo(payload)
+
+
+@app.command("import-gaia")
+def import_gaia_validation(
+    batch: str = typer.Option(
+        "batch1_offline_local",
+        help="Target batch: batch1_offline_local | batch2_web_research | all",
+    ),
+    levels: str = typer.Option("1,2,3", help="Comma-separated GAIA levels to include"),
+    limit: int = typer.Option(0, min=0, help="Optional max cases to export (0=unlimited)"),
+    output_json: Path | None = typer.Option(None, help="Optional output JSON path"),
+    env_file: Path | None = typer.Option(None, help="Optional .env file containing HF_TOKEN"),
+) -> None:
+    """Fetch GAIA validation split, filter by capability batch, and export CaseUpsert JSON."""
+    import os
+    from collections import Counter
+
+    if env_file and env_file.exists():
+        for raw_line in env_file.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip().strip("'").strip('"')
+            if key and key not in os.environ:
+                os.environ[key] = val
+
+    token = os.environ.get("HF_TOKEN", "").strip()
+    if not token:
+        raise typer.BadParameter("HF_TOKEN is required via environment or --env-file")
+
+    allowed_levels = {s.strip() for s in levels.split(",") if s.strip()}
+    rows = fetch_gaia_validation_rows(token)
+    stats: Counter[str] = Counter()
+    items: list[dict[str, object]] = []
+
+    for row in rows:
+        b_name, reason = classify_gaia_batch(row)
+        stats[b_name] += 1
+        if str(row.get("Level") or "") not in allowed_levels:
+            continue
+        if batch != "all" and b_name != batch:
+            continue
+        file_bytes: bytes | None = None
+        if row.get("file_name") and row.get("file_path"):
+            file_bytes = fetch_gaia_attachment(token, str(row["file_path"]))
+        items.append(convert_gaia_row_to_case(row, file_bytes=file_bytes))
+        if limit and len(items) >= limit:
+            break
+
+    result = {"summary": dict(stats), "exported": len(items), "items": items}
+    payload = json.dumps(result, ensure_ascii=False, indent=2)
+    if output_json:
+        output_json.write_text(payload, encoding="utf-8")
+        typer.echo(
+            json.dumps({"summary": dict(stats), "exported": len(items), "output": str(output_json)}, ensure_ascii=False)
+        )
     else:
         typer.echo(payload)
 

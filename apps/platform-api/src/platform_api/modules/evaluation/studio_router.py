@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import hmac
 import json
+import mimetypes
 import time
 from typing import Any, Literal
 from uuid import UUID, uuid4
@@ -1668,7 +1670,21 @@ async def _load_eval_execution_context(request: Request, run_id: str):
     return run_info, target_pid, actor, gateway
 
 
-def _fixture_content_type(name: str) -> str:
+_ALLOWED_UPLOAD_TEXT_MIMES = frozenset(
+    {
+        "text/plain",
+        "text/csv",
+        "text/markdown",
+        "text/html",
+        "text/css",
+        "text/javascript",
+        "application/json",
+    }
+)
+_IMAGE_FIXTURE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp"})
+
+
+def _fixture_content_type(name: str, *, is_binary: bool = False) -> str:
     lower = name.lower()
     if lower.endswith(".csv"):
         return "text/csv"
@@ -1676,7 +1692,23 @@ def _fixture_content_type(name: str) -> str:
         return "application/json"
     if lower.endswith(".md"):
         return "text/markdown"
-    return "text/plain"
+    if lower.endswith(".py"):
+        return "text/plain"
+    guessed, _ = mimetypes.guess_type(name)
+    if guessed:
+        if not is_binary and guessed not in _ALLOWED_UPLOAD_TEXT_MIMES:
+            return "text/plain"
+        return guessed
+    return "application/octet-stream" if is_binary else "text/plain"
+
+
+def _decode_fixture_payload(name: str, raw_content: Any) -> tuple[bytes, str, bool]:
+    """Decode UTF-8 text or `base64:` binary fixture payload for thread upload."""
+    if isinstance(raw_content, str) and raw_content.startswith("base64:"):
+        data = base64.b64decode(raw_content[len("base64:") :], validate=True)
+        return data, _fixture_content_type(name, is_binary=True), True
+    data = str(raw_content).encode("utf-8")
+    return data, _fixture_content_type(name, is_binary=False), False
 
 
 @router.post("/internal/execute-turn")
@@ -1812,20 +1844,30 @@ async def internal_thread_setup(request: Request) -> dict[str, Any]:
         upload_map["evaluation-workspace.txt"] = "Synthetic evaluation workspace.\n"
     fixture_paths: dict[str, str] = {}
     initial_artifacts: dict[str, str] = {}
-    for name, text_content in upload_map.items():
-        data = str(text_content).encode("utf-8")
+    for name, raw_content in upload_map.items():
+        try:
+            data, content_type, is_binary = _decode_fixture_payload(
+                str(name), raw_content
+            )
+        except Exception:  # noqa: BLE001
+            continue
         digest = hashlib.sha256(data).hexdigest()
 
         async def _body(chunk: bytes = data):
             yield chunk
 
         try:
-            ref = await gateway.upload_thread_file(
+            upload_fn = (
+                gateway.upload_thread_image
+                if content_type in _IMAGE_FIXTURE_MIMES
+                else gateway.upload_thread_file
+            )
+            ref = await upload_fn(
                 actor=actor,
                 project_id=target_pid,
                 thread_id=resolved_thread_id,
                 sha256=digest,
-                content_type=_fixture_content_type(str(name)),
+                content_type=content_type,
                 content_length=len(data),
                 body=_body(),
                 file_name=str(name),
@@ -1833,7 +1875,8 @@ async def internal_thread_setup(request: Request) -> dict[str, Any]:
             path = str(ref.get("path") or ref.get("file_path") or "")
             if path:
                 fixture_paths[str(name)] = path
-                initial_artifacts[path] = str(text_content)
+                if not is_binary:
+                    initial_artifacts[path] = str(raw_content)
         except Exception:  # noqa: BLE001
             continue
     return {

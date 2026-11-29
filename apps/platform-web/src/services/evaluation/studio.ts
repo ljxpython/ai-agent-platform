@@ -134,6 +134,26 @@ export interface EvalRunItem {
   finished_at: string | null;
 }
 
+export interface EvalCaseFixturePreview {
+  name: string;
+  kind: "image" | "text" | "binary";
+  mime: string;
+  size_bytes: number;
+  data_url?: string;
+  text_preview?: string;
+}
+
+export interface EvalRunCaseSnapshot {
+  mode: "single_turn" | "multi_turn" | "simulation";
+  prompt_summary: string;
+  turns: Array<Record<string, unknown>>;
+  simulation: Record<string, unknown> | null;
+  expected_answer: string;
+  expectations: Record<string, unknown>;
+  metrics: Array<Record<string, unknown> | string>;
+  fixtures: EvalCaseFixturePreview[];
+}
+
 export interface EvalRunCaseItem {
   id: string;
   run_id: string;
@@ -151,6 +171,7 @@ export interface EvalRunCaseItem {
   error_category: string | null;
   evidence_path: string | null;
   results: Record<string, unknown>;
+  case_snapshot?: EvalRunCaseSnapshot | null;
 }
 
 export interface ReadinessResult {
@@ -305,6 +326,8 @@ export interface CronPreviewResult {
 export interface CaseUpsertPayload {
   case_key: string;
   split: "dev" | "holdout";
+  schema_version?: string;
+  required_capabilities?: string[];
   turns: Array<Record<string, unknown>>;
   simulation: Record<string, unknown> | null;
   expectations: Record<string, unknown>;

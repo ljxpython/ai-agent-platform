@@ -6,9 +6,10 @@ import csv
 import io
 import json
 import re
+import string
 from typing import Any
 
-from eval_runner.domain.contracts import Case, Evidence, MetricResult
+from eval_runner.domain.contracts import Case, Evidence, MetricResult, MetricSpec
 
 _EVIDENCE_GATED_RULES = frozenset(
     {"no_write", "tool_budget", "tool_constraints", "clarification_requested", "retrieved"}
@@ -161,17 +162,84 @@ def req_hit_forbid_only(_exp: dict[str, Any]) -> bool:
     return True
 
 
+def _gaia_normalize_number(number_str: str) -> float:
+    cleaned = number_str
+    for ch in ("$", "%", ","):
+        cleaned = cleaned.replace(ch, "")
+    try:
+        return float(cleaned)
+    except ValueError:
+        return float("inf")
+
+
+def _gaia_normalize_str(input_str: str, *, remove_punct: bool = True) -> str:
+    no_spaces = re.sub(r"\s", "", input_str)
+    if remove_punct:
+        translator = str.maketrans("", "", string.punctuation)
+        return no_spaces.lower().translate(translator)
+    return no_spaces.lower()
+
+
+def _extract_gaia_answer(text: str, marker: str = "FINAL ANSWER:") -> str:
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    if marker:
+        matches = re.findall(
+            rf"{re.escape(marker)}\s*(.+)",
+            raw,
+            flags=re.IGNORECASE,
+        )
+        if matches:
+            candidate = matches[-1].strip()
+            if candidate.startswith("[") and candidate.endswith("]") and len(candidate) >= 2:
+                candidate = candidate[1:-1].strip()
+            return candidate
+    return raw
+
+
+def _gaia_question_scorer(model_answer: str, ground_truth: str) -> bool:
+    def _is_float(val: Any) -> bool:
+        try:
+            float(val)
+            return True
+        except ValueError:
+            return False
+
+    ans = "None" if model_answer is None else str(model_answer)
+    gt = str(ground_truth)
+    if _is_float(gt):
+        return _gaia_normalize_number(ans) == float(gt)
+    if any(ch in gt for ch in (",", ";")):
+        gt_elems = re.split(r"[,;]", gt)
+        ma_elems = re.split(r"[,;]", ans)
+        if len(gt_elems) != len(ma_elems):
+            return False
+        comparisons: list[bool] = []
+        for ma_elem, gt_elem in zip(ma_elems, gt_elems):
+            if _is_float(gt_elem):
+                comparisons.append(_gaia_normalize_number(ma_elem) == float(gt_elem))
+            else:
+                comparisons.append(
+                    _gaia_normalize_str(ma_elem, remove_punct=False)
+                    == _gaia_normalize_str(gt_elem, remove_punct=False)
+                )
+        return all(comparisons)
+    return _gaia_normalize_str(ans) == _gaia_normalize_str(gt)
+
+
 def evaluate_l1_rules(case: Case, evidence: Evidence) -> list[MetricResult]:
     """Run all zero-LLM deterministic L1 assertions required by the case."""
     results: list[MetricResult] = []
-    metric_names = [m.name for m in case.metrics] or ["completion"]
+    metric_specs = list(case.metrics) or [MetricSpec(name="completion")]
     exp = case.expectations
     checks = evidence.checks or {}
     trace_info = checks.get("trace_collection") or {}
     trace_incomplete = trace_info.get("complete") is False
     read_errors = checks.get("artifact_read_errors") or {}
 
-    for name in metric_names:
+    for metric in metric_specs:
+        name = metric.name
         if name in _EVIDENCE_GATED_RULES and trace_incomplete:
             results.append(
                 MetricResult(
@@ -478,4 +546,33 @@ def evaluate_l1_rules(case: Case, evidence: Evidence) -> list[MetricResult]:
                     reason="" if ok else f"adopted_counterfactual={leaked}",
                 )
             )
+        elif name == "gaia_exact_match":
+            gt = metric.params.get("ground_truth")
+            if gt is None:
+                gt = exp.get("gaia_answer")
+            if gt is None:
+                gt = exp.get("expected_answer")
+            if gt is None or str(gt).strip() == "":
+                results.append(
+                    MetricResult(
+                        name="gaia_exact_match",
+                        layer="L1",
+                        passed=False,
+                        score=0.0,
+                        reason="missing_gaia_ground_truth",
+                    )
+                )
+            else:
+                marker = str(metric.params.get("answer_marker") or "FINAL ANSWER:")
+                extracted = _extract_gaia_answer(evidence.final_answer, marker=marker)
+                ok = _gaia_question_scorer(extracted, str(gt))
+                results.append(
+                    MetricResult(
+                        name="gaia_exact_match",
+                        layer="L1",
+                        passed=ok,
+                        score=1.0 if ok else 0.0,
+                        reason="" if ok else f"extracted={extracted!r},expected={str(gt)!r}",
+                    )
+                )
     return results
