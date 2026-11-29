@@ -93,6 +93,43 @@ export function injectLiveReasonings(
   return current;
 }
 
+function getMessageTextLength(msg: BaseMessage): number {
+  const content: unknown = msg.content;
+  if (typeof content === "string") {
+    return content
+      .replace(/<(?:think|thinking)>[\s\S]*?(?:<\/(?:think|thinking)>|$)/gi, "")
+      .trim().length;
+  }
+  if (Array.isArray(content)) {
+    let total = 0;
+    for (const block of content) {
+      if (typeof block === "string") {
+        total += block.trim().length;
+      } else if (block && typeof block === "object") {
+        const b = block as Record<string, unknown>;
+        if (
+          (b.type === "text" || b.type === "text-plain") &&
+          typeof b.text === "string"
+        ) {
+          total += b.text
+            .replace(
+              /<(?:think|thinking)>[\s\S]*?(?:<\/(?:think|thinking)>|$)/gi,
+              "",
+            )
+            .trim().length;
+        } else if (
+          (b.type === "document" || b.type === "markdown") &&
+          typeof b.content === "string"
+        ) {
+          total += b.content.trim().length;
+        }
+      }
+    }
+    return total;
+  }
+  return 0;
+}
+
 /**
  * 2. 权威快照与流式增量正序对齐
  */
@@ -104,13 +141,41 @@ export function reconcileSnapshotWithStream(
     return [...current];
   }
   const currentById = new Map<string, BaseMessage>();
-  for (const msg of current) {
+  let lastHumanIdxInCurrent = -1;
+  current.forEach((msg, idx) => {
     if (msg.id) currentById.set(msg.id, msg);
-  }
-  // 严格以 snapshot 权威检查点时间线为基底（保留正序），并融入 current 中的实时增强
-  const merged = snapshot.map(
-    (msg) => (msg.id && currentById.get(msg.id)) || msg,
-  );
+    if (getMsgType(msg) === "human") lastHumanIdxInCurrent = idx;
+  });
+
+  let lastHumanIdxInSnapshot = -1;
+  snapshot.forEach((msg, idx) => {
+    if (getMsgType(msg) === "human") lastHumanIdxInSnapshot = idx;
+  });
+
+  // 严格以 snapshot 权威检查点时间线为基底（保留正序），并融入 current 中的实时增强；
+  // 但绝不用流式重连期间残缺的投影（例如仅剩 reasoning 而丢掉 text）覆盖已落盘的完整历史正文。
+  const merged = snapshot.map((msg, snapshotIdx) => {
+    if (!msg.id) return msg;
+    const liveMsg = currentById.get(msg.id);
+    if (!liveMsg) return msg;
+
+    const isPriorTurnInSnapshot =
+      lastHumanIdxInSnapshot !== -1 && snapshotIdx < lastHumanIdxInSnapshot;
+    const liveIdx = current.indexOf(liveMsg);
+    const isPriorTurnInCurrent =
+      lastHumanIdxInCurrent !== -1 &&
+      liveIdx !== -1 &&
+      liveIdx < lastHumanIdxInCurrent;
+    if (isPriorTurnInSnapshot || isPriorTurnInCurrent) {
+      return msg;
+    }
+
+    if (getMessageTextLength(msg) > 0 && getMessageTextLength(liveMsg) === 0) {
+      return msg;
+    }
+
+    return liveMsg;
+  });
   // 将 current 中尚未落盘到 snapshot 的最新增量消息追加在末尾
   const snapshotIds = new Set(snapshot.map((msg) => msg.id).filter(Boolean));
   for (const msg of current) {

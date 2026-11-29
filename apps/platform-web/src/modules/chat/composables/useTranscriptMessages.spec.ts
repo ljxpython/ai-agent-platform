@@ -652,3 +652,59 @@ it("preserves chronological order of snapshot history when stream messages only 
     scope.stop();
   }
 });
+
+it("preserves prior turn text when next turn starts streaming and stream messages degrades prior AI content to reasoning-only", () => {
+  const turn1User = new HumanMessage({ id: "u-1", content: "你好" });
+  const turn1FullAi = new AIMessage({
+    id: "ai-1",
+    content: [
+      { type: "reasoning", reasoning: "Thinking about greeting..." },
+      { type: "text", text: "你好！我是 Dear Agent。" },
+    ],
+    additional_kwargs: { reasoning_content: "Thinking about greeting..." },
+  });
+  const turn1DegradedAi = new AIMessage({
+    id: "ai-1",
+    content: [
+      { type: "reasoning", reasoning: "Thinking about greeting..." },
+      { type: "text", text: "" },
+    ],
+    additional_kwargs: { reasoning_content: "Thinking about greeting..." },
+  });
+  const turn2User = new HumanMessage({ id: "u-2", content: "你叫什么名字" });
+
+  const stream = {
+    messages: shallowRef([turn1FullAi]),
+    values: shallowRef({ messages: [turn1User, turn1FullAi] }),
+    isLoading: shallowRef(false),
+    subgraphs: shallowRef(new Map()),
+    subagents: shallowRef(new Map()),
+  };
+  const scope = effectScope();
+  try {
+    const rootMessages = scope.run(() =>
+      useTranscriptMessages(stream as unknown as AnyStream),
+    )!;
+    hooks.onEvent({
+      method: "values",
+      params: {
+        namespace: [],
+        data: { messages: [turn1User, turn1FullAi] },
+      },
+    });
+
+    // Turn 2 starts: stream.isLoading becomes true and stream.messages temporarily
+    // holds a degraded projection of ai-1 (reasoning only, empty text) before turn 2 values arrive
+    stream.isLoading.value = true;
+    stream.messages.value = [turn1User, turn1DegradedAi, turn2User];
+
+    const ai1 = rootMessages.value.find((m) => m.id === "ai-1");
+    expect(ai1).toBeDefined();
+    expect(ai1?.content).toEqual([
+      { type: "reasoning", reasoning: "Thinking about greeting..." },
+      { type: "text", text: "你好！我是 Dear Agent。" },
+    ]);
+  } finally {
+    scope.stop();
+  }
+});
