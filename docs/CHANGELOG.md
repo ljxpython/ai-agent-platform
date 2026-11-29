@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+- AI 出题专家（`eval_copilot`）与 AI 诊断专家（`eval_diagnosis`）工业级改造完成（本地全栈三 Agent `/browser` 实测通过，待部署）：统一沉淀共享无磁盘摘要、可配置领域工作记忆与评测内部客户端基础设施；完成 `eval_copilot` 六模块拆解与 `graph_tools()` 动态工具权威校验；双专家开启深度思考模式（`pro`）、单模型韧性重试、四层上下文防溢出自愈、简体中文约束与 `error_stage`/`safe_error_summary` 联动，并为 `eval_diagnosis` 增加并行抽样与收敛预算门禁防止长流超时；前端抽取共享 `ReasoningCollapse.vue` 折叠思考过程，修复 `studio.ts`/`usePlatformAssistantSession.ts` 中 LangChain `content-block-finish` 导致的文本重复累加与 `values` 跨轮覆盖及 `respondExpertInterrupt` 结构化方案卡漏解析缺陷。
+
+- 独立评测中台「线上对话转评测 Case」全栈闭环落地（本地已完成，待部署）：聊天页与工作台「转为评测集 / 从线上会话导入」全面切换至原生独立评测中台（零 PostgreSQL 表迁移，不再强制依赖外部 EvalFlow 开关与转发）；支持跨项目合规筛选线上历史会话、PII 脱敏与密钥拦截、保留初态/增量上传 `fixture` 的快速结构化建集/追加，以及后台 `202` 非阻塞调用 AI 出题专家（`eval_copilot` 新增 `read_session_snapshot` 与 `session-to-case` Skill）自动提炼单轮/反事实/动态仿真等多条 `Case v3` 候选草稿并推送站内信直达 `/workspace/projects/{project_id}/evaluation/{suite_id}`。
+
+- 平台助手工业级稳定性与精准排障升级（本地已完成，待部署）：锁定全程简体中文与结论前置输出并折叠展示推理过程，修复多轮工具调用间隙流式内容丢帧与审批流实时打字效果；接入虚拟上下文折叠、安全滚动摘要、溢出自动压缩恢复与多轮目标锚定工作记忆；支持在脱敏白名单内透出 `error_stage` 与 `safe_error_summary`，新增 `inspect_run_incident` 单次聚合排障及源码命中上下文切片与翻页提示。
+
 - L2 裁判防偏见配置化与 L3 标尺沉淀闭环落地：考题高级配置抽屉支持单题/单指标开启 `Position Swap`（双向位置校验）并维护最多 3 条专家标定 `Few-shot` 黄金样例，开考弹窗支持单配置与矩阵打擂一键勾选全局 `Position Swap`，打擂取证详情支持展示 `PositionSwap 已开启` 徽标、正反序对比得分明细以及从 L3 人工复核意见一键沉淀为对应指标的 `Few-shot` 标尺。
 
 - AI 诊断分析师（`eval_diagnosis`）能力全面升级：新增 6 篇面向 Agent 优化的内置领域 Skills、后端 `TraceLogCleaner` 确定性清洗引擎（敏感脱敏、噪声剥离、跨轮历史消息折叠、Span 耗时瀑布流与循环段检测）、真实 MLflow Trace（并发拉取）与 Loki/`eval_run_logs` 跨服务日志检索、全局失败聚类/PK 对比/冻结考题只读核对 11 项分析工具，以及单题「🔬 深挖 Trace 诊断」、PK 弹窗「🩺 AI 诊断分析 PK 退化」穿透入口和可一键复制的结构化优化行动建议卡。

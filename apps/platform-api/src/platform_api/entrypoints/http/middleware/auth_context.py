@@ -84,6 +84,7 @@ def register_auth_context_middleware(app: FastAPI, settings: Settings) -> None:
         ("POST", "/api/evaluation/internal/workbench/source"),
         ("POST", "/api/evaluation/internal/judge-model-config"),
         ("POST", "/api/evaluation/internal/copilot-context"),
+        ("POST", "/api/evaluation/internal/copilot-session-snapshot"),
         ("POST", "/api/evaluation/internal/copilot-suites"),
         ("POST", "/api/evaluation/internal/copilot-capabilities"),
         ("POST", "/api/evaluation/internal/copilot-failures"),

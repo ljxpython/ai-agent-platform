@@ -9,10 +9,11 @@ import hmac
 import json
 import mimetypes
 import time
+from types import SimpleNamespace
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response, status
 from starlette.concurrency import run_in_threadpool
 
 from platform_api.core.context.models import ActorContext
@@ -24,7 +25,12 @@ from platform_api.core.errors import (
     PlatformApiError,
 )
 from platform_api.entrypoints.http.dependencies import get_actor_context
-from platform_api.modules.evaluation import patrol_service, studio_service, targets
+from platform_api.modules.evaluation import (
+    patrol_service,
+    session_conversion,
+    studio_service,
+    targets,
+)
 from platform_api.modules.evaluation.studio_schemas import (
     CaseImportRequest,
     CaseUpsert,
@@ -33,6 +39,7 @@ from platform_api.modules.evaluation.studio_schemas import (
     ExpertThreadCreateRequest,
     ExpertTurnStreamRequest,
     HumanReviewCreate,
+    ImportCasesFromSuiteRequest,
     MatrixCreate,
     PatrolCreate,
     PatrolUpdate,
@@ -42,7 +49,9 @@ from platform_api.modules.evaluation.studio_schemas import (
     RunControlRequest,
     RunCreate,
     SandboxFlagRequest,
+    SessionsToCasesRequest,
     SessionsToSuiteRequest,
+    SourceSessionQuery,
     SuiteCreate,
 )
 from platform_api.modules.iam.application import (
@@ -146,10 +155,261 @@ def delete_suite(
     )
 
 
+def _pick_default_copilot_model_id(session_factory: Any) -> str | None:
+    from sqlalchemy import select
+
+    from platform_api.modules.runtime_catalog.infra.sqlalchemy.models import (
+        RuntimeCatalogModelRecord,
+    )
+
+    with session_factory() as session:
+        rows = session.scalars(
+            select(RuntimeCatalogModelRecord).where(
+                RuntimeCatalogModelRecord.enabled.is_(True)
+            )
+        ).all()
+    safe = [r for r in rows if "broken" not in (r.model_name or "").lower()]
+    pick = (
+        next(
+            (
+                r
+                for r in safe
+                if (r.provider or "").lower() == "chickener"
+                and "deepseek" in (r.model_name or "").lower()
+            ),
+            None,
+        )
+        or next(
+            (
+                r
+                for r in safe
+                if (r.provider or "").lower() == "xiaok"
+                and "deepseek" in (r.model_name or "").lower()
+            ),
+            None,
+        )
+        or (safe[0] if safe else None)
+    )
+    return str(pick.id) if pick else None
+
+
+def _build_internal_gateway(
+    app: Any,
+    actor: ActorContext,
+    project_id: str,
+    fallback_gateway: RuntimeGatewayService | None = None,
+    *,
+    tenant_id: str | None = None,
+) -> RuntimeGatewayService:
+    if get_runtime_gateway_service in app.dependency_overrides:
+        if fallback_gateway is not None:
+            return fallback_gateway
+        return app.dependency_overrides[get_runtime_gateway_service]()
+    resolved_tenant = tenant_id or getattr(actor, "tenant_id", None) or "__default"
+    req_proxy = SimpleNamespace(
+        app=app,
+        path_params={},
+        state=SimpleNamespace(
+            platform_context=SimpleNamespace(
+                tenant=SimpleNamespace(tenant_id=resolved_tenant),
+                request=SimpleNamespace(
+                    request_id=f"eval-bg-{uuid4().hex[:12]}",
+                    trace_id=f"eval-bg-{uuid4().hex[:12]}",
+                ),
+            )
+        ),
+    )
+    return build_runtime_gateway_service(req_proxy, actor, project_id)
+
+
+def _resolve_project_gateway(
+    request: Request,
+    actor: ActorContext,
+    target_project_id: str,
+    default_gateway: RuntimeGatewayService | None = None,
+) -> RuntimeGatewayService:
+    if not actor.project_role_set(target_project_id) and not actor.has_platform_role(
+        "platform_super_admin"
+    ):
+        raise ForbiddenError(
+            code="project_role_missing",
+            message="无权访问目标项目的会话或执行资源。",
+        )
+    if (
+        get_runtime_gateway_service in request.app.dependency_overrides
+        and default_gateway is not None
+    ):
+        return default_gateway
+    return build_runtime_gateway_service(request, actor, target_project_id)
+
+
+@router.post("/studio/source-sessions")
+async def list_studio_source_sessions(
+    request: Request,
+    body: SourceSessionQuery,
+    actor: ActorContext = Depends(get_actor_context),
+    gateway: RuntimeGatewayService = Depends(get_runtime_gateway_service),
+) -> dict[str, Any]:
+    pid = _authorize_project(request, actor, PermissionCode.PROJECT_EVALUATION_MANAGE)
+    source_pid = body.source_project_id or pid
+    source_gateway = (
+        gateway
+        if source_pid == pid
+        else _resolve_project_gateway(request, actor, source_pid, gateway)
+    )
+    return await session_conversion.search_source_sessions(
+        source_gateway,
+        actor=actor,
+        project_id=source_pid,
+        agent_id=str(body.agent_id) if body.agent_id else None,
+        since=body.since,
+        until=body.until,
+        status=body.status,
+        offset=body.offset,
+    )
+
+
+async def _execute_sessions_conversion(
+    request: Request,
+    response: Response,
+    background_tasks: BackgroundTasks,
+    actor: ActorContext,
+    gateway: RuntimeGatewayService,
+    *,
+    project_id: str,
+    source_project_id: str,
+    suite: dict[str, Any],
+    thread_ids: list[str],
+    mode: str,
+    on_conflict: str,
+    model_id: str | None,
+    request_id: UUID | None,
+    data_class: str,
+    instruction: str,
+    success_status_code: int,
+) -> dict[str, Any]:
+    source_gateway = (
+        gateway
+        if source_project_id == project_id
+        else _resolve_project_gateway(request, actor, source_project_id, gateway)
+    )
+    suite_id = str(suite["id"])
+    suite_name = str(suite["name"])
+    default_graph_id = str(suite.get("default_graph_id") or "dearflow_agent")
+
+    if mode == "ai_copilot":
+        resolved_model_id = model_id or await run_in_threadpool(
+            _pick_default_copilot_model_id, request.app.state.db_session_factory
+        )
+        copilot_gateway = _resolve_project_gateway(request, actor, project_id, gateway)
+        task_store = session_conversion.get_conversion_task_store(request.app.state)
+        task, reused = task_store.create_or_get(
+            project_id=project_id,
+            actor_id=actor.user_id or "unknown",
+            suite_id=suite_id,
+            suite_name=suite_name,
+            thread_ids=thread_ids,
+            request_id=str(request_id) if request_id else None,
+        )
+        if not reused:
+            app_ref = request.app
+            ctx_tenant = getattr(
+                getattr(
+                    getattr(request.state, "platform_context", None), "tenant", None
+                ),
+                "tenant_id",
+                None,
+            )
+            background_tasks.add_task(
+                session_conversion.run_ai_copilot_conversion_background,
+                session_factory=request.app.state.db_session_factory,
+                task_store=task_store,
+                task_id=task["task_id"],
+                actor=actor,
+                project_id=project_id,
+                source_project_id=source_pid
+                if (source_pid := source_project_id)
+                else project_id,
+                suite_id=suite_id,
+                suite_name=suite_name,
+                default_graph_id=default_graph_id,
+                thread_ids=thread_ids,
+                source_gateway=source_gateway,
+                copilot_gateway=copilot_gateway,
+                gateway_refresher=lambda: _build_internal_gateway(
+                    app_ref,
+                    actor,
+                    project_id,
+                    copilot_gateway,
+                    tenant_id=ctx_tenant,
+                ),
+                model_id=resolved_model_id,
+                data_class=data_class,
+                instruction=instruction,
+            )
+        response.status_code = status.HTTP_202_ACCEPTED
+        return {
+            "status": "accepted",
+            "mode": "ai_copilot",
+            "reused": reused,
+            "task_id": task["task_id"],
+            "suite_id": suite_id,
+            "suite_name": suite_name,
+            "poll_url": f"/api/evaluation/studio/session-conversions/{task['task_id']}",
+            "action_url": f"/workspace/projects/{project_id}/evaluation/{suite_id}",
+            "message": "AI 出题专家正在后台脱敏整理会话并生成测试用例，完成后将通过通知中心提醒您。",
+        }
+
+    snapshots, failures = await session_conversion.snapshot_and_sanitize_sessions(
+        source_gateway,
+        actor=actor,
+        source_project_id=source_project_id,
+        thread_ids=thread_ids,
+        data_class=data_class,
+    )
+    existing_detail = await run_in_threadpool(
+        studio_service.get_suite_detail,
+        request.app.state.db_session_factory,
+        project_id=project_id,
+        suite_id=suite_id,
+    )
+    existing_keys = {c["case_key"] for c in existing_detail.get("cases") or []}
+    imported_cases, skipped_keys = session_conversion.build_quick_cases_from_snapshots(
+        snapshots,
+        source_project_id=source_project_id,
+        existing_keys=existing_keys,
+        on_conflict=on_conflict,
+    )
+    if imported_cases:
+        await run_in_threadpool(
+            studio_service.import_cases,
+            request.app.state.db_session_factory,
+            project_id=project_id,
+            suite_id=suite_id,
+            items=imported_cases,
+        )
+    detail = await run_in_threadpool(
+        studio_service.get_suite_detail,
+        request.app.state.db_session_factory,
+        project_id=project_id,
+        suite_id=suite_id,
+    )
+    response.status_code = success_status_code
+    return {
+        **detail,
+        "imported": len(imported_cases),
+        "skipped": skipped_keys,
+        "failures": failures,
+        "imported_keys": [c.case_key for c in imported_cases],
+    }
+
+
 @router.post("/studio/suites/from-sessions", status_code=201)
 async def create_suite_from_sessions(
     request: Request,
+    response: Response,
     body: SessionsToSuiteRequest,
+    background_tasks: BackgroundTasks,
     actor: ActorContext = Depends(get_actor_context),
     gateway: RuntimeGatewayService = Depends(get_runtime_gateway_service),
 ) -> dict[str, Any]:
@@ -168,71 +428,80 @@ async def create_suite_from_sessions(
             default_graph_id=body.default_graph_id,
         ),
     )
-    imported_cases: list[CaseUpsert] = []
-    for idx, raw_tid in enumerate(body.thread_ids, start=1):
-        question = ""
-        expected_answer = ""
-        try:
-            state = await gateway.get_thread_state(
-                actor=actor,
-                project_id=source_pid,
-                thread_id=raw_tid,
-                params={},
-            )
-            messages = (
-                state.get("values", {}).get("messages", [])
-                if isinstance(state, dict)
-                else []
-            )
-            for msg in messages:
-                if not isinstance(msg, dict):
-                    continue
-                role = str(msg.get("role") or msg.get("type") or "")
-                content = msg.get("content")
-                text_val = (
-                    content
-                    if isinstance(content, str)
-                    else json.dumps(content, ensure_ascii=False)
-                    if content is not None
-                    else ""
-                )
-                if not question and role in {"human", "user"} and text_val.strip():
-                    question = text_val.strip()[:2000]
-                elif role in {"ai", "assistant"} and text_val.strip():
-                    expected_answer = text_val.strip()[:4000]
-        except Exception:
-            question = f"基于会话 {raw_tid[:8]} 的回归问题"
-        imported_cases.append(
-            CaseUpsert(
-                case_key=f"session_{idx:03d}_{raw_tid[:6]}",
-                split="dev",
-                turns=[
-                    {
-                        "role": "user",
-                        "content": question or f"会话 {raw_tid[:8]} 测试指令",
-                    }
-                ],
-                expectations={"expected_answer": expected_answer}
-                if expected_answer
-                else {},
-                metrics=[{"name": "completion"}],
-                metadata={"source_thread_id": raw_tid, "source_project_id": source_pid},
-            )
-        )
-    if imported_cases:
-        await run_in_threadpool(
-            studio_service.import_cases,
-            request.app.state.db_session_factory,
-            project_id=pid,
-            suite_id=suite["id"],
-            items=imported_cases,
-        )
-    return await run_in_threadpool(
+    return await _execute_sessions_conversion(
+        request,
+        response,
+        background_tasks,
+        actor,
+        gateway,
+        project_id=pid,
+        source_project_id=source_pid,
+        suite=suite,
+        thread_ids=body.thread_ids,
+        mode=body.mode,
+        on_conflict="rename",
+        model_id=body.model_id,
+        request_id=body.request_id,
+        data_class=body.data_class,
+        instruction=body.instruction,
+        success_status_code=status.HTTP_201_CREATED,
+    )
+
+
+@router.post("/studio/suites/{suite_id}/cases/from-sessions")
+async def append_cases_from_sessions(
+    request: Request,
+    response: Response,
+    suite_id: UUID,
+    body: SessionsToCasesRequest,
+    background_tasks: BackgroundTasks,
+    actor: ActorContext = Depends(get_actor_context),
+    gateway: RuntimeGatewayService = Depends(get_runtime_gateway_service),
+) -> dict[str, Any]:
+    pid = _authorize_project(request, actor, PermissionCode.PROJECT_EVALUATION_MANAGE)
+    detail = await run_in_threadpool(
         studio_service.get_suite_detail,
         request.app.state.db_session_factory,
         project_id=pid,
-        suite_id=suite["id"],
+        suite_id=str(suite_id),
     )
+    source_pid = body.source_project_id or pid
+    return await _execute_sessions_conversion(
+        request,
+        response,
+        background_tasks,
+        actor,
+        gateway,
+        project_id=pid,
+        source_project_id=source_pid,
+        suite=detail["suite"],
+        thread_ids=body.thread_ids,
+        mode=body.mode,
+        on_conflict=body.on_conflict,
+        model_id=body.model_id,
+        request_id=body.request_id,
+        data_class=body.data_class,
+        instruction=body.instruction,
+        success_status_code=status.HTTP_200_OK,
+    )
+
+
+@router.get("/studio/session-conversions/{task_id}")
+def get_session_conversion_status(
+    request: Request,
+    task_id: str,
+    actor: ActorContext = Depends(get_actor_context),
+) -> dict[str, Any]:
+    pid = _authorize_project(request, actor, PermissionCode.PROJECT_EVALUATION_READ)
+    task = session_conversion.get_conversion_task_store(request.app.state).get(
+        task_id, project_id=pid
+    )
+    if task is None:
+        raise NotFoundError(
+            code="eval_conversion_task_not_found",
+            message="未找到该会话转换任务（可能已过期，请直接查看评测集或通知中心）。",
+        )
+    return task
 
 
 @router.post("/studio/suites/{suite_id}/cases/import")
@@ -248,6 +517,24 @@ def import_suite_cases(
         project_id=pid,
         suite_id=str(suite_id),
         items=body.items,
+    )
+
+
+@router.post("/studio/suites/{suite_id}/cases/import-from-suite")
+def import_cases_from_suite(
+    request: Request,
+    suite_id: UUID,
+    body: ImportCasesFromSuiteRequest,
+    actor: ActorContext = Depends(get_actor_context),
+) -> dict[str, Any]:
+    pid = _authorize_project(request, actor, PermissionCode.PROJECT_EVALUATION_MANAGE)
+    return studio_service.import_cases_from_suite(
+        request.app.state.db_session_factory,
+        project_id=pid,
+        suite_id=str(suite_id),
+        source_suite_id=str(body.source_suite_id),
+        case_keys=body.case_keys,
+        on_conflict=body.on_conflict,
     )
 
 
@@ -878,6 +1165,53 @@ async def internal_copilot_save_cases(request: Request) -> dict[str, Any]:
     )
 
 
+@router.post("/internal/copilot-session-snapshot")
+async def internal_copilot_session_snapshot(request: Request) -> dict[str, Any]:
+    raw = await request.body()
+    _verify_internal_hmac(request, "copilot-session-snapshot", raw)
+    payload = json.loads(raw or b"{}")
+    project_id = str(payload["project_id"])
+    source_project_id = str(payload.get("source_project_id") or project_id)
+    actor_id = str(payload.get("actor_id") or "")
+    raw_tids = [
+        str(t).strip() for t in (payload.get("thread_ids") or []) if str(t).strip()
+    ]
+    if not raw_tids or len(raw_tids) > 10:
+        raise BadRequestError(
+            code="copilot_thread_ids_invalid",
+            message="请提供 1 到 10 个有效的会话 thread_id。",
+        )
+    actor = await run_in_threadpool(
+        load_user_actor,
+        session_factory=request.app.state.db_session_factory,
+        user_id=actor_id,
+        project_id=source_project_id,
+    )
+    if actor is None or (
+        not actor.project_role_set(source_project_id)
+        and not actor.has_platform_role("platform_super_admin")
+    ):
+        raise ForbiddenError(
+            code="copilot_source_access_denied",
+            message="操作用户无权读取来源项目的会话内容。",
+        )
+
+    gateway = _build_internal_gateway(request.app, actor, source_project_id)
+
+    snapshots, failures = await session_conversion.snapshot_and_sanitize_sessions(
+        gateway,
+        actor=actor,
+        source_project_id=source_project_id,
+        thread_ids=raw_tids,
+        data_class=str(payload.get("data_class") or "business"),
+    )
+    return {
+        "source_project_id": source_project_id,
+        "snapshots": snapshots,
+        "failures": failures,
+    }
+
+
 @router.post("/internal/copilot-trial-run")
 async def internal_copilot_trial_run(
     request: Request,
@@ -1314,6 +1648,8 @@ async def list_expert_threads(
         if not isinstance(row, dict):
             continue
         meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+        if meta.get("auto_conversion"):
+            continue
         row_ref = meta.get("ref_id")
         if ref_id and row_ref and str(row_ref) != str(ref_id):
             continue
@@ -1501,45 +1837,9 @@ async def stream_expert_turn(
         pass
     resolved_model_id = body.model_id
     if not resolved_model_id:
-
-        def _pick_default_model():
-            from sqlalchemy import select
-
-            from platform_api.modules.runtime_catalog.infra.sqlalchemy.models import (
-                RuntimeCatalogModelRecord,
-            )
-
-            with request.app.state.db_session_factory() as session:
-                rows = session.scalars(
-                    select(RuntimeCatalogModelRecord).where(
-                        RuntimeCatalogModelRecord.enabled.is_(True)
-                    )
-                ).all()
-            safe = [r for r in rows if "broken" not in (r.model_name or "").lower()]
-            pick = (
-                next(
-                    (
-                        r
-                        for r in safe
-                        if (r.provider or "").lower() == "chickener"
-                        and "deepseek" in (r.model_name or "").lower()
-                    ),
-                    None,
-                )
-                or next(
-                    (
-                        r
-                        for r in safe
-                        if (r.provider or "").lower() == "xiaok"
-                        and "deepseek" in (r.model_name or "").lower()
-                    ),
-                    None,
-                )
-                or (safe[0] if safe else None)
-            )
-            return str(pick.id) if pick else None
-
-        resolved_model_id = await run_in_threadpool(_pick_default_model)
+        resolved_model_id = await run_in_threadpool(
+            _pick_default_copilot_model_id, request.app.state.db_session_factory
+        )
 
     payload: dict[str, Any] = {
         "assistant_id": body.graph_id,

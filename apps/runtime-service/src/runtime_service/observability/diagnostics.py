@@ -46,6 +46,8 @@ _FIELDS = frozenset(
         "code",
         "error_type",
         "provider_status",
+        "error_stage",
+        "safe_error_summary",
         "duration_ms",
         "outcome",
         "error_code",

@@ -9,6 +9,9 @@ import EmptyState from "@/components/platform/EmptyState.vue";
 import StatusPill from "@/components/platform/StatusPill.vue";
 import CaseAdvancedDrawer from "@/modules/evaluation/components/CaseAdvancedDrawer.vue";
 import FixturePreviewList from "@/modules/evaluation/components/FixturePreviewList.vue";
+import ImportCasesFromSuiteModal from "@/modules/evaluation/components/ImportCasesFromSuiteModal.vue";
+import PickSessionMaterials from "@/modules/evaluation/components/PickSessionMaterials.vue";
+import SendSessionMaterials from "@/modules/evaluation/components/SendSessionMaterials.vue";
 import type {
   CaseUpsertPayload,
   EvalCaseItem,
@@ -27,18 +30,31 @@ interface EditableRow {
 }
 
 const props = defineProps<{
+  projectId?: string;
   suites: EvalSuiteItem[];
   suite: EvalSuiteItem | null;
   cases: EvalCaseItem[];
   versions: EvalSuiteVersionSummary[];
   selectedCaseKeys?: string[];
   busy?: boolean;
+  projectOptions?: Array<{ label: string; value: string }>;
+  modelOptions?: Array<{ label: string; value: string; isBroken?: boolean }>;
 }>();
 
 const emit = defineEmits<{
   switchSuite: [suiteId: string];
   saveCase: [payload: CaseUpsertPayload];
   saveBatch: [items: CaseUpsertPayload[]];
+  importFromSuite: [
+    payload: {
+      source_suite_id: string;
+      case_keys: string[];
+      on_conflict: "skip" | "overwrite";
+    },
+  ];
+  sessionsImported: [
+    payload: { mode: "quick" | "ai_copilot"; suiteId: string },
+  ];
   deleteCase: [caseKey: string];
   publishVersion: [];
   launchSuite: [suite: EvalSuiteItem];
@@ -50,7 +66,20 @@ const keyword = ref("");
 const rows = ref<EditableRow[]>([]);
 const drawerItem = ref<EvalCaseItem | null>(null);
 const showAdvancedDrawer = ref(false);
+const showImportFromSuiteModal = ref(false);
+const showPickSessionsModal = ref(false);
+const showSendSessionsModal = ref(false);
+const pickedSessionIds = ref<string[]>([]);
+const pickedSourceProjectId = ref("");
 const previewCaseRow = ref<EditableRow | null>(null);
+
+function handleEditorSessionsSelected(ids: string[], sourcePid?: string) {
+  showPickSessionsModal.value = false;
+  if (!ids.length) return;
+  pickedSessionIds.value = ids;
+  pickedSourceProjectId.value = sourcePid || props.projectId || "";
+  showSendSessionsModal.value = true;
+}
 
 function rowFixtureMap(row: EditableRow): Record<string, unknown> {
   const meta = row.raw.metadata as Record<string, unknown> | undefined;
@@ -319,6 +348,22 @@ function removeRow(row: EditableRow) {
           <BaseButton
             size="sm"
             variant="secondary"
+            :disabled="!suite || suites.length < 2 || busy"
+            @click="showImportFromSuiteModal = true"
+          >
+            从其他评测集挑题
+          </BaseButton>
+          <BaseButton
+            size="sm"
+            variant="secondary"
+            :disabled="!suite || busy"
+            @click="showPickSessionsModal = true"
+          >
+            从线上会话导入
+          </BaseButton>
+          <BaseButton
+            size="sm"
+            variant="secondary"
             :disabled="!suite || dirtyCount === 0 || busy"
             @click="saveAllDirty"
           >
@@ -579,5 +624,46 @@ function removeRow(row: EditableRow) {
         <FixturePreviewList :raw-fixtures="rowFixtureMap(previewCaseRow)" />
       </div>
     </BaseDialog>
+
+    <ImportCasesFromSuiteModal
+      v-if="showImportFromSuiteModal"
+      :show="showImportFromSuiteModal"
+      :project-id="projectId || ''"
+      :target-suite="suite"
+      :suites="suites"
+      :busy="busy"
+      @close="showImportFromSuiteModal = false"
+      @confirm="
+        (payload) => {
+          emit('importFromSuite', payload);
+          showImportFromSuiteModal = false;
+        }
+      "
+    />
+
+    <PickSessionMaterials
+      v-if="showPickSessionsModal"
+      :show="showPickSessionsModal"
+      :project-id="projectId || ''"
+      :project-options="projectOptions"
+      @close="showPickSessionsModal = false"
+      @select="handleEditorSessionsSelected"
+    />
+
+    <SendSessionMaterials
+      v-if="suite && showSendSessionsModal"
+      :show="showSendSessionsModal"
+      :project-id="projectId || ''"
+      :source-project-id="pickedSourceProjectId || projectId || ''"
+      :thread-ids="pickedSessionIds"
+      :suites="suites"
+      :default-suite-id="suite.id"
+      :default-graph-id="suite.default_graph_id"
+      :model-options="modelOptions"
+      :can-authorize="true"
+      :close-on-sync="true"
+      @close="showSendSessionsModal = false"
+      @converted="emit('sessionsImported', $event)"
+    />
   </div>
 </template>

@@ -22,6 +22,9 @@ SAFE_FIELDS = {
     "duration_ms",
     "status_code",
     "error_code",
+    "error_type",
+    "error_stage",
+    "safe_error_summary",
     "code",
     "thread_id",
     "run_id",
@@ -30,6 +33,19 @@ SAFE_FIELDS = {
     "platform_trace_id",
     "request_id",
 }
+
+
+def _is_safe_log_field(key: str, value: object) -> bool:
+    if not isinstance(value, str):
+        return True
+    if key == "safe_error_summary":
+        return bool(
+            re.fullmatch(r"[A-Za-z0-9 _.,:;()/+-]{1,200}", value)
+            and not re.search(
+                r"(?i)http://|https://|sk-|bearer|secret|password|token", value
+            )
+        )
+    return bool(re.fullmatch(r"[A-Za-z0-9_.:/-]{1,160}", value))
 
 
 def run_log_window(snapshot, start="", end=""):
@@ -253,10 +269,7 @@ async def authorized_logs(
         }
         # Structured identifiers must not turn into a second raw-message channel.
         safe = {
-            key: value
-            for key, value in safe.items()
-            if not isinstance(value, str)
-            or re.fullmatch(r"[A-Za-z0-9_.:/-]{1,160}", value)
+            key: value for key, value in safe.items() if _is_safe_log_field(key, value)
         }
         entry.payload = safe
         entry.raw = json.dumps(safe, ensure_ascii=False)

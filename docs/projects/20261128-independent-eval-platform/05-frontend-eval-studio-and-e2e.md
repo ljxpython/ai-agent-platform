@@ -69,7 +69,7 @@
 
 | 验收步骤 | 验证动作与链路 | 关键预期与截图留痕点 |
 |---|---|---|
-| **S1. 资产全景与会话转化** | 在业务项目选中真实会话 → 转为评测集 → 进入工作台查看资产全景与血缘标签 | 验证不报错、异步通知跳转准确、全景卡片清晰（截图 1：`eval-panorama-and-conversion.png`） |
+| **S1. 资产全景与会话转化** | 在业务项目选中真实会话 → 转为评测集 → 进入工作台查看资产全景与血缘标签 | 验证不报错、异步 INFO 通知跳转 `/workspace/projects/{pid}/evaluation/{suite_id}` 准确、脱敏后全景与导入列表自加载清晰（已由[专题 14](14-session-to-case-migration.md#task-144全栈联调与-browser-端到端会话转-case-验收补齐专题-05-s1-实证)补齐实证，见 [Suite 截图](implementation/14-session-to-case-suite.png) / [脱敏核对截图](implementation/14-session-to-case-pii-sanitized.png) / [导入自加载截图](implementation/14-session-picker-autoload.png)） |
 | **S2. 编辑、AI 辅助与发布** | 在评测集编辑器用 AI Copilot 补全/微调一题、手动修改断言并冻结发布新版本 | 验证草稿/发布隔离、Diff 采纳正常、不可变版本号生成（截图 2：`eval-editor-copilot-publish.png`） |
 | **S3. 指定隔离靶场并发开考** | 发起评测时显式选择**隔离靶场项目**，通过 Readiness 守卫，设置 `concurrency >= 2` 与多配置矩阵启动 | 验证线上源项目无新增线程/污染，并发多 Case 同时推进与暂停/续跑（截图 3：`eval-launch-isolation-concurrency.png`） |
 | **S4. 7 维指标、Trace 直达与诊断** | 任务结束后查看 Scorecard 7 维指标、单题物理工件与博弈轴、呼出诊断专家提问、点击 `Trace ↗` 打开 MLflow | 验证 L1/L2/TTFT/费用完整展示、Gap 归因输出、MLflow Trace 真实可打开（截图 4、5：`eval-results-7d-diagnosis.png`、`mlflow-trace-drilldown.png`） |

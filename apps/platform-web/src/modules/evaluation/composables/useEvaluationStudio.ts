@@ -1,7 +1,9 @@
 import { computed, ref, type Ref } from "vue";
 import {
+  appendCasesFromSessions,
   archiveSuite,
   checkReadiness,
+  isConversionAccepted,
   compareRuns,
   controlRun,
   createMatrixRuns,
@@ -15,6 +17,7 @@ import {
   getRunDetail,
   getRunLogs,
   getSuiteDetail,
+  importCasesFromSuite,
   importSuiteCases,
   listPatrols,
   listRuns,
@@ -147,13 +150,41 @@ export function useEvaluationStudio(projectId: Ref<string>) {
     payload: Parameters<typeof createSuiteFromSessions>[1],
   ) {
     return runSafely("从线上会话转化题库", async () => {
-      const detail = await createSuiteFromSessions(projectId.value, payload);
-      activeSuite.value = detail.suite;
-      suiteCases.value = detail.cases;
-      suiteVersions.value = detail.versions;
+      const res = await createSuiteFromSessions(projectId.value, payload);
+      if (isConversionAccepted(res)) {
+        await refreshAll();
+        notice.value = res.message;
+        return res;
+      }
+      activeSuite.value = res.suite;
+      suiteCases.value = res.cases;
+      suiteVersions.value = res.versions;
       await refreshAll();
-      notice.value = `已从会话沉淀题库「${detail.suite.name}」（共 ${detail.cases.length} 题）。`;
-      return detail;
+      notice.value = `已从会话沉淀题库「${res.suite.name}」（共 ${res.cases.length} 题）。`;
+      return res;
+    });
+  }
+
+  async function appendSessionsToSuite(
+    suiteId: string,
+    payload: Parameters<typeof appendCasesFromSessions>[2],
+  ) {
+    return runSafely("从线上会话追加考题", async () => {
+      const res = await appendCasesFromSessions(
+        projectId.value,
+        suiteId,
+        payload,
+      );
+      if (isConversionAccepted(res)) {
+        notice.value = res.message;
+        return res;
+      }
+      activeSuite.value = res.suite;
+      suiteCases.value = res.cases;
+      suiteVersions.value = res.versions;
+      await refreshAll();
+      notice.value = `已从会话向「${res.suite.name}」导入 ${res.imported ?? res.cases.length} 道考题。`;
+      return res;
     });
   }
 
@@ -181,6 +212,27 @@ export function useEvaluationStudio(projectId: Ref<string>) {
       await openSuite(suiteId);
       await refreshAll();
       notice.value = `已保存/导入 ${res.imported} 道考题。`;
+      return res;
+    });
+  }
+
+  async function copyCasesFromSuite(
+    targetSuiteId: string,
+    payload: {
+      source_suite_id: string;
+      case_keys: string[];
+      on_conflict: "skip" | "overwrite";
+    },
+  ) {
+    return runSafely("从其他评测集挑题导入", async () => {
+      const res = await importCasesFromSuite(
+        projectId.value,
+        targetSuiteId,
+        payload,
+      );
+      await openSuite(targetSuiteId);
+      await refreshAll();
+      notice.value = `已从源评测集加入 ${res.imported} 题${res.overwritten ? `，覆盖 ${res.overwritten} 题` : ""}${res.skipped.length ? `，跳过同名 ${res.skipped.length} 题` : ""}（原评测集保持不变）。`;
       return res;
     });
   }
@@ -448,8 +500,10 @@ export function useEvaluationStudio(projectId: Ref<string>) {
     addSuite,
     removeSuite,
     convertSessionsToSuite,
+    appendSessionsToSuite,
     saveCase,
     importCasesBatch,
+    copyCasesFromSuite,
     removeCase,
     publishSuite,
     runReadiness,

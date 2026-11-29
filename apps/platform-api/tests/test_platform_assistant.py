@@ -1450,3 +1450,138 @@ def test_internal_hmac_callback_supports_thread_runs_and_activity(setup, monkeyp
         )
         assert r2.status_code == 200
         assert r2.json()["data"]["activity"]["availability"] == "available"
+
+
+def test_inspect_incident_aggregates_diagnostics_safe_error_and_logs(setup, tmp_path):
+    from unittest.mock import AsyncMock
+
+    factory, actor, scope = setup
+    run_id = str(uuid4())
+    log_file = tmp_path / "worker.log"
+    log_file.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "ts": "2026-11-29T11:37:31+00:00",
+                        "service": "runtime-worker",
+                        "level": "error",
+                        "event": "runtime.model_call.failed",
+                        "project_id": scope[0],
+                        "thread_id": scope[1],
+                        "run_id": run_id,
+                        "code": "model_call_failed",
+                        "error_type": "APIError",
+                        "error_stage": "stream_body",
+                        "safe_error_summary": "Upstream request failed during model stream or response",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "ts": "2026-11-29T11:37:32+00:00",
+                        "service": "runtime-worker",
+                        "level": "error",
+                        "event": "runtime.model_call.failed",
+                        "project_id": scope[0],
+                        "thread_id": scope[1],
+                        "run_id": run_id,
+                        "safe_error_summary": "https://secret.internal/sk-leak",
+                    }
+                ),
+            ]
+        ),
+        encoding="utf-8",
+    )
+    request = NS(
+        app=NS(
+            state=NS(
+                settings=Settings(
+                    platform_assistant_enabled=True,
+                    assistant_log_files={"runtime-worker": str(log_file)},
+                ),
+                db_session_factory=factory,
+            )
+        )
+    )
+    gateway = NS(
+        get_thread_run_diagnostics=AsyncMock(
+            return_value={
+                "availability": "available",
+                "correlation": {"platform_trace_id": ""},
+                "model_errors": [
+                    {
+                        "scope": "primary",
+                        "namespace": ["model:abc"],
+                        "code": "model_call_failed",
+                        "error_type": "APIError",
+                        "provider_status": None,
+                        "error_stage": "stream_body",
+                        "safe_error_summary": "Upstream request failed during model stream or response",
+                    }
+                ],
+            }
+        ),
+        get_thread_run=AsyncMock(
+            return_value={
+                "thread_id": scope[1],
+                "run_id": run_id,
+                "status": "error",
+                "created_at": "2026-11-29T11:37:04+00:00",
+                "updated_at": "2026-11-29T11:37:33+00:00",
+            }
+        ),
+        get_thread_history=AsyncMock(return_value=[]),
+    )
+    result = asyncio.run(
+        read(
+            request,
+            actor,
+            scope[0],
+            ReadRequest(
+                operation="inspect_incident",
+                target_thread_id=scope[1],
+                target_run_id=run_id,
+            ),
+            gateway,
+        )
+    )
+    data = result["data"]
+    assert data["run_status"] == "error"
+    assert data["model_errors"][0]["error_stage"] == "stream_body"
+    assert (
+        data["model_errors"][0]["safe_error_summary"]
+        == "Upstream request failed during model stream or response"
+    )
+    logs_section = data["incident_logs"]
+    assert logs_section["availability"] == "available"
+    assert (
+        logs_section["logs"][0]["payload"]["safe_error_summary"]
+        == "Upstream request failed during model stream or response"
+    )
+    assert "safe_error_summary" not in logs_section["logs"][1]["payload"]
+
+
+def test_source_query_returns_context_window_around_hit_and_next_line(tmp_path):
+    src = tmp_path / "sample.py"
+    lines = [f"# line {i}" for i in range(1, 121)]
+    lines[49] = "def target_symbol_here():"
+    src.write_text("\n".join(lines), encoding="utf-8")
+    (tmp_path / "manifest.json").write_text(
+        json.dumps(
+            {
+                "revision": "rev-1",
+                "files": [{"id": "sample", "path": "sample.py", "title": "Sample"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    out = read_material(
+        str(tmp_path),
+        ReadRequest(operation="source", query="target_symbol_here"),
+        source=True,
+    )
+    first = out["sources"][0]
+    assert first["line_start"] == 25
+    assert "def target_symbol_here" in first["text"]
+    assert first["truncated"] is True
+    assert first["next_line"] == first["line_end"] + 1

@@ -1,3 +1,8 @@
+import type { BaseMessage } from "@langchain/core/messages";
+import {
+  contentItems,
+  extractReasoningFromMessage,
+} from "@/modules/chat/transcript";
 import { platformApiBaseUrl, platformHttpClient } from "@/services/http/client";
 import { createLanggraphAuthorizedFetch } from "@/services/langgraph/client";
 import type { RuntimeModelItem } from "@/types/management";
@@ -424,6 +429,85 @@ export async function archiveSuite(
   });
 }
 
+export interface SourceSessionItem {
+  thread_id: string;
+  title: string;
+  agent_id?: string | null;
+  graph_id?: string | null;
+  created_at: string;
+  status: string;
+}
+
+export interface SourceSessionPage {
+  items: SourceSessionItem[];
+  scanned: number;
+  next_offset: number | null;
+  limited: boolean;
+  notice: string;
+}
+
+export interface SessionConversionAccepted {
+  status: "accepted";
+  mode: "ai_copilot";
+  reused?: boolean;
+  task_id: string;
+  suite_id: string;
+  suite_name: string;
+  poll_url: string;
+  action_url: string;
+  message: string;
+}
+
+export interface SessionConversionSyncResult {
+  suite: EvalSuiteItem;
+  cases: EvalCaseItem[];
+  versions: EvalSuiteVersionSummary[];
+  imported?: number;
+  skipped?: string[];
+  failures?: Array<{ thread_id?: string; reason: string }>;
+  imported_keys?: string[];
+}
+
+export function isConversionAccepted(
+  res: SessionConversionSyncResult | SessionConversionAccepted,
+): res is SessionConversionAccepted {
+  return "status" in res && res.status === "accepted";
+}
+
+export interface SessionConversionTaskStatus {
+  task_id: string;
+  project_id: string;
+  suite_id: string;
+  suite_name: string;
+  status: "queued" | "collecting" | "generating" | "completed" | "failed";
+  total_sessions: number;
+  processed_sessions: number;
+  created_case_keys: string[];
+  failures: Array<{ thread_id?: string; reason: string }>;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export async function listSourceSessions(
+  projectId: string,
+  payload: {
+    source_project_id?: string;
+    agent_id?: string;
+    since?: string | null;
+    until?: string | null;
+    status?: "all" | "idle" | "busy" | "interrupted" | "error";
+    offset?: number;
+  },
+): Promise<SourceSessionPage> {
+  const { data } = await platformHttpClient.post<SourceSessionPage>(
+    "/api/evaluation/studio/source-sessions",
+    payload,
+    { headers: projectHeaders(projectId) },
+  );
+  return data;
+}
+
 export async function createSuiteFromSessions(
   projectId: string,
   payload: {
@@ -434,19 +518,57 @@ export async function createSuiteFromSessions(
     default_graph_id?: EvalSuiteItem["default_graph_id"];
     thread_ids: string[];
     agent_id?: string;
+    mode?: "quick" | "ai_copilot";
+    model_id?: string;
+    request_id?: string;
+    data_class?: "business" | "synthetic";
+    material_consent?: boolean;
+    synthetic_attestation?: boolean;
+    instruction?: string;
   },
-): Promise<{
-  suite: EvalSuiteItem;
-  cases: EvalCaseItem[];
-  versions: EvalSuiteVersionSummary[];
-}> {
-  const { data } = await platformHttpClient.post<{
-    suite: EvalSuiteItem;
-    cases: EvalCaseItem[];
-    versions: EvalSuiteVersionSummary[];
-  }>("/api/evaluation/studio/suites/from-sessions", payload, {
+): Promise<SessionConversionSyncResult | SessionConversionAccepted> {
+  const { data } = await platformHttpClient.post<
+    SessionConversionSyncResult | SessionConversionAccepted
+  >("/api/evaluation/studio/suites/from-sessions", payload, {
     headers: projectHeaders(projectId),
+    timeout: 60000,
   });
+  return data;
+}
+
+export async function appendCasesFromSessions(
+  projectId: string,
+  suiteId: string,
+  payload: {
+    source_project_id?: string;
+    thread_ids: string[];
+    mode?: "quick" | "ai_copilot";
+    on_conflict?: "rename" | "skip" | "overwrite";
+    model_id?: string;
+    request_id?: string;
+    data_class?: "business" | "synthetic";
+    material_consent?: boolean;
+    synthetic_attestation?: boolean;
+    instruction?: string;
+  },
+): Promise<SessionConversionSyncResult | SessionConversionAccepted> {
+  const { data } = await platformHttpClient.post<
+    SessionConversionSyncResult | SessionConversionAccepted
+  >(`/api/evaluation/studio/suites/${suiteId}/cases/from-sessions`, payload, {
+    headers: projectHeaders(projectId),
+    timeout: 60000,
+  });
+  return data;
+}
+
+export async function getSessionConversionTask(
+  projectId: string,
+  taskId: string,
+): Promise<SessionConversionTaskStatus> {
+  const { data } = await platformHttpClient.get<SessionConversionTaskStatus>(
+    `/api/evaluation/studio/session-conversions/${taskId}`,
+    { headers: projectHeaders(projectId) },
+  );
   return data;
 }
 
@@ -492,6 +614,35 @@ export async function importSuiteCases(
   }>(
     `/api/evaluation/studio/suites/${suiteId}/cases/import`,
     { items },
+    { headers: projectHeaders(projectId) },
+  );
+  return data;
+}
+
+export async function importCasesFromSuite(
+  projectId: string,
+  targetSuiteId: string,
+  payload: {
+    source_suite_id: string;
+    case_keys: string[];
+    on_conflict: "skip" | "overwrite";
+  },
+): Promise<{
+  imported: number;
+  overwritten: number;
+  skipped: string[];
+  imported_keys: string[];
+  overwritten_keys: string[];
+}> {
+  const { data } = await platformHttpClient.post<{
+    imported: number;
+    overwritten: number;
+    skipped: string[];
+    imported_keys: string[];
+    overwritten_keys: string[];
+  }>(
+    `/api/evaluation/studio/suites/${targetSuiteId}/cases/import-from-suite`,
+    payload,
     { headers: projectHeaders(projectId) },
   );
   return data;
@@ -867,7 +1018,12 @@ export async function getExpertThreadState(
   thread_id: string;
   status?: string | null;
   interrupts: ExpertInterruptRequest[];
-  messages: Array<{ id: string; role: "user" | "assistant"; content: string }>;
+  messages: Array<{
+    id: string;
+    role: "user" | "assistant";
+    content: string;
+    reasoning?: string;
+  }>;
 }> {
   const { data } = await platformHttpClient.get<{
     thread_id: string;
@@ -876,34 +1032,77 @@ export async function getExpertThreadState(
     messages?: Array<{
       id: string;
       role: "user" | "assistant";
-      content: string;
+      content: unknown;
+      reasoning?: unknown;
+      additional_kwargs?: Record<string, unknown>;
+      response_metadata?: Record<string, unknown>;
     }>;
   }>(
     `/api/evaluation/studio/experts/threads/${encodeURIComponent(threadId)}/state`,
     { headers: projectHeaders(projectId) },
   );
+  const messages = Array.isArray(data.messages)
+    ? data.messages.map((m) => {
+        if (m.role !== "assistant") {
+          return {
+            id: m.id,
+            role: m.role,
+            content: extractTextBlocks(m.content),
+          };
+        }
+        const split = splitExpertContentAndReasoning(m.content, m);
+        return {
+          id: m.id,
+          role: m.role,
+          content: split.content,
+          ...(split.reasoning ? { reasoning: split.reasoning } : {}),
+        };
+      })
+    : [];
   return {
     thread_id: data.thread_id,
     status: data.status,
     interrupts: data.interrupts ? parseExpertInterrupts(data.interrupts) : [],
-    messages: Array.isArray(data.messages) ? data.messages : [],
+    messages,
+  };
+}
+
+export function splitExpertContentAndReasoning(
+  rawContent: unknown,
+  rawMsg?: unknown,
+): { content: string; reasoning: string } {
+  const items =
+    rawContent == null || rawContent === ""
+      ? []
+      : contentItems(rawContent, "expert");
+  const textParts: string[] = [];
+  const reasoningParts: string[] = [];
+  for (const item of items) {
+    if (item.kind === "reasoning" && item.text.trim()) {
+      reasoningParts.push(item.text.trim());
+    } else if (item.kind === "text" && item.text) {
+      textParts.push(item.text);
+    }
+  }
+  const msgObj =
+    rawMsg && typeof rawMsg === "object"
+      ? (rawMsg as Record<string, unknown>)
+      : null;
+  const directReasoning =
+    typeof msgObj?.reasoning === "string" ? msgObj.reasoning.trim() : "";
+  const metadataReasoning = msgObj
+    ? extractReasoningFromMessage(msgObj as unknown as BaseMessage)
+    : "";
+  const combinedReasoning =
+    reasoningParts.join("\n").trim() || directReasoning || metadataReasoning;
+  return {
+    content: textParts.join(""),
+    reasoning: combinedReasoning,
   };
 }
 
 function extractTextBlocks(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    return content
-      .filter(
-        (b): b is { type?: string; text?: string } =>
-          Boolean(b) &&
-          typeof b === "object" &&
-          (b as { type?: string }).type === "text",
-      )
-      .map((b) => b.text ?? "")
-      .join("");
-  }
-  return "";
+  return splitExpertContentAndReasoning(content).content;
 }
 
 function unwrapExpertChunk(
@@ -929,43 +1128,102 @@ function unwrapExpertChunk(
   return { method: baseEvent, data: parsed };
 }
 
-function extractDeltaFromMessagesArray(items: unknown[]): string {
-  let out = "";
+function extractDeltaChunksFromMessagesArray(items: unknown[]): {
+  textDelta: string;
+  reasoningDelta: string;
+} {
+  let textDelta = "";
+  let reasoningDelta = "";
   for (const item of items) {
     if (!item || typeof item !== "object") continue;
     const obj = item as Record<string, unknown>;
-    if (obj.event === "message-start") continue;
+    const eventType = typeof obj.event === "string" ? obj.event : "";
+    // LangChain protocol lifecycle events (`message-start`, `content-block-start`,
+    // `content-block-finish`, `message-finish`) carry finalized/skeleton blocks that
+    // duplicate streamed `content-block-delta` payloads; skip non-delta lifecycle items.
+    if (eventType && eventType !== "content-block-delta") {
+      continue;
+    }
+
     if (obj.delta && typeof obj.delta === "object") {
-      const text = (obj.delta as { text?: unknown }).text;
-      if (typeof text === "string") out += text;
+      const deltaObj = obj.delta as {
+        type?: unknown;
+        text?: unknown;
+        reasoning?: unknown;
+        reasoning_content?: unknown;
+      };
+      if (deltaObj.type === "reasoning-delta") {
+        const r =
+          typeof deltaObj.reasoning === "string"
+            ? deltaObj.reasoning
+            : typeof deltaObj.reasoning_content === "string"
+              ? deltaObj.reasoning_content
+              : typeof deltaObj.text === "string"
+                ? deltaObj.text
+                : "";
+        if (r) reasoningDelta += r;
+      } else {
+        if (typeof deltaObj.text === "string") textDelta += deltaObj.text;
+        if (typeof deltaObj.reasoning === "string") {
+          reasoningDelta += deltaObj.reasoning;
+        } else if (typeof deltaObj.reasoning_content === "string") {
+          reasoningDelta += deltaObj.reasoning_content;
+        }
+      }
     } else if (typeof obj.delta === "string") {
-      out += obj.delta;
+      textDelta += obj.delta;
     } else if (typeof obj.text === "string") {
-      out += obj.text;
+      textDelta += obj.text;
     } else if (
+      !eventType &&
       obj.content &&
-      (obj.role === "assistant" || obj.type === "ai" || !obj.role)
+      (obj.role === "assistant" ||
+        obj.type === "ai" ||
+        obj.type === "AIMessageChunk" ||
+        (!obj.role &&
+          obj.type !== "tool" &&
+          obj.type !== "ToolMessage" &&
+          obj.type !== "human" &&
+          obj.type !== "user"))
     ) {
-      out += extractTextBlocks(obj.content);
+      const split = splitExpertContentAndReasoning(obj.content, obj);
+      textDelta += split.content;
+      if (split.reasoning) reasoningDelta += split.reasoning;
+    }
+
+    const extraReasoning = extractReasoningFromMessage(
+      obj as unknown as BaseMessage,
+    );
+    if (extraReasoning && !reasoningDelta.includes(extraReasoning)) {
+      reasoningDelta += extraReasoning;
     }
   }
-  return out;
+  return { textDelta, reasoningDelta };
 }
 
-function extractLastAssistantFromValues(payload: unknown): string {
-  if (!payload || typeof payload !== "object") return "";
+function extractLastAssistantFromValues(payload: unknown): {
+  content: string;
+  reasoning: string;
+} {
+  if (!payload || typeof payload !== "object") {
+    return { content: "", reasoning: "" };
+  }
   const msgs = (payload as { messages?: unknown }).messages;
-  if (!Array.isArray(msgs)) return "";
+  if (!Array.isArray(msgs)) return { content: "", reasoning: "" };
+  // 只扫描最后一个 user/human 消息之后的本轮助手消息，避免跨轮回放旧回答。
   for (let i = msgs.length - 1; i >= 0; i--) {
     const item = msgs[i] as Record<string, unknown> | undefined;
     if (!item || typeof item !== "object") continue;
-    const role = String(item.role ?? item.type ?? "");
+    const role = String(item.role ?? item.type ?? "").toLowerCase();
+    if (role === "user" || role === "human") break;
     if (role === "assistant" || role === "ai") {
-      const text = extractTextBlocks(item.content);
-      if (text.trim()) return text;
+      const split = splitExpertContentAndReasoning(item.content, item);
+      if (split.content.trim() || split.reasoning.trim()) {
+        return split;
+      }
     }
   }
-  return "";
+  return { content: "", reasoning: "" };
 }
 
 export interface ExpertInterruptRequest {
@@ -1109,7 +1367,8 @@ function scanToolOutcomesFromValues(
 }
 
 export interface ExpertStreamCallbacks {
-  onChunk: (fullText: string) => void;
+  onChunk: (fullText: string, reasoning?: string) => void;
+  onReasoning?: (reasoning: string) => void;
   onError?: (message: string) => void;
   onInterrupt?: (interrupts: ExpertInterruptRequest[]) => void;
   onCasesMutated?: () => void;
@@ -1117,7 +1376,7 @@ export interface ExpertStreamCallbacks {
   onTrialRunUpdated?: () => void;
 }
 
-async function consumeExpertSseResponse(
+export async function consumeExpertSseResponse(
   response: Response,
   callbacks: ExpertStreamCallbacks,
 ): Promise<string> {
@@ -1129,8 +1388,22 @@ async function consumeExpertSseResponse(
   const decoder = new TextDecoder();
   let buffer = "";
   let eventName = "";
+  let rawStreamText = "";
+  let streamReasoning = "";
   let fullText = "";
+  let fullReasoning = "";
+  let sawMessageDeltas = false;
+  let hasLiveContent = false;
   const seenToolOutcomes = new Set<string>();
+
+  const emitProgress = (nextText: string, nextReasoning: string) => {
+    fullText = nextText;
+    fullReasoning = nextReasoning;
+    if (fullReasoning) {
+      callbacks.onReasoning?.(fullReasoning);
+    }
+    callbacks.onChunk(fullText, fullReasoning || undefined);
+  };
 
   const processLine = (rawLine: string) => {
     const line = rawLine.trim();
@@ -1209,26 +1482,49 @@ async function consumeExpertSseResponse(
     }
 
     if (method === "messages" && Array.isArray(data)) {
-      const chunk = extractDeltaFromMessagesArray(data);
-      if (chunk) {
-        fullText += chunk;
-        callbacks.onChunk(fullText);
+      const { textDelta, reasoningDelta } =
+        extractDeltaChunksFromMessagesArray(data);
+      if (textDelta || reasoningDelta) {
+        if (textDelta) {
+          sawMessageDeltas = true;
+          rawStreamText += textDelta;
+        }
+        if (reasoningDelta) {
+          streamReasoning += reasoningDelta;
+        }
+        const split = splitExpertContentAndReasoning(rawStreamText);
+        if (split.content) hasLiveContent = true;
+        const mergedReasoning =
+          streamReasoning &&
+          split.reasoning &&
+          streamReasoning !== split.reasoning
+            ? `${streamReasoning}\n${split.reasoning}`
+            : streamReasoning || split.reasoning;
+        emitProgress(split.content, mergedReasoning);
       }
     } else if (method === "messages/partial" && Array.isArray(data)) {
       const last = data[data.length - 1] as Record<string, unknown> | undefined;
       if (last && (last.role === "assistant" || last.type === "ai")) {
-        const text = extractTextBlocks(last.content);
-        if (text) {
-          fullText = text;
-          callbacks.onChunk(fullText);
+        const split = splitExpertContentAndReasoning(last.content, last);
+        if (
+          (split.content || split.reasoning) &&
+          (!sawMessageDeltas || split.content.startsWith(fullText))
+        ) {
+          if (split.content) hasLiveContent = true;
+          emitProgress(
+            split.content || fullText,
+            split.reasoning || fullReasoning,
+          );
         }
       }
     } else if (method === "values") {
       scanToolOutcomesFromValues(data, seenToolOutcomes, callbacks);
-      const valText = extractLastAssistantFromValues(data);
-      if (valText) {
-        fullText = valText;
-        callbacks.onChunk(fullText);
+      const val = extractLastAssistantFromValues(data);
+      const nextText = !hasLiveContent && val.content ? val.content : fullText;
+      const nextReasoning =
+        !fullReasoning && val.reasoning ? val.reasoning : fullReasoning;
+      if (nextText !== fullText || nextReasoning !== fullReasoning) {
+        emitProgress(nextText, nextReasoning);
       }
     } else if (method === "updates" && data && typeof data === "object") {
       for (const nodeVal of Object.values(data as Record<string, unknown>)) {

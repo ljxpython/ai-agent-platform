@@ -10,6 +10,9 @@ from runtime_service.services.dearflow_agent.capabilities import (
     WORK_TOOLS,
     graph_capabilities,  # noqa: F401 - public compatibility export
 )
+from runtime_service.services.eval_copilot.capabilities import (
+    DECLARED_GRAPH_TOOLS as EVAL_COPILOT_TOOLS,
+)
 from runtime_service.services.eval_diagnosis.capabilities import (
     TOOL_NAMES as EVAL_DIAGNOSIS_TOOLS,
 )
@@ -50,7 +53,7 @@ def graph_tools(graph_id: str) -> tuple[str, ...]:
         "showcase_demo": (*SHOWCASE_TOOLS, *configured_mcp_names()),
         "dearflow_agent": (*DEAR_TOOLS, *configured_mcp_names()),
         "platform_assistant": PLATFORM_ASSISTANT_TOOLS,
-        "eval_copilot": ("read_file", "write_file"),
+        "eval_copilot": EVAL_COPILOT_TOOLS,
         "eval_diagnosis": EVAL_DIAGNOSIS_TOOLS,
     }[graph_id]
 

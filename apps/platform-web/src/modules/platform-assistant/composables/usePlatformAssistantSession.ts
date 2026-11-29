@@ -1,5 +1,10 @@
 import { ref, shallowRef, watch } from "vue";
+import type { BaseMessage } from "@langchain/core/messages";
 import type { Client } from "@langchain/langgraph-sdk";
+import {
+  contentItems,
+  extractReasoningFromMessage,
+} from "@/modules/chat/transcript";
 import type {
   AssistantAttachedContext,
   AssistantChatMessage,
@@ -14,23 +19,28 @@ import {
 } from "../services/approval";
 import { useEvidenceLookup } from "./useEvidenceLookup";
 
-function extractTextContent(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    const textBlocks: string[] = [];
-    for (const block of content) {
-      if (
-        block &&
-        typeof block === "object" &&
-        (block as { type?: string }).type === "text" &&
-        typeof (block as { text?: string }).text === "string"
-      ) {
-        textBlocks.push((block as { text: string }).text);
-      }
+function splitMessageParts(
+  content: unknown,
+  key: string,
+  extraReasoning = "",
+): { content: string; reasoning: string } {
+  const items = contentItems(content, key);
+  const textParts: string[] = [];
+  const reasoningParts: string[] = [];
+  for (const item of items) {
+    if (item.kind === "reasoning" && item.text) {
+      reasoningParts.push(item.text);
+    } else if (item.kind === "text" && item.text) {
+      textParts.push(item.text);
     }
-    if (textBlocks.length > 0) return textBlocks.join("\n");
   }
-  return "";
+  if (reasoningParts.length === 0 && extraReasoning) {
+    reasoningParts.push(extraReasoning);
+  }
+  return {
+    content: textParts.join("\n"),
+    reasoning: reasoningParts.join("\n"),
+  };
 }
 
 /**
@@ -83,7 +93,7 @@ export function usePlatformAssistantSession() {
   }
 
   /**
-   * 将后端的原始 Message 投影为前端标准 AssistantChatMessage
+   * 将后端的原始 Message 投影为前端标准 AssistantChatMessage（分离正文与推理块）
    */
   function normalizeRawMessages(rawList: unknown[]): AssistantChatMessage[] {
     const result: AssistantChatMessage[] = [];
@@ -100,18 +110,29 @@ export function usePlatformAssistantSession() {
         role = "tool";
       }
 
-      const content = extractTextContent(item.content);
+      const msgId = (item.id as string) || `msg-${i}-${Date.now()}`;
+      const extraReasoning =
+        role === "assistant"
+          ? extractReasoningFromMessage(item as unknown as BaseMessage)
+          : "";
+      const extracted = splitMessageParts(item.content, msgId, extraReasoning);
+      const rawPlain =
+        typeof item.content === "string" ? item.content : extracted.content;
+
       const msg: AssistantChatMessage = {
-        id: (item.id as string) || `msg-${i}-${Date.now()}`,
+        id: msgId,
         role,
-        content,
+        content: role === "assistant" ? extracted.content : rawPlain,
+        ...(role === "assistant" && extracted.reasoning
+          ? { reasoning: extracted.reasoning }
+          : {}),
         name: typeof item.name === "string" ? item.name : undefined,
         tool_call_id:
           typeof item.tool_call_id === "string" ? item.tool_call_id : undefined,
       };
 
       if (role === "tool") {
-        const evId = evidenceLookup.parseAndIndexToolMessage(content);
+        const evId = evidenceLookup.parseAndIndexToolMessage(rawPlain);
         if (evId) {
           msg.evidence_id = evId;
         }
@@ -120,6 +141,169 @@ export function usePlatformAssistantSession() {
       result.push(msg);
     }
     return result;
+  }
+
+  /**
+   * 确保末尾存在活跃助手消息引用并同步更新正文与推理内容
+   */
+  function syncActiveAssistantBubble(
+    activeMsg: AssistantChatMessage,
+    rawText: string,
+    rawReasoning: string,
+  ) {
+    const split = splitMessageParts(rawText, activeMsg.id, rawReasoning);
+    activeMsg.content = split.content;
+    activeMsg.reasoning = split.reasoning || undefined;
+    const idx = messages.value.findIndex((m) => m.id === activeMsg.id);
+    if (idx >= 0) {
+      messages.value[idx] = { ...activeMsg };
+    } else {
+      messages.value.push({ ...activeMsg });
+    }
+  }
+
+  /**
+   * 消费助手 SSE 流（sendMessage 与 submitReview 共用），避免多轮工具调用间隙丢失流式 token
+   */
+  async function consumeAssistantStream(
+    stream: AsyncIterable<{ event?: unknown; data?: unknown }>,
+    operation: number,
+    activeMsg: AssistantChatMessage,
+    baselineAssistantCount: number,
+  ) {
+    let rawStreamText = "";
+    let rawStreamReasoning = "";
+
+    for await (const chunk of stream) {
+      if (operation !== operationGeneration) return false;
+      if (!chunk) continue;
+      const eventName = chunk.event as string;
+      const payload = unwrapChunkPayload(chunk.data);
+
+      if (
+        eventName === "metadata" &&
+        payload &&
+        typeof (payload as { run_id?: string }).run_id === "string"
+      ) {
+        currentRunId.value = (payload as { run_id: string }).run_id;
+      }
+
+      if (eventName === "messages" && Array.isArray(payload)) {
+        for (const item of payload) {
+          if (!item || typeof item !== "object") continue;
+          const itemObj = item as {
+            event?: string;
+            delta?:
+              | {
+                  type?: string;
+                  text?: string;
+                  reasoning?: string;
+                }
+              | string;
+            text?: string;
+            content?: unknown;
+            additional_kwargs?: unknown;
+            response_metadata?: unknown;
+          };
+
+          const eventType =
+            typeof itemObj.event === "string" ? itemObj.event : "";
+          if (eventType && eventType !== "content-block-delta") {
+            continue;
+          }
+
+          let textDelta = "";
+          let reasoningDelta = "";
+          if (itemObj.delta && typeof itemObj.delta === "object") {
+            if (itemObj.delta.type === "reasoning-delta") {
+              reasoningDelta =
+                itemObj.delta.reasoning || itemObj.delta.text || "";
+            } else if (typeof itemObj.delta.text === "string") {
+              textDelta = itemObj.delta.text;
+            }
+          } else if (typeof itemObj.delta === "string") {
+            textDelta = itemObj.delta;
+          } else if (typeof itemObj.text === "string") {
+            textDelta = itemObj.text;
+          } else if (itemObj.content && !eventType) {
+            const parts = splitMessageParts(
+              itemObj.content,
+              `${activeMsg.id}-delta`,
+              extractReasoningFromMessage(itemObj as unknown as BaseMessage),
+            );
+            textDelta = parts.content;
+            reasoningDelta = parts.reasoning;
+          }
+
+          if (!reasoningDelta) {
+            reasoningDelta = extractReasoningFromMessage(
+              itemObj as unknown as BaseMessage,
+            );
+          }
+
+          if (textDelta || reasoningDelta) {
+            rawStreamText += textDelta;
+            rawStreamReasoning += reasoningDelta;
+            syncActiveAssistantBubble(
+              activeMsg,
+              rawStreamText,
+              rawStreamReasoning,
+            );
+          }
+        }
+      } else if (eventName === "messages/partial" && Array.isArray(payload)) {
+        const lastMsg = payload[payload.length - 1] as
+          | Record<string, unknown>
+          | undefined;
+        if (
+          lastMsg &&
+          (lastMsg.role === "assistant" || lastMsg.type === "ai")
+        ) {
+          const parts = splitMessageParts(
+            lastMsg.content,
+            activeMsg.id,
+            extractReasoningFromMessage(lastMsg as unknown as BaseMessage),
+          );
+          if (parts.content || parts.reasoning) {
+            rawStreamText = parts.content;
+            rawStreamReasoning = parts.reasoning;
+            syncActiveAssistantBubble(
+              activeMsg,
+              rawStreamText,
+              rawStreamReasoning,
+            );
+          }
+        }
+      } else if (eventName === "values") {
+        const valuesObj = payload as { messages?: unknown[] } | undefined;
+        if (valuesObj && Array.isArray(valuesObj.messages)) {
+          const newNormalized = normalizeRawMessages(valuesObj.messages);
+          if (newNormalized.length > 0) {
+            const assistantMsgs = newNormalized.filter(
+              (m) => m.role === "assistant" && (m.content || m.reasoning),
+            );
+            const lastItem = newNormalized[newNormalized.length - 1];
+            const hasNewTurnAssistant =
+              assistantMsgs.length > baselineAssistantCount &&
+              lastItem?.role === "assistant" &&
+              Boolean(lastItem.content || lastItem.reasoning);
+
+            if (hasNewTurnAssistant) {
+              messages.value = newNormalized;
+              activeMsg.content = lastItem.content;
+              activeMsg.reasoning = lastItem.reasoning;
+              // 后端已落盘这一步结果，重置流式增量缓存以承接可能的新一轮输出
+              rawStreamText = "";
+              rawStreamReasoning = "";
+            } else {
+              // 工具刚返回或尚无本轮新回复时，始终保留尾部流式占位气泡，不丢后续 token
+              messages.value = [...newNormalized, { ...activeMsg }];
+            }
+          }
+        }
+      }
+    }
+    return true;
   }
 
   /**
@@ -267,6 +451,10 @@ export function usePlatformAssistantSession() {
       actualInputContent = `【错误现场上下文】\n标题: ${attachedContext.title}\n摘要: ${attachedContext.summary}\n${attachedContext.diagnosticMarkdown}\n\n【用户问题】:\n${trimmed || "请根据上述诊断信息分析原因并给出指导。"}`;
     }
 
+    const baselineAssistantCount = messages.value.filter(
+      (m) => m.role === "assistant" && (m.content || m.reasoning),
+    ).length;
+
     // 3. 追加 User 消息到前端本地视图
     const userMsgId = `user-${Date.now()}`;
     messages.value.push({
@@ -300,101 +488,13 @@ export function usePlatformAssistantSession() {
         },
       });
 
-      for await (const chunk of stream) {
-        if (operation !== operationGeneration) return;
-        if (!chunk) continue;
-        const eventName = chunk.event as string;
-        const data = chunk.data;
-        const payload = unwrapChunkPayload(data);
-
-        if (
-          eventName === "metadata" &&
-          payload &&
-          typeof (payload as { run_id?: string }).run_id === "string"
-        ) {
-          currentRunId.value = (payload as { run_id: string }).run_id;
-        }
-
-        // 1. 处理 messages 流式 token / delta
-        if (eventName === "messages") {
-          if (Array.isArray(payload)) {
-            for (const item of payload) {
-              if (!item || typeof item !== "object") continue;
-              const itemObj = item as {
-                event?: string;
-                delta?: { type?: string; text?: string } | string;
-                text?: string;
-                content?: unknown;
-              };
-              let chunkText = "";
-              if (
-                itemObj.delta &&
-                typeof itemObj.delta === "object" &&
-                typeof itemObj.delta.text === "string"
-              ) {
-                chunkText = itemObj.delta.text;
-              } else if (typeof itemObj.delta === "string") {
-                chunkText = itemObj.delta;
-              } else if (typeof itemObj.text === "string") {
-                chunkText = itemObj.text;
-              } else if (itemObj.content && itemObj.event !== "message-start") {
-                chunkText = extractTextContent(itemObj.content);
-              }
-
-              if (chunkText) {
-                assistantMsg.content += chunkText;
-                // 确保 messages 数组里的末尾 assistant 消息始终同步响应
-                const last = messages.value[messages.value.length - 1];
-                if (last && last.role === "assistant") {
-                  last.content = assistantMsg.content;
-                }
-              }
-            }
-          }
-        } else if (eventName === "messages/partial" && Array.isArray(payload)) {
-          const lastMsg = payload[payload.length - 1] as
-            | Record<string, unknown>
-            | undefined;
-          if (
-            lastMsg &&
-            (lastMsg.role === "assistant" || lastMsg.type === "ai")
-          ) {
-            const extracted = extractTextContent(lastMsg.content);
-            if (extracted) {
-              assistantMsg.content = extracted;
-              const last = messages.value[messages.value.length - 1];
-              if (last && last.role === "assistant") {
-                last.content = extracted;
-              }
-            }
-          }
-        } else if (eventName === "values") {
-          // 处理 values 全量状态更新
-          const valuesObj = payload as { messages?: unknown[] } | undefined;
-          if (valuesObj && Array.isArray(valuesObj.messages)) {
-            const newNormalized = normalizeRawMessages(valuesObj.messages);
-            if (newNormalized.length > 0) {
-              // 检查后端是否已持久化产生了 assistant 消息
-              const backendHasAssistant = newNormalized.some(
-                (m) => m.role === "assistant" && m.content,
-              );
-
-              if (backendHasAssistant) {
-                messages.value = newNormalized;
-                const lastAsst = [...newNormalized]
-                  .reverse()
-                  .find((m) => m.role === "assistant");
-                if (lastAsst) {
-                  assistantMsg.content = lastAsst.content;
-                }
-              } else {
-                // 后端还在前置思考或中间件阶段，绝不冲掉本地思考中/流式中的 assistantMsg！
-                messages.value = [...newNormalized, assistantMsg];
-              }
-            }
-          }
-        }
-      }
+      const completed = await consumeAssistantStream(
+        stream,
+        operation,
+        assistantMsg,
+        baselineAssistantCount,
+      );
+      if (!completed || operation !== operationGeneration) return;
 
       // 6. 运行完毕后，再次读取最新 State 检查 Interrupts
       const finalState = await client.threads.getState(currentThreadId);
@@ -468,32 +568,35 @@ export function usePlatformAssistantSession() {
       customMessage,
     );
 
+    const baselineAssistantCount = messages.value.filter(
+      (m) => m.role === "assistant" && (m.content || m.reasoning),
+    ).length;
+
+    const assistantMsg: AssistantChatMessage = {
+      id: `asst-review-${Date.now()}`,
+      role: "assistant",
+      content: "",
+      created_at: new Date().toISOString(),
+    };
+
     turnStatus.value = "running";
     pendingReview.value = null;
     errorBanner.value = null;
+    messages.value.push(assistantMsg);
 
     try {
-      const stream = client.runs.stream(
-        reviewThreadId,
-        "platform_assistant",
-        commandPayload as unknown as Record<string, unknown>,
+      const stream = client.runs.stream(reviewThreadId, "platform_assistant", {
+        ...(commandPayload as unknown as Record<string, unknown>),
+        streamMode: ["messages", "values"],
+      });
+
+      const completed = await consumeAssistantStream(
+        stream,
+        operation,
+        assistantMsg,
+        baselineAssistantCount,
       );
-
-      for await (const chunk of stream) {
-        if (operation !== operationGeneration) return;
-        if (!chunk) continue;
-        const eventName = chunk.event as string;
-        const data = chunk.data as Record<string, unknown> | undefined;
-
-        const payload = unwrapChunkPayload(data);
-
-        if (eventName === "values") {
-          const valuesObj = payload as { messages?: unknown[] } | undefined;
-          if (valuesObj && Array.isArray(valuesObj.messages)) {
-            messages.value = normalizeRawMessages(valuesObj.messages);
-          }
-        }
-      }
+      if (!completed || operation !== operationGeneration) return;
 
       // 审批后再次检查状态
       const finalState = await client.threads.getState(reviewThreadId);

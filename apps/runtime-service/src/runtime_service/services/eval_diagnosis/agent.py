@@ -1,10 +1,9 @@
-"""Composition root for eval_diagnosis: identity/context validation, model resolution, middleware, and graph tracing."""
+"""Composition root for eval_diagnosis: identity/context validation, resilience, working memory, and deep reasoning."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 
-from deepagents.graph import DeepAgentState
 from langchain.agents import create_agent
 from langchain.agents.middleware import ToolCallLimitMiddleware
 from langchain_core.runnables import RunnableConfig
@@ -22,7 +21,10 @@ from runtime_service.middlewares import (
     RuntimeConfigMiddleware,
     TimeoutWrapupMiddleware,
     TokenBudgetMiddleware,
+    ToolOutputPruningMiddleware,
+    build_in_memory_summarization,
 )
+from runtime_service.middlewares.retry import RuntimeModelRetryMiddleware
 from runtime_service.observability import with_langfuse_tracing
 from runtime_service.observability.startup import StartupDiagnostics
 from runtime_service.runtime import (
@@ -32,40 +34,59 @@ from runtime_service.runtime import (
     build_model,
     fetch_model_bundle,
     parse_runtime_context,
+    reject_untrusted_configurable,
     resolve_runtime_config,
     runtime_context_hash,
     verified_delegation_from_user,
 )
 from runtime_service.runtime.pii import pii_config_for_facts
 from runtime_service.runtime.run_budget import RUN_BUDGET_KEY, read_run_budget
+from runtime_service.services.dearflow_agent.modes import apply_reasoning, resolve_mode
 from runtime_service.services.eval_diagnosis.capabilities import TOOL_NAMES
-from runtime_service.services.eval_diagnosis.prompts import SYSTEM_PROMPT
+from runtime_service.services.eval_diagnosis.prompts import (
+    DIAGNOSIS_SUMMARY_PROMPT,
+    SYSTEM_PROMPT,
+)
 from runtime_service.services.eval_diagnosis.tools import make_tools
+from runtime_service.services.eval_diagnosis.working_memory import (
+    DiagnosisWorkingMemoryMiddleware,
+    EvalDiagnosisState,
+)
 
 GRAPH_ID = "eval_diagnosis"
 
 DEFAULTS = AgentDefaults(
     model_id="deepseek:DeepSeek-V4-Flash",
     system_prompt=SYSTEM_PROMPT,
-    prompt_version="eval-diagnosis-v2",
+    prompt_version="eval-diagnosis-v3",
     optional_tool_names=TOOL_NAMES,
 )
 
 
 async def get_agent(config: RunnableConfig) -> Pregel:
-    """Build the eval_diagnosis graph; schema-only probe returns a side-effect-free stub."""
+    """Build the eval_diagnosis graph; schema-only probe shares EvalDiagnosisState."""
     with StartupDiagnostics(GRAPH_ID) as startup:
         configurable = config.get("configurable") or {}
+        if isinstance(configurable, Mapping):
+            reject_untrusted_configurable(configurable)
         if (
             not isinstance(configurable, Mapping)
             or "langgraph_auth_user" not in configurable
         ):
+            probe_model = ChatOpenAI(
+                model="schema-only", api_key="schema-only", max_retries=0
+            )
             return create_agent(
-                model=ChatOpenAI(
-                    model="schema-only", api_key="schema-only", max_retries=0
-                ),
+                model=probe_model,
                 tools=[],
+                middleware=[
+                    DiagnosisWorkingMemoryMiddleware(),
+                    build_in_memory_summarization(
+                        probe_model, summary_prompt=DIAGNOSIS_SUMMARY_PROMPT
+                    ),
+                ],
                 system_prompt=DEFAULTS.system_prompt,
+                state_schema=EvalDiagnosisState,
                 context_schema=RuntimeContext,
                 name=GRAPH_ID,
             )
@@ -73,6 +94,8 @@ async def get_agent(config: RunnableConfig) -> Pregel:
         facts = verified_delegation_from_user(configurable.get("langgraph_auth_user"))
         startup.authorize(config, facts)
         context = parse_runtime_context(config.get("context"))
+        if context.offload_conversation or context.plan_mode:
+            raise RuntimeAuthError("runtime.context.offload_not_supported")
         if config.get(
             "context"
         ) is not None and facts.context_hash != runtime_context_hash(context):
@@ -93,14 +116,32 @@ async def get_agent(config: RunnableConfig) -> Pregel:
         if not bundle.primary:
             raise RuntimeAuthError("eval_expert.managed_model_required")
 
+        pro_mode = resolve_mode("pro")
+        flash_mode = resolve_mode("flash")
+
         def model_builder(candidate):
-            return build_model(candidate, connection=bundle.primary, max_retries=0)
+            built = build_model(candidate, connection=bundle.primary, max_retries=0)
+            return apply_reasoning(built, pro_mode)[0]
 
         model = model_builder(resolved)
+        summary_model = apply_reasoning(
+            build_model(resolved, connection=bundle.primary, max_retries=0),
+            flash_mode,
+        )[0]
+        fallback_model = build_fallback_model(resolved, bundle)
+        if fallback_model is not None:
+            fallback_model = apply_reasoning(fallback_model, pro_mode)[0]
+
         pii = pii_config_for_facts(facts, configurable.get("thread_id"))
         budget = read_run_budget(config, required=facts.scope.operation == "run-create")
         startup.metadata["model_id"] = resolved.model_id
         middleware = [
+            TokenBudgetMiddleware(exit_behavior="end"),
+            build_in_memory_summarization(
+                summary_model,
+                summary_prompt=DIAGNOSIS_SUMMARY_PROMPT,
+                pii_config=pii if pii.enabled else None,
+            ),
             RuntimeConfigMiddleware(
                 principal=facts.principal,
                 policy=facts.policy,
@@ -108,29 +149,34 @@ async def get_agent(config: RunnableConfig) -> Pregel:
                 base_model=model,
                 model_builder=model_builder,
             ),
-            TokenBudgetMiddleware(exit_behavior="end"),
+            DiagnosisWorkingMemoryMiddleware(),
             ExecutionBudgetMiddleware(
-                run_limit=32, exit_behavior="end", graph_key=GRAPH_ID
+                run_limit=12, warning_calls=3, exit_behavior="end", graph_key=GRAPH_ID
             ),
-            ToolCallLimitMiddleware(run_limit=48, exit_behavior="end"),
+            ToolCallLimitMiddleware(run_limit=24, exit_behavior="end"),
+            TimeoutWrapupMiddleware(budget, graph_key=GRAPH_ID),
             *(
                 [
                     ModelResilienceMiddleware(
                         bundle.policy,
-                        build_fallback_model(resolved, bundle),
+                        fallback_model,
                         primary_model_id=resolved.model_id,
+                        context_recovery=True,
                     )
                 ]
                 if bundle.policy.enabled
                 else []
             ),
-            TimeoutWrapupMiddleware(budget, graph_key=GRAPH_ID),
+            RuntimeModelRetryMiddleware(
+                startup.metadata, delegated=bundle.policy.enabled
+            ),
             ModelErrorMiddleware(startup.metadata),
             ModelCallTimeoutMiddleware(
                 bundle.policy.attempt_timeout_seconds if bundle.policy.enabled else None
             ),
             MessageQueueMiddleware(),
             *([PiiRedactionMiddleware(pii)] if pii.enabled else []),
+            ToolOutputPruningMiddleware(keep_recent=4, min_chars=4096),
         ]
 
         agent = create_agent(
@@ -138,7 +184,7 @@ async def get_agent(config: RunnableConfig) -> Pregel:
             tools=make_tools(facts),
             system_prompt=DEFAULTS.system_prompt,
             middleware=middleware,
-            state_schema=DeepAgentState,
+            state_schema=EvalDiagnosisState,
             context_schema=RuntimeContext,
             name=GRAPH_ID,
         )
@@ -156,6 +202,10 @@ async def get_agent(config: RunnableConfig) -> Pregel:
                 "tenant_id": facts.principal.tenant_id,
                 "project_id": facts.principal.project_id,
                 "model_id": resolved.model_id,
+                "config_hash": resolved.config_hash,
+                "prompt_version": resolved.prompt_version,
+                "prompt_hash": resolved.prompt_hash,
+                "policy_version": resolved.policy_version,
                 "request_id": facts.request_id,
                 "platform_trace_id": facts.platform_trace_id,
             },

@@ -69,6 +69,15 @@ def test_signed_diagnostics_logs_and_source_directory_chain(monkeypatch, tmp_pat
                             "type": "tool_call",
                         },
                         {
+                            "name": "inspect_run_incident",
+                            "args": {
+                                "thread_id": config["target_thread_id"],
+                                "run_id": config["cases"]["timeout"],
+                            },
+                            "id": "incident",
+                            "type": "tool_call",
+                        },
+                        {
                             "name": "list_databases",
                             "args": {},
                             "id": "databases",
@@ -99,8 +108,16 @@ def test_signed_diagnostics_logs_and_source_directory_chain(monkeypatch, tmp_pat
         assert set(evidence) == {
             "read_run_diagnostics",
             "read_run_logs",
+            "inspect_run_incident",
             "list_databases",
         }
+        incident = evidence["inspect_run_incident"]["data"]
+        assert incident["model_errors"][0]["error_stage"] == "response_timeout"
+        assert (
+            incident["model_errors"][0]["safe_error_summary"]
+            == "Timed out waiting for upstream response"
+        )
+        assert incident["incident_logs"]["availability"] == "available"
         diagnostic = evidence["read_run_diagnostics"]
         assert diagnostic["scope"] == {
             "project_id": config["project_id"],

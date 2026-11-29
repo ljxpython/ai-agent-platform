@@ -165,3 +165,245 @@ def test_copilot_validates_l2_anti_bias_metric_params():
     assert too_many["valid"] is False
     assert "invalid_position_swap_type:BusinessFacts" in too_many["errors"]
     assert "too_many_few_shot_examples:BusinessFacts:max_3" in too_many["errors"]
+
+
+def test_copilot_session_to_case_skill_and_snapshot_tool(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    from runtime_service.services.eval_copilot import agent as copilot_agent
+
+    topics = {item["topic"] for item in list_skill_topics()}
+    assert "session-to-case" in topics
+    skill_text = read_skill_content("session-to-case")
+    assert "read_session_snapshot" in skill_text
+    assert "protected_unchanged" in skill_text
+    assert "session-to-case" in copilot_agent.SYSTEM_PROMPT
+    assert "read_session_snapshot" in copilot_agent.DEFAULTS.optional_tool_names
+
+    captured: dict[str, object] = {}
+
+    def _fake_internal_post(purpose: str, path: str, payload: dict):
+        captured["purpose"] = purpose
+        captured["path"] = path
+        captured["payload"] = payload
+        return {
+            "source_project_id": payload["source_project_id"],
+            "snapshots": [{"thread_id": payload["thread_ids"][0], "messages": []}],
+            "failures": [],
+        }
+
+    monkeypatch.setattr(copilot_agent, "eval_internal_post", _fake_internal_post)
+    facts = NS(principal=NS(tenant_id="t1", project_id="proj-cur", user_id="user-1"))
+    tools = {t.name: t for t in copilot_agent.make_tools(facts, {"configurable": {}})}
+    assert "read_session_snapshot" in tools
+
+    res = tools["read_session_snapshot"].invoke(
+        {"thread_ids": ["th-123"], "source_project_id": "proj-src"}
+    )
+    assert captured == {
+        "purpose": "copilot-session-snapshot",
+        "path": "/api/evaluation/internal/copilot-session-snapshot",
+        "payload": {
+            "project_id": "proj-cur",
+            "actor_id": "user-1",
+            "source_project_id": "proj-src",
+            "thread_ids": ["th-123"],
+            "data_class": "business",
+        },
+    }
+    assert res["snapshots"][0]["thread_id"] == "th-123"
+
+
+def test_copilot_probe_uses_delta_channel_and_authoritative_capabilities():
+    from langgraph.channels import DeltaChannel
+
+    from runtime_service.runtime.capabilities import graph_tools
+    from runtime_service.services.eval_copilot.capabilities import DECLARED_GRAPH_TOOLS
+    from runtime_service.services.eval_copilot.prompts import (
+        COPILOT_SUMMARY_PROMPT,
+        SYSTEM_PROMPT,
+    )
+
+    graph = asyncio.run(eval_copilot.get_agent({}))
+    assert isinstance(graph.channels["messages"], DeltaChannel)
+    assert graph.channels["messages"].snapshot_frequency == 50
+    assert graph_tools("eval_copilot") == DECLARED_GRAPH_TOOLS
+    assert "简体中文" in SYSTEM_PROMPT
+    assert "SESSION INTENT" in COPILOT_SUMMARY_PROMPT
+    assert "{messages}" in COPILOT_SUMMARY_PROMPT
+
+
+def test_copilot_enables_pro_reasoning_and_industrial_middlewares(monkeypatch):
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from runtime_service.runtime.auth import RuntimeScope
+    from runtime_service.runtime.contracts import (
+        ModelConnectionBundle,
+        ModelResiliencePolicy,
+        RuntimePolicy,
+        RuntimePrincipal,
+    )
+    from runtime_service.services.eval_copilot import agent as module
+
+    project_id = str(uuid4())
+    user_id = str(uuid4())
+    facts = SimpleNamespace(
+        principal=RuntimePrincipal(
+            tenant_id="__default",
+            project_id=project_id,
+            user_id=user_id,
+            role="project_admin",
+            permissions=(),
+        ),
+        policy=RuntimePolicy(
+            version="1",
+            allowed_model_ids=("deepseek:DeepSeek-V4-Flash",),
+            denied_tool_names=(),
+            tool_policy_version="1",
+        ),
+        scope=RuntimeScope(
+            tenant_id="__default",
+            project_id=project_id,
+            assistant_id="eval_copilot",
+            operation="run-create",
+        ),
+        context_hash="h",
+        request_id="req-1",
+        platform_trace_id="trace-1",
+        pii_redaction=None,
+    )
+    bundle = ModelConnectionBundle(
+        primary={
+            "model_id": "deepseek:DeepSeek-V4-Flash",
+            "provider": "deepseek",
+            "protocol": "deepseek",
+            "model": "deepseek-v4.1-flash",
+            "api_key": "k-test",
+            "base_url": "https://api.deepseek.com",
+            "context_window_tokens": 128000,
+        },
+        policy=ModelResiliencePolicy(enabled=True, max_attempts=2),
+    )
+
+    monkeypatch.setattr(module, "verified_delegation_from_user", lambda _u: facts)
+    monkeypatch.setattr(module, "read_run_budget", lambda *_a, **_k: 120.0)
+    monkeypatch.setattr(module, "with_langfuse_tracing", lambda ag, *_a, **_k: ag)
+
+    async def fake_fetch(*_a, **_k):
+        return bundle
+
+    monkeypatch.setattr(module, "fetch_model_bundle", fake_fetch)
+
+    captured = {}
+
+    def fake_create(model, *, tools, middleware=(), **kwargs):
+        captured["model"] = model
+        captured["middleware"] = list(middleware)
+        captured["state_schema"] = kwargs.get("state_schema")
+        return SimpleNamespace(name="eval_copilot")
+
+    monkeypatch.setattr(module, "create_agent", fake_create)
+
+    config = {
+        "configurable": {
+            "graph_id": "eval_copilot",
+            "thread_id": str(uuid4()),
+            "langgraph_auth_user": {"token": "ok"},
+        },
+        "metadata": {"run_id": str(uuid4())},
+    }
+    asyncio.run(module.get_agent(config))
+
+    assert captured["model"].extra_body["thinking"] == {"type": "enabled"}
+    assert captured["model"].extra_body["reasoning_effort"] == "medium"
+    assert captured["state_schema"] is module.EvalCopilotState
+    names = [type(m).__name__ for m in captured["middleware"]]
+    assert "InMemorySummarizationMiddleware" in names
+    assert "CopilotWorkingMemoryMiddleware" in names
+    assert "ToolOutputPruningMiddleware" in names
+    assert "RuntimeModelRetryMiddleware" in names
+    assert "HumanInTheLoopMiddleware" in names
+    resilience = next(
+        m
+        for m in captured["middleware"]
+        if type(m).__name__ == "ModelResilienceMiddleware"
+    )
+    assert resilience.context_recovery is True
+
+
+def test_copilot_working_memory_and_context_overflow_recovery():
+    from uuid import uuid4
+
+    from langchain.agents import create_agent
+    from langchain_core.exceptions import ContextOverflowError
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+    from langgraph.checkpoint.memory import InMemorySaver
+    from support import BindableFakeMessagesChatModel
+
+    from runtime_service.middlewares import build_in_memory_summarization
+    from runtime_service.services.eval_copilot.approval import (
+        CopilotWorkingMemoryMiddleware,
+        EvalCopilotState,
+    )
+    from runtime_service.services.eval_copilot.prompts import COPILOT_SUMMARY_PROMPT
+
+    calls = {"count": 0}
+
+    class OverflowThenRecoverModel(BindableFakeMessagesChatModel):
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            calls["count"] += 1
+            joined = "\n".join(str(getattr(m, "content", "")) for m in messages)
+            if "待压缩对话历史" in joined:
+                return super()._generate(
+                    messages, stop=stop, run_manager=run_manager, **kwargs
+                )
+            if calls["count"] == 1:
+                raise ContextOverflowError("maximum context length exceeded")
+            return super()._generate(
+                messages, stop=stop, run_manager=run_manager, **kwargs
+            )
+
+    model = OverflowThenRecoverModel(
+        responses=[
+            AIMessage(content="## SESSION INTENT\n保留最初出题目标：suite_id=suite-a"),
+            AIMessage(content="已压缩历史并继续完善 case_1。"),
+        ]
+    )
+    model.profile = {"max_input_tokens": 8000, "max_output_tokens": 1000}
+
+    agent = create_agent(
+        model,
+        tools=[],
+        middleware=[
+            build_in_memory_summarization(model, summary_prompt=COPILOT_SUMMARY_PROMPT),
+            CopilotWorkingMemoryMiddleware(),
+        ],
+        state_schema=EvalCopilotState,
+        checkpointer=InMemorySaver(),
+    )
+    big_history = [
+        HumanMessage(
+            content="最初目标：为 [上下文关联ID: suite-a] 设计两道退款工具约束题"
+        ),
+        ToolMessage(
+            name="validate_case",
+            tool_call_id="v1",
+            content=json.dumps({"valid": True, "suite_id": "suite-a"}) + (" " * 2500),
+        ),
+        HumanMessage(content="补充 case_key=refund_01 断言"),
+        ToolMessage(
+            name="fetch_suite_context",
+            tool_call_id="f1",
+            content=json.dumps({"suite_id": "suite-a", "items": ["x" * 2500]}),
+        ),
+        HumanMessage(content="继续检查 case_key=refund_01"),
+    ]
+    config = {"configurable": {"thread_id": str(uuid4())}}
+    result = agent.invoke({"messages": big_history}, config)
+    assert calls["count"] >= 2
+    assert "case_1" in result["messages"][-1].content
+    persisted = agent.get_state(config).values["copilot_working_memory"]
+    assert "suite-a" in persisted["original_goal"]
+    assert "suite-a" in persisted["pinned_entities"]["suite_id"]
+    assert "refund_01" in persisted["pinned_entities"]["case_key"]

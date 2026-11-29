@@ -68,6 +68,9 @@ const auth = useAuthStore();
 const chatSessionStore = useChatSessionStore();
 const { activeProjectId, activeProject } = useWorkspaceProjectContext();
 const { can } = useAuthorization();
+const canUseEvaluation = computed(() =>
+  can("project.evaluation.manage", activeProjectId.value),
+);
 const canWrite = computed(() =>
   can("project.runtime.execute", activeProjectId.value),
 );
@@ -79,6 +82,14 @@ const canTakeover = computed(
 const accessRevision = ref(0);
 const evaluationThreads = ref<string[]>([]);
 const pickEvaluationMaterials = ref(false);
+watch([activeProjectId, canUseEvaluation], () => {
+  evaluationThreads.value = [];
+  pickEvaluationMaterials.value = false;
+});
+function sendEvaluation(threadIds: string[]) {
+  if (canUseEvaluation.value && threadIds.length && threadIds.length <= 20)
+    evaluationThreads.value = threadIds;
+}
 type ChatTarget = {
   graphId: string;
   agentId?: string;
@@ -946,10 +957,12 @@ onScopeDispose(() => {
               canWrite && threadCan(id, 'edit') && threadCan(id, 'comment')
           "
           :summarizing-thread-id="summarizingThreadId || ''"
+          :can-evaluation="canUseEvaluation"
           @start-new-thread="newThread"
           @select-thread="openThread"
           @delete-thread="requestDelete"
           @batch-delete="requestBatchDelete"
+          @send-evaluation="sendEvaluation"
           @rename-thread="handleRenameThread"
           @ai-summarize-title="handleAiSummarizeTitle"
           @collapse="sidebarCollapsed = true"
@@ -1034,17 +1047,9 @@ onScopeDispose(() => {
                 :can-delete="
                   Boolean(selectedThread && threadCan(selectedThread, 'delete'))
                 "
-                :can-evaluation="
-                  Boolean(
-                    selectedThread &&
-                    can('project.evaluation.execute', activeProjectId),
-                  )
-                "
+                :can-evaluation="Boolean(selectedThread && canUseEvaluation)"
                 :can-pick-evaluation="
-                  Boolean(
-                    target?.agentId &&
-                    can('project.evaluation.execute', activeProjectId),
-                  )
+                  Boolean(target?.agentId && canUseEvaluation)
                 "
                 :offload-disabled="!sessionRef?.canOffload"
                 :offload-disabled-reason="
@@ -1069,7 +1074,7 @@ onScopeDispose(() => {
                 @delete-thread="selectedThread && requestDelete(selectedThread)"
                 @offload-conversation="sessionRef?.offloadConversation()"
                 @send-evaluation="
-                  selectedThread && (evaluationThreads = [selectedThread])
+                  selectedThread && sendEvaluation([selectedThread])
                 "
                 @pick-evaluation="pickEvaluationMaterials = true"
               />

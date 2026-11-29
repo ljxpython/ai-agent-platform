@@ -83,7 +83,9 @@ def platform_read(facts, operation, *, tool_call_id, **payload):
                 for chunk in response.iter_bytes():
                     data.extend(chunk)
                     if len(data) > 256000:
-                        raise ToolException("assistant_response_too_large")
+                        raise ToolException(
+                            "assistant_response_too_large: 单次返回超出 256000 字节上限，请缩小时间窗、指定表名或按行号分页检索。"
+                        )
                 result = json.loads(data)
                 if response.status_code != 200:
                     error = result.get("error", {})
@@ -203,6 +205,26 @@ def make_tools(facts):
         )
 
     @tool
+    def inspect_run_incident(
+        thread_id: str,
+        run_id: str,
+        runtime: ToolRuntime,
+        start: str = "",
+        end: str = "",
+    ) -> str:
+        """一次聚合读取获准Run的最终状态、持久化checkpoint摘要、安全异常摘要(error_stage/safe_error_summary)与关键关联日志，优先用于明确thread_id与run_id后的快速排障。"""
+        return json.dumps(
+            reader(runtime)(
+                "inspect_incident",
+                target_thread_id=_require_uuid(thread_id, "thread_id"),
+                target_run_id=_require_uuid(run_id, "run_id"),
+                log_start=start,
+                log_end=end,
+            ),
+            ensure_ascii=False,
+        )
+
+    @tool
     def read_run_diagnostics(thread_id: str, run_id: str, runtime: ToolRuntime) -> str:
         """读取获准Run最终状态、时间、追踪诊断及该Run绑定的持久checkpoint摘要（失败任务、错误码、实际中断和消息类型计数）。追踪未配置时仍查持久状态；review只是策略，不能证明发生审批；不返回消息正文/审批参数/堆栈。"""
         return json.dumps(
@@ -316,6 +338,7 @@ def make_tools(facts):
         sql_db_query,
         list_thread_runs,
         read_thread_activity,
+        inspect_run_incident,
         read_run_diagnostics,
         read_run_logs,
         search_project_logs,

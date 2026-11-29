@@ -50,6 +50,7 @@ export interface EvidenceDetail {
     | "source"
     | "diagnostics"
     | "logs"
+    | "inspect_incident"
     | "public_search"
     | string;
   observed_at: string;
@@ -100,6 +101,7 @@ export interface AssistantChatMessage {
   id: string;
   role: "user" | "assistant" | "tool";
   content: string;
+  reasoning?: string;
   name?: string;
   tool_call_id?: string;
   evidence_id?: string;

@@ -81,4 +81,32 @@ describe("助手发送诊断", () => {
       expect(store.attachedContext !== null).toBe(status === "error");
     },
   );
+
+  it("独立折叠展示模型推理过程，不混入正式结论气泡", () => {
+    mock.session.messages.value = [
+      {
+        id: "a1",
+        role: "assistant",
+        reasoning: "internal reasoning steps",
+        content: "结论：运行失败于模型流式阶段。",
+      },
+    ];
+    const wrapper = mount(AssistantChatView, {
+      global: {
+        stubs: {
+          AssistantComposer: true,
+          AssistantContextPill: true,
+          EvidenceDetailDrawer: true,
+          BaseIcon: true,
+        },
+      },
+    });
+    expect(wrapper.find("details").exists()).toBe(true);
+    expect(wrapper.find("details").text()).toContain(
+      "internal reasoning steps",
+    );
+    expect(wrapper.find(".pw-markdown").text()).toBe(
+      "结论：运行失败于模型流式阶段。",
+    );
+  });
 });

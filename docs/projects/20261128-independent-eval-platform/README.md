@@ -1,7 +1,7 @@
 # 独立评测中台迁移与平台原生化改造方案
 
-> 启动日期：2026-11-28｜当前状态：**部分完成（partial：专题 01–11 核心能力均已交付并通过本地全栈 `/browser` 验收，其中专题 11 AI 诊断分析师升级与真实链路清洗方案已全栈落地；远端 Docker 沙箱已跑通，RAG 实景评测明确归属 RAG 知识库侧，当前剩余 `PlanReview` 实景补跑及白皮书对齐缺口如 CI 门禁 / L3 Kappa 聚合 / `holdout` 隔离等，详见[专题 06 第 6 节](06-metric-reliability-and-migration-gap-audit.md#6-对照白皮书的裁判防偏见机制与后续演进缺口2026-11-29-盘点)）**
-> 文档模式：多专题方案（按业务架构、代码迁移、并发引擎、指标体系、前端与验证、二阶段审计、三阶段出题专家、四阶段指定用例打擂、五阶段任务大厅优化、六阶段定时巡检及七阶段 AI 诊断分析师升级拆分为 11 篇专题，不另建全局 `plan.md` / `tasks.md` / `verification.md`）。
+> 启动日期：2026-11-28｜当前状态：**部分完成（partial：专题 01–13 核心能力均已交付并通过本地全栈 `/browser` 验收；新增[专题 14](14-session-to-case-migration.md)「线上对话转评测 Case 能力迁移」已规划待确认实施，其余剩余 `PlanReview` 实景补跑及白皮书对齐缺口见[专题 06 第 6 节](06-metric-reliability-and-migration-gap-audit.md#6-对照白皮书的裁判防偏见机制与后续演进缺口2026-11-29-盘点)）**
+> 文档模式：多专题方案（按业务架构、代码迁移、并发引擎、指标体系、前端与验证、二阶段审计、三阶段出题专家、四阶段指定用例打擂、五阶段任务大厅优化、六阶段定时巡检、七阶段 AI 诊断分析师、L2 防偏见、GAIA 基准接入及对话转评测 Case 迁移拆分为 14 篇专题，不另建全局 `plan.md` / `tasks.md` / `verification.md`）。
 
 ## 1. 业务背景与要解决的问题
 
@@ -55,6 +55,7 @@
 | **11** | [AI 诊断分析师能力升级、真实链路日志清洗与优化指导方案](11-eval-diagnosis-skills-and-trace-analysis.md) | 为 `eval_diagnosis` 补齐 6 篇优化知识 Skills、后端 `TraceLogCleaner` 真实 MLflow Span/Loki 日志脱敏清洗与瀑布流引擎、全局聚类/PK对比/只读核对 11 项工具及前端多入口协同讨论（Task 11.1–11.6） | **已完成（done：三端编码、单测/类型/构建及三轮 `/browser` 全链路真实问答复验与 5 张关键步骤截图全部通过，未部署生产）** | `platform-api`、`runtime-service`、`platform-web` |
 | **12** | [L2 裁判防偏见配置化（Position Swap + Few-shot 标尺闭环）](12-l2-anti-bias-configuration.md) | 零迁移复用 `MetricSpec.params` 与 `target_snapshot_json`，落地单题/全局 `Position Swap`、轻量 `Few-shot` 标尺注入与 L3 一键沉淀闭环（Task 12.1–12.4） | **已完成（done：三端编码、单测/类型/构建及 `/browser` 真机全链路实测与 5 张关键截图全部通过，未部署生产）** | `apps/eval-runner`、`platform-api`、`platform-web` |
 | **13** | [业界基准评测集（GAIA）接入方案与 SWE-bench 评估边界](13-industry-benchmark-gaia-integration.md) | 评估 GAIA 与 SWE-bench 评测方向及沙箱/附件卡点，落地 GAIA L1 算子、`base64:` 二进制与图片/源码 Fixture 注入、前端批量文件导入及 Validation Batch 1 转换导入（Task 13.1–13.3） | **已完成（done：双端单测、前端构建及 `/browser` 3 题代表集全链路 100% 通过，未部署生产）** | `apps/eval-runner`、`platform-api`、`platform-web` |
+| **14** | [线上对话转评测 Case 能力迁移与全栈闭环方案](14-session-to-case-migration.md) | 复用 `snapshot()` 与 `privacy.py` 脱敏采集，迁移 `../mlflow-eval-platform` 会话转 Case 规则进 `eval_copilot` Skill，打通中台原生选会话、新建/追加题库、后台 AI 提炼站内信直达及聊天入口统一切换（Task 14.1–14.4） | **已完成（done：三端编码、后端 66+5 与前端 55 项单测/类型/构建及隔离栈真实 `/browser` 端到端均通过并留存 3 张截图，未部署生产）** | `platform-api`、`runtime-service`、`platform-web` |
 
 ---
 

@@ -18,7 +18,7 @@ Task23当前批准的双机迁移、单并发连续容量及合并后联合读�
 
 用户于2026-11-21批准沉淀OOM经验：Runtime内部CHAIN采集去重写入本仓经验库；有界取证、软内存阈值与Loki标签治理写入关联EvalFlow经验库，索引已更新。该知识提交仅文档；随后Task22的正式加载与生产验收单独留证。
 
-> **最后更新：** 2026-11-29（完成独立评测中台[专题 13](projects/20261128-independent-eval-platform/13-industry-benchmark-gaia-integration.md) GAIA 第一批接入、38 题打擂 `#040c171a` 复盘与 `/browser` 全链路复测恢复（`38/38`、`TSR 76%`、`综合分 84%`、`TTFT P50 15407 ms`、`模型首Token P50 17464 ms`）、TTFT 分层首帧对比、`worker.py` 局部重跑全批汇总/僵尸 `running` 自动恢复、「AI 诊断此题」与单题手输 `case_key`/`baseline_run_id` 自动注入修复：`eval-runner` 23 passed、`platform-api` 6 passed、`platform-web` `vue-tsc`+`vite build`+15 passed，未部署生产）。
+> **最后更新：** 2026-11-29（完成[平台助手工业级改造](projects/20261129-platform-assistant-industrial-upgrade/README.md)与[AI 出题/诊断双专家工业级改造](projects/20261129-eval-experts-industrial-upgrade/README.md)：抽取共享 `InMemorySummarizationMiddleware`、`WorkingMemoryMiddleware`、`eval_experts_common.py` 与前端 `ReasoningCollapse.vue`，完成 `eval_copilot` 六模块拆解并接入 `graph_tools()` 权威注册表，双专家启用 `pro` 深度思考、`RuntimeModelRetryMiddleware`、`ToolOutputPruningMiddleware`、溢出恢复及各自领域工作记忆，并修复 SSE `content-block-finish` 重复文本消费与 `eval_diagnosis` 303s 串行扫题超时；Runtime `34 passed`（早期含 R0 为 `49 passed`）、Platform API `17 passed`、Platform Web Vitest 19 文件 `82 passed`/`vue-tsc`/`vite build` 及本地全栈 `http://127.0.0.1:3000` `/browser` 三 Agent 真实多轮端到端实测全部通过并留存 5 张截图，尚未部署 `sshmy1` 生产）。
 > **AI 读取规则：** 每次新会话开始前主动读此文件；改动完成后更新对应行。
 > **维护规则（渐进式快照）：**
 > - 「最近改动」只保留最新一条完整描述；新条目写入时将上一条折叠进「本月归并」
@@ -134,7 +134,7 @@ EvalFlow全链路专项在本仓仅追加通知同origin判定、旧评测工作
 
 ## 最近改动
 
-2026-11-29 | **L2 裁判防偏见配置化与 L3 标尺闭环（本地已验，未部署生产）**：零迁移复用 `Case.metrics[].params` 与 `EvalRun.target_snapshot_json`，贯通三端交付单题/全局 `Position Swap` 双向位置校验、`Few-shot` 黄金样例注入（单指标上限 3 条）及 L3 复核一键沉淀 `POST /api/evaluation/studio/run-cases/{run_case_id}/promote-few-shot`；`eval-runner` 18 passed、`platform-api` 4 passed、`platform-web` 12 passed / `vue-tsc` / `vite build` 及 `/browser` 真机全链路实测（`#9c6d21c0` 真实正反序均分输出与 5 张截图）通过。
+2026-11-29 | **独立评测中台「线上对话转评测 Case」全栈闭环落地（本地已验，未部署生产）**：完成 [20261128-independent-eval-platform 专题 14](projects/20261128-independent-eval-platform/14-session-to-case-migration.md)（Task 14.1–14.4），彻底脱离旧 `evaluation_workbench_enabled` 与外部 `EvalFlow` 割裂入口，保持零 PostgreSQL 表迁移：1）`platform-api` 抽离 `snapshot_and_sanitize_sessions()` 脱敏采集与 `ConversionTaskStore` TTL 缓存，新增 `source-sessions` 筛选、支持新建/追加（`quick` 与 `ai_copilot` 双模式 + 瞬时失败自动重试 1 次 + 短轮询续签委托 JWT + `NotificationCategory.EVAL` 站内信直达 `/workspace/projects/{pid}/evaluation/{suite_id}`）及免 Bearer 白名单 HMAC 快照桥 `/api/evaluation/internal/copilot-session-snapshot`（纯新增安全上限提至 20 题）；2）`runtime-service` 为 `eval_copilot` 新增 `skills/session-to-case.md` 与 `read_session_snapshot` 工具；3）`platform-web` 将 `ChatPage.vue`、`DearAgentPage.vue`、`DatasetPanoramaPanel.vue`、`CaseEditorPanel.vue`、`EvaluationExpertDrawer.vue` 与 `PickSessionMaterials.vue`/`SendSessionMaterials.vue` 统一切换至新中台并补全弹窗开窗自加载。`platform-api` 66 passed、`runtime-service` 5 passed、`platform-web` 11 套件 55 passed/`vue-tsc`/`vite build` 及本地隔离全栈 `/browser` 端到端通过，未部署生产。
 
 ## 近期评测基础
 
@@ -142,7 +142,11 @@ EvalFlow全链路专项在本仓仅追加通知同origin判定、旧评测工作
 
 ## 本月归并
 
-2026-11-29 | 完成 AI 诊断分析师（`eval_diagnosis`）全栈升级、真实 MLflow/Loki 链路清洗与 11 项分析工具闭环。
+2026-11-29 | 完成平台助手工业级改造与两篇知识文章输出（本地单测与构建通过，未浏览器复验与部署）。
+
+2026-11-29 | 完成独立评测中台 GAIA 第一批接入、38 题打擂复盘、`/browser` 复测恢复与 AI 诊断单题注入修复（未部署生产）。
+
+2026-11-29 | 完成 L2 裁判防偏见（`Position Swap` + `Few-shot` 沉淀）与 AI 诊断分析师全栈升级（未部署生产）。
 
 2026-11-28 | 完成定时巡检调度与平台告警闭环全栈交付（PG 迁移 `20261128_0018`、防重入 Cron Tick、退化判定与飞书/站内信联动）。
 2026-11-28 | 完成打擂任务大厅深度优化（安全删除、历史多维对比工坊、实时进度与终端增量日志流）。

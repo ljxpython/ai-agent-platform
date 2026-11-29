@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 
 class StrictBody(BaseModel):
@@ -194,6 +194,27 @@ class CaseImportRequest(StrictBody):
     items: list[CaseUpsert] = Field(min_length=1, max_length=200)
 
 
+class ImportCasesFromSuiteRequest(StrictBody):
+    source_suite_id: UUID
+    case_keys: list[str] = Field(min_length=1, max_length=500)
+    on_conflict: Literal["skip", "overwrite"] = "skip"
+
+
+class SourceSessionQuery(StrictBody):
+    source_project_id: str | None = Field(default=None, max_length=64)
+    agent_id: UUID | None = None
+    since: AwareDatetime | None = None
+    until: AwareDatetime | None = None
+    status: Literal["all", "idle", "busy", "interrupted", "error"] = "all"
+    offset: int = Field(default=0, ge=0, le=10000)
+
+    @model_validator(mode="after")
+    def ordered_dates(self) -> SourceSessionQuery:
+        if self.since and self.until and self.since > self.until:
+            raise ValueError("开始时间不能晚于结束时间。")
+        return self
+
+
 class SessionsToSuiteRequest(StrictBody):
     name: str = Field(min_length=1, max_length=128)
     description: str = Field(default="", max_length=4000)
@@ -204,6 +225,50 @@ class SessionsToSuiteRequest(StrictBody):
     ] = "dearflow_agent"
     thread_ids: list[str] = Field(min_length=1, max_length=20)
     agent_id: UUID | None = None
+    mode: Literal["quick", "ai_copilot"] = "quick"
+    model_id: str | None = Field(default=None, max_length=64)
+    request_id: UUID | None = None
+    data_class: Literal["business", "synthetic"] = "business"
+    material_consent: bool = True
+    synthetic_attestation: bool = False
+    instruction: str = Field(default="", max_length=2000)
+
+    @model_validator(mode="after")
+    def validate_consent(self) -> SessionsToSuiteRequest:
+        if self.data_class == "business" and not self.material_consent:
+            raise ValueError("请确认有权将脱敏后的业务会话用于评测集整理。")
+        if (
+            self.data_class == "synthetic"
+            and self.synthetic_attestation is False
+            and not self.material_consent
+        ):
+            raise ValueError("请确认当前资料可用于评测集转化。")
+        return self
+
+
+class SessionsToCasesRequest(StrictBody):
+    source_project_id: str | None = Field(default=None, max_length=64)
+    thread_ids: list[str] = Field(min_length=1, max_length=20)
+    mode: Literal["quick", "ai_copilot"] = "quick"
+    on_conflict: Literal["rename", "skip", "overwrite"] = "rename"
+    model_id: str | None = Field(default=None, max_length=64)
+    request_id: UUID | None = None
+    data_class: Literal["business", "synthetic"] = "business"
+    material_consent: bool = True
+    synthetic_attestation: bool = False
+    instruction: str = Field(default="", max_length=2000)
+
+    @model_validator(mode="after")
+    def validate_consent(self) -> SessionsToCasesRequest:
+        if self.data_class == "business" and not self.material_consent:
+            raise ValueError("请确认有权将脱敏后的业务会话用于评测集整理。")
+        if (
+            self.data_class == "synthetic"
+            and self.synthetic_attestation is False
+            and not self.material_consent
+        ):
+            raise ValueError("请确认当前资料可用于评测集转化。")
+        return self
 
 
 class ExpertThreadCreateRequest(StrictBody):

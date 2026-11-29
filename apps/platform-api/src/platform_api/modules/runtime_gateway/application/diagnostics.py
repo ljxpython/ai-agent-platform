@@ -47,6 +47,21 @@ class ModelFailure(DiagnosticFields):
     code: ModelErrorCode
     error_type: Identifier | None = None
     provider_status: Annotated[int, Field(ge=100, le=599, strict=True)] | None = None
+    error_stage: (
+        Literal[
+            "connect",
+            "response_headers",
+            "response_status",
+            "stream_body",
+            "response_timeout",
+            "unknown",
+        ]
+        | None
+    ) = None
+    safe_error_summary: (
+        Annotated[str, Field(max_length=200, pattern=r"^[A-Za-z0-9 _.,:;()/+-]+$")]
+        | None
+    ) = None
     duration_ms: Duration | None = None
 
 

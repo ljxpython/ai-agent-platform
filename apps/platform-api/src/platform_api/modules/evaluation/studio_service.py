@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 from datetime import UTC, datetime
@@ -244,6 +245,111 @@ def import_cases(
         for item in items
     ]
     return {"imported": len(saved), "items": saved}
+
+
+def import_cases_from_suite(
+    factory,
+    *,
+    project_id: str,
+    suite_id: str,
+    source_suite_id: str,
+    case_keys: list[str],
+    on_conflict: str = "skip",
+) -> dict[str, Any]:
+    """Deep-copy selected cases from another suite into target suite without mutating source."""
+    if suite_id == source_suite_id:
+        raise BadRequestError(
+            code="eval_same_suite", message="不能从当前评测集自身复制题目。"
+        )
+    with session_scope(factory) as session:
+        target_suite = session.get(EvalSuite, suite_id)
+        if target_suite is None or target_suite.owner_project_id != project_id:
+            raise NotFoundError(
+                code="eval_suite_not_found", message="目标评测集不存在。"
+            )
+        source_suite = session.get(EvalSuite, source_suite_id)
+        if source_suite is None or source_suite.owner_project_id != project_id:
+            raise NotFoundError(code="eval_suite_not_found", message="源评测集不存在。")
+
+        dedup_keys = list(
+            dict.fromkeys(k.strip() for k in case_keys if k and k.strip())
+        )
+        if not dedup_keys:
+            raise BadRequestError(
+                code="eval_empty_case_keys", message="请至少选择一道考题。"
+            )
+
+        source_cases = session.scalars(
+            select(EvalCase)
+            .where(
+                EvalCase.suite_id == source_suite_id,
+                EvalCase.case_key.in_(dedup_keys),
+            )
+            .order_by(EvalCase.case_key.asc())
+        ).all()
+        if not source_cases:
+            raise NotFoundError(
+                code="eval_case_not_found", message="未找到可复制的测试用例。"
+            )
+
+        existing_rows = session.scalars(
+            select(EvalCase).where(
+                EvalCase.suite_id == suite_id,
+                EvalCase.case_key.in_([c.case_key for c in source_cases]),
+            )
+        ).all()
+        existing_map = {row.case_key: row for row in existing_rows}
+
+        imported_keys: list[str] = []
+        overwritten_keys: list[str] = []
+        skipped_keys: list[str] = []
+
+        for src in source_cases:
+            existing = existing_map.get(src.case_key)
+            if existing is not None:
+                if on_conflict == "skip":
+                    skipped_keys.append(src.case_key)
+                    continue
+                existing.split = src.split
+                existing.schema_version = src.schema_version
+                existing.required_capabilities_json = copy.deepcopy(
+                    src.required_capabilities_json
+                )
+                existing.turns_json = copy.deepcopy(src.turns_json)
+                existing.simulation_json = copy.deepcopy(src.simulation_json)
+                existing.expectations_json = copy.deepcopy(src.expectations_json)
+                existing.metrics_json = copy.deepcopy(src.metrics_json)
+                existing.metadata_json = copy.deepcopy(src.metadata_json)
+                overwritten_keys.append(src.case_key)
+                continue
+
+            session.add(
+                EvalCase(
+                    id=str(uuid4()),
+                    suite_id=suite_id,
+                    case_key=src.case_key,
+                    split=src.split,
+                    schema_version=src.schema_version,
+                    required_capabilities_json=copy.deepcopy(
+                        src.required_capabilities_json
+                    ),
+                    turns_json=copy.deepcopy(src.turns_json),
+                    simulation_json=copy.deepcopy(src.simulation_json),
+                    expectations_json=copy.deepcopy(src.expectations_json),
+                    metrics_json=copy.deepcopy(src.metrics_json),
+                    metadata_json=copy.deepcopy(src.metadata_json),
+                )
+            )
+            imported_keys.append(src.case_key)
+
+        session.flush()
+        return {
+            "imported": len(imported_keys),
+            "overwritten": len(overwritten_keys),
+            "skipped": skipped_keys,
+            "imported_keys": imported_keys,
+            "overwritten_keys": overwritten_keys,
+        }
 
 
 def create_suite(factory, *, project_id: str, actor_id: str, body) -> dict[str, Any]:
@@ -2016,10 +2122,10 @@ def copilot_save_cases(
                 code="copilot_overwrite_approval_required",
                 message=f"以下题目已存在，需经用户批准后通过 update_existing_eval_cases 修改：{', '.join(overwrite_keys)}",
             )
-        if len(normalized_bodies) >= 5:
-            raise ConflictError(
-                code="copilot_batch_approval_required",
-                message="单次写入 5 题及以上需经用户批准确认，请调用 update_existing_eval_cases。",
+        if len(normalized_bodies) > 20:
+            raise BadRequestError(
+                code="copilot_batch_too_large",
+                message="单次新增考题草稿最多 20 道，请分批写入。",
             )
 
     created: list[str] = []

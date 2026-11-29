@@ -14,6 +14,10 @@ from runtime_service.middlewares.filesystem import (
     ImageReferenceFilesystemMiddleware,
     ResultFilesystemMiddleware,
 )
+from runtime_service.middlewares.in_memory_summarization import (
+    InMemorySummarizationMiddleware,
+    build_in_memory_summarization,
+)
 from runtime_service.middlewares.loop_detection import (
     LoopDetectionMiddleware,
     loop_detection_enabled,
@@ -47,6 +51,11 @@ from runtime_service.middlewares.tool_output_pruning import (
     ToolOutputPruningMiddleware,
     prune_messages_for_model,
 )
+from runtime_service.middlewares.working_memory import (
+    WorkingMemoryMiddleware,
+    WorkingMemoryProfile,
+    WorkingMemoryState,
+)
 
 __all__ = [
     "TokenBudgetMiddleware",
@@ -64,6 +73,11 @@ __all__ = [
     "ModelResilienceSummarizationMiddleware",
     "PiiRedactionMiddleware",
     "PiiSummarizationMiddleware",
+    "InMemorySummarizationMiddleware",
+    "build_in_memory_summarization",
+    "WorkingMemoryMiddleware",
+    "WorkingMemoryProfile",
+    "WorkingMemoryState",
     "TimeoutWrapupMiddleware",
     "RuntimeConfigMiddleware",
     "sanitize_tool_call_messages",

@@ -9,6 +9,7 @@ import EmptyState from "@/components/platform/EmptyState.vue";
 import MetricCard from "@/components/platform/MetricCard.vue";
 import StatusPill from "@/components/platform/StatusPill.vue";
 import PickSessionMaterials from "@/modules/evaluation/components/PickSessionMaterials.vue";
+import SendSessionMaterials from "@/modules/evaluation/components/SendSessionMaterials.vue";
 import type {
   CaseUpsertPayload,
   EvalSuiteItem,
@@ -21,6 +22,8 @@ const props = defineProps<{
   publishedCount: number;
   runsCount: number;
   agentOptions: Array<{ label: string; value: string }>;
+  projectOptions?: Array<{ label: string; value: string }>;
+  modelOptions?: Array<{ label: string; value: string; isBroken?: boolean }>;
 }>();
 
 const emit = defineEmits<{
@@ -35,13 +38,8 @@ const emit = defineEmits<{
       default_graph_id: EvalSuiteItem["default_graph_id"];
     },
   ];
-  convertSessions: [
-    payload: {
-      name: string;
-      thread_ids: string[];
-      source_project_id: string;
-      default_graph_id: EvalSuiteItem["default_graph_id"];
-    },
+  sessionsConverted: [
+    payload: { mode: "quick" | "ai_copilot"; suiteId: string },
   ];
   importJsonlSuite: [
     payload: {
@@ -63,7 +61,7 @@ const showSessionConfirmModal = ref(false);
 const showImportModal = ref(false);
 
 const selectedThreadIds = ref<string[]>([]);
-const sessionSuiteName = ref("线上会话精选回归集");
+const selectedSourceProjectId = ref("");
 const sessionPickAgentId = ref("");
 
 const draftName = ref("");
@@ -116,28 +114,16 @@ const benchmarkSuitesCount = computed(
 );
 
 function openSessionPicker() {
-  if (!sessionPickAgentId.value && props.agentOptions.length) {
-    sessionPickAgentId.value = props.agentOptions[0].value;
-  }
+  sessionPickAgentId.value = "";
   showPickSessions.value = true;
 }
 
-function handleSessionsSelected(ids: string[]) {
+function handleSessionsSelected(ids: string[], sourcePid?: string) {
   showPickSessions.value = false;
   if (!ids.length) return;
   selectedThreadIds.value = ids;
+  selectedSourceProjectId.value = sourcePid || props.projectId;
   showSessionConfirmModal.value = true;
-}
-
-function submitSessionsConvert() {
-  if (!selectedThreadIds.value.length || !sessionSuiteName.value.trim()) return;
-  emit("convertSessions", {
-    name: sessionSuiteName.value.trim(),
-    thread_ids: selectedThreadIds.value,
-    source_project_id: props.projectId,
-    default_graph_id: draftGraph.value,
-  });
-  showSessionConfirmModal.value = false;
 }
 
 function submitCreate() {
@@ -360,12 +346,7 @@ function submitImportJsonl() {
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
-          <BaseButton
-            size="sm"
-            variant="secondary"
-            :disabled="!agentOptions.length"
-            @click="openSessionPicker"
-          >
+          <BaseButton size="sm" variant="secondary" @click="openSessionPicker">
             从线上会话导入
           </BaseButton>
           <BaseButton
@@ -563,44 +544,29 @@ function submitImportJsonl() {
     </BaseDialog>
 
     <PickSessionMaterials
+      v-if="showPickSessions"
       :show="showPickSessions"
       :project-id="projectId"
       :agent-id="sessionPickAgentId"
+      :project-options="projectOptions"
       @close="showPickSessions = false"
       @select="handleSessionsSelected"
     />
 
-    <BaseDialog
+    <SendSessionMaterials
+      v-if="showSessionConfirmModal"
       :show="showSessionConfirmModal"
-      title="将所选会话转化并沉淀为题库"
+      :project-id="projectId"
+      :source-project-id="selectedSourceProjectId || projectId"
+      :thread-ids="selectedThreadIds"
+      :suites="suites"
+      :model-options="modelOptions"
+      :default-graph-id="draftGraph"
+      :can-authorize="true"
+      :close-on-sync="true"
       @close="showSessionConfirmModal = false"
-    >
-      <div class="space-y-4 text-xs">
-        <p class="text-gray-600 dark:text-dark-300">
-          已选择
-          <strong>{{ selectedThreadIds.length }}</strong>
-          条真实会话，系统将提取问答轮次生成可编辑考题并保留源会话血缘。
-        </p>
-        <div>
-          <label class="block font-medium mb-1">新评测集名称</label>
-          <BaseInput v-model="sessionSuiteName" />
-        </div>
-        <div>
-          <label class="block font-medium mb-1">默认目标 Graph</label>
-          <BaseSelect v-model="draftGraph" :options="graphOptions" />
-        </div>
-        <div class="flex justify-end gap-2">
-          <BaseButton
-            variant="secondary"
-            @click="showSessionConfirmModal = false"
-            >取消</BaseButton
-          >
-          <BaseButton variant="primary" @click="submitSessionsConvert"
-            >生成题库并编辑</BaseButton
-          >
-        </div>
-      </div>
-    </BaseDialog>
+      @converted="emit('sessionsConverted', $event)"
+    />
 
     <BaseDialog
       :show="showImportModal"

@@ -28,3 +28,9 @@
 - **错误：** 直接调用 `navigator.clipboard.writeText(...)` 并在 `catch` 中静默忽略或提前将 `copied` 置为 `true`。非 Secure Context 下浏览器不暴露 `navigator.clipboard`，点击毫无反应或误报“已复制”。
 - **正确：** 统一复用带 `document.execCommand('copy')` 降级路径的 `copyText`（`@/utils/clipboard`），并仅在返回 `true` 时更新复制成功状态提示。
 - **日期：** 2026-11-25；用户批准记录，见 `apps/platform-web/src/utils/clipboard.ts`。
+
+## [坑] 自研 SSE 消费器严禁把 `content-block-finish` 当成增量再次拼接
+- **场景：** 前端直连后端 `messages` SSE 流式响应，且禁止 `values` 帧覆盖已流式输出的正文或推理内容。
+- **错误：** 仅过滤 `event === "message-start"`，让无 `role` 字段但带完整 finalized `content` 的 `content-block-finish` 生命周期事件落入通用文本提取分支，导致正文、代码块与结构化卡片 JSON 稳定重复输出 2 次（如 1 道候选考题被识别为 2 道）。
+- **正确：** 在 `messages` 解析器中对带 `event` 字段的协议帧严格只消费 `content-block-delta`（显式跳过 `message-start`/`content-block-start`/`content-block-finish`/`message-finish`），仅对无 `event` 包装的原始增量块按 `assistant` 增量提取。
+- **日期：** 2026-11-29；用户批准记录，见[双专家工业级改造验证](../projects/20261129-eval-experts-industrial-upgrade/verification.md)。

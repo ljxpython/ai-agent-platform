@@ -15,6 +15,7 @@ class ReadRequest(BaseModel):
         "sql_query",
         "diagnostics",
         "logs",
+        "inspect_incident",
         "documents",
         "source",
         "thread_runs",

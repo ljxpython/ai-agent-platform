@@ -395,14 +395,15 @@ async function handleImportJsonlSuite(payload: {
   }
 }
 
-async function handleConvertSessions(payload: {
-  name: string;
-  thread_ids: string[];
-  source_project_id: string;
-  default_graph_id: EvalSuiteItem["default_graph_id"];
+async function handleSessionsConverted(payload: {
+  mode: "quick" | "ai_copilot";
+  suiteId: string;
 }) {
-  const detail = await studio.convertSessionsToSuite(payload);
-  if (detail) activeTab.value = "editor";
+  await studio.refreshAll();
+  if (payload.mode === "quick" && payload.suiteId) {
+    await studio.openSuite(payload.suiteId);
+    activeTab.value = "editor";
+  }
 }
 
 function openMlflowDashboard() {
@@ -485,28 +486,38 @@ function openMlflowDashboard() {
       :published-count="studio.publishedSuitesCount.value"
       :runs-count="studio.runs.value.length"
       :agent-options="agentOptions"
+      :project-options="projectOptions"
+      :model-options="modelOptions"
       @open-suite="handleOpenSuite"
       @launch-suite="handleLaunchModal"
       @delete-suite="studio.removeSuite"
       @create-suite="studio.addSuite"
-      @convert-sessions="handleConvertSessions"
+      @sessions-converted="handleSessionsConverted"
       @import-jsonl-suite="handleImportJsonlSuite"
     />
 
     <CaseEditorPanel
       v-else-if="activeTab === 'editor'"
+      :project-id="projectId"
       :suites="studio.suites.value"
       :suite="studio.activeSuite.value"
       :cases="studio.suiteCases.value"
       :versions="studio.suiteVersions.value"
       :selected-case-keys="selectedCaseKeys"
       :busy="studio.busyAction.value"
+      :project-options="projectOptions"
+      :model-options="modelOptions"
       @update:selected-case-keys="(k) => (selectedCaseKeys = k)"
       @switch-suite="(id) => studio.openSuite(id)"
       @save-case="(p) => studio.saveCase(studio.activeSuite.value!.id, p)"
       @save-batch="
         (items) => studio.importCasesBatch(studio.activeSuite.value!.id, items)
       "
+      @import-from-suite="
+        (payload) =>
+          studio.copyCasesFromSuite(studio.activeSuite.value!.id, payload)
+      "
+      @sessions-imported="handleSessionsConverted"
       @delete-case="(k) => studio.removeCase(studio.activeSuite.value!.id, k)"
       @publish-version="() => studio.publishSuite(studio.activeSuite.value!.id)"
       @launch-suite="handleLaunchModal"

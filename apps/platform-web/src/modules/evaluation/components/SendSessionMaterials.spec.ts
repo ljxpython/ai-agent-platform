@@ -2,84 +2,114 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { beforeEach, expect, it, vi } from "vitest";
 import SendSessionMaterials from "./SendSessionMaterials.vue";
 
-const http = vi.hoisted(() => ({ post: vi.fn() }));
+const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock("@/services/http/client", () => ({ platformHttpClient: http }));
+vi.mock("vue-router", () => ({
+  useRouter: () => ({ push: vi.fn() }),
+}));
+
 const props = {
-  projectId: "project",
-  threadIds: ["thread"],
+  projectId: "proj-1",
+  threadIds: ["thread-1"],
   show: true,
   canAuthorize: true,
+  suites: [
+    {
+      id: "suite-existing",
+      name: "现有黄金集",
+      description: "",
+      suite_type: "golden" as const,
+      owner_project_id: "proj-1",
+      source_project_id: null,
+      default_graph_id: "dearflow_agent" as const,
+      created_by: "u1",
+      created_at: "2026-11-28",
+      updated_at: "2026-11-28",
+      case_count: 5,
+    },
+  ],
+  modelOptions: [{ label: "DeepSeek V4", value: "model-1" }],
 };
+
 const options = {
   global: { stubs: { BaseDialog: { template: "<div><slot /></div>" } } },
 };
-const sendButton = (wrapper: ReturnType<typeof mount>) =>
-  wrapper.findAll("button").find((button) => /转换|重试/.test(button.text()))!;
+
+const submitButton = (wrapper: ReturnType<typeof mount>) =>
+  wrapper
+    .findAll("button")
+    .find((button) => /转化|写入草稿/.test(button.text()))!;
+
 beforeEach(() => vi.resetAllMocks());
 
-it("requires consent and retries the same immutable business conversion", async () => {
+it("submits AI copilot async conversion to studio endpoint and closes on 202", async () => {
   const wrapper = mount(SendSessionMaterials, { props, ...options });
-  expect(sendButton(wrapper).attributes("disabled")).toBeDefined();
+  expect(submitButton(wrapper).attributes("disabled")).toBeDefined();
   await wrapper.get('input[type="checkbox"]').setValue(true);
-  http.post.mockRejectedValueOnce(new Error("lost acknowledgement"));
-  await sendButton(wrapper).trigger("click");
-  await flushPromises();
-  const submitted = http.post.mock.calls[0][1];
-  expect(submitted).toMatchObject({
-    data_class: "business",
-    material_consent: true,
-    auto_generate: true,
-  });
-  expect(
-    wrapper.get('input[maxlength="120"]').attributes("disabled"),
-  ).toBeDefined();
-  http.post.mockResolvedValueOnce({
-    data: {
-      status: "delivered",
-      generation_status: "needs_retry",
-      materials: [],
-      failures: [],
-    },
-  });
-  await sendButton(wrapper).trigger("click");
-  await flushPromises();
-  expect(http.post.mock.calls[1][1]).toEqual(submitted);
-});
 
-it("does not authorize AI auto generation for a member without manage permission", async () => {
-  const wrapper = mount(SendSessionMaterials, {
-    props: { ...props, canAuthorize: false },
-    ...options,
-  });
-  await wrapper.get('input[type="checkbox"]').setValue(true);
-  http.post.mockResolvedValueOnce({
-    data: { status: "delivered", materials: [], failures: [] },
-  });
-  await sendButton(wrapper).trigger("click");
-  await flushPromises();
-  expect(http.post.mock.calls[0][1]).toMatchObject({
-    auto_generate: false,
-    data_class: "business",
-  });
-  expect(wrapper.text()).toContain("等待项目资料负责人");
-});
-
-it("closes dialog immediately on 202 accepted async conversion", async () => {
-  const wrapper = mount(SendSessionMaterials, { props, ...options });
-  await wrapper.get('input[type="checkbox"]').setValue(true);
   http.post.mockResolvedValueOnce({
     status: 202,
     data: {
       status: "accepted",
-      message: "评测集转换任务已提交后台处理",
+      mode: "ai_copilot",
       task_id: "task-123",
-      title: "会话评测集",
+      suite_id: "suite-new",
+      suite_name: "线上会话评测集",
+      poll_url: "/api/evaluation/studio/session-conversions/task-123",
+      action_url: "/projects/proj-1/evaluation/suite-new",
+      message: "AI 出题专家正在后台转化",
     },
   });
-  await sendButton(wrapper).trigger("click");
+
+  await submitButton(wrapper).trigger("click");
   await flushPromises();
+
+  expect(http.post.mock.calls[0][0]).toBe(
+    "/api/evaluation/studio/suites/from-sessions",
+  );
   expect(http.post.mock.calls[0][1]).toMatchObject({
-    async_mode: true,
+    mode: "ai_copilot",
+    material_consent: true,
+    thread_ids: ["thread-1"],
+  });
+  expect(wrapper.emitted("converted")?.[0][0]).toMatchObject({
+    mode: "ai_copilot",
+    suiteId: "suite-new",
   });
   expect(wrapper.emitted("close")).toHaveLength(1);
+});
+
+it("supports appending quick structured cases to an existing suite", async () => {
+  const wrapper = mount(SendSessionMaterials, {
+    props: { ...props, defaultSuiteId: "suite-existing" },
+    ...options,
+  });
+  const quickBtn = wrapper
+    .findAll("button")
+    .find((b) => b.text().includes("快速结构化保留"))!;
+  await quickBtn.trigger("click");
+  await wrapper.get('input[type="checkbox"]').setValue(true);
+
+  http.post.mockResolvedValueOnce({
+    status: 200,
+    data: {
+      suite: props.suites[0],
+      cases: [{ case_key: "session_1" }],
+      versions: [],
+      imported: 1,
+    },
+  });
+
+  await submitButton(wrapper).trigger("click");
+  await flushPromises();
+
+  expect(http.post.mock.calls[0][0]).toBe(
+    "/api/evaluation/studio/suites/suite-existing/cases/from-sessions",
+  );
+  expect(http.post.mock.calls[0][1]).toMatchObject({
+    mode: "quick",
+    on_conflict: "rename",
+    thread_ids: ["thread-1"],
+  });
+  expect(wrapper.text()).toContain("前往考题表格编辑");
 });

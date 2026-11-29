@@ -276,6 +276,12 @@ def main():
                         "provider_status": 429
                         if code == "provider_rate_limited"
                         else None,
+                        "error_stage": "response_timeout"
+                        if case == "timeout"
+                        else "response_status",
+                        "safe_error_summary": "Timed out waiting for upstream response"
+                        if case == "timeout"
+                        else None,
                     }
                 ],
                 "graph_executions": [

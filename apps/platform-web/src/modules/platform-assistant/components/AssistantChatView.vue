@@ -8,6 +8,7 @@ import AssistantContextPill from "./AssistantContextPill.vue";
 import AssistantApprovalCard from "./AssistantApprovalCard.vue";
 import EvidenceDetailDrawer from "./EvidenceDetailDrawer.vue";
 import BaseIcon from "@/components/base/BaseIcon.vue";
+import ReasoningCollapse from "@/components/chat/ReasoningCollapse.vue";
 import { renderMarkdown } from "@/utils/markdown";
 
 const store = usePlatformAssistantStore();
@@ -171,6 +172,9 @@ function getToolCardSummary(evidenceId: string) {
     case "logs":
       name = "日志排查";
       break;
+    case "inspect_incident":
+      name = "一键排障";
+      break;
     case "public_search":
       name = "公开检索";
       break;
@@ -332,6 +336,8 @@ function getToolCardSummary(evidenceId: string) {
               >
             </div>
 
+            <ReasoningCollapse :reasoning="msg.reasoning" />
+
             <!-- 如果已有文本内容，展示流式打字气泡 (支持 Markdown 表格与富文本) -->
             <div
               v-if="msg.content"
@@ -341,7 +347,7 @@ function getToolCardSummary(evidenceId: string) {
 
             <!-- 如果内容尚为空且在运行中，展示跳动的打字思考动画（避免空白扁方框） -->
             <div
-              v-else
+              v-else-if="!msg.reasoning"
               class="rounded-2xl rounded-tl-xs px-3.5 py-2.5 text-xs bg-white dark:bg-dark-900 border border-gray-200/90 dark:border-dark-800 shadow-2xs inline-flex items-center gap-2 self-start"
             >
               <div class="flex items-center gap-1 py-0.5">

@@ -225,3 +225,226 @@ def test_trace_cleaner_folds_history_redacts_and_detects_loops():
     )
     assert detail["found"] is True
     assert "sk-1234567890abcdef" not in detail["content"]
+
+
+def test_diagnosis_prompts_skills_and_probe_delta_channel():
+    from langgraph.channels import DeltaChannel
+
+    from runtime_service.services.eval_diagnosis.prompts import (
+        DIAGNOSIS_SUMMARY_PROMPT,
+        SYSTEM_PROMPT,
+    )
+
+    graph = asyncio.run(eval_diagnosis.get_agent({}))
+    assert isinstance(graph.channels["messages"], DeltaChannel)
+    assert graph.channels["messages"].snapshot_frequency == 50
+    assert "简体中文" in SYSTEM_PROMPT
+    assert "error_stage" in SYSTEM_PROMPT
+    assert "safe_error_summary" in SYSTEM_PROMPT
+    assert "SESSION INTENT" in DIAGNOSIS_SUMMARY_PROMPT
+    assert "{messages}" in DIAGNOSIS_SUMMARY_PROMPT
+    skill_text = diagnosis_tools.read_diagnosis_skill_content("trace-and-log-analysis")
+    assert "error_stage" in skill_text
+    assert "safe_error_summary" in skill_text
+
+
+def test_diagnosis_enables_pro_reasoning_and_industrial_middlewares(monkeypatch):
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from runtime_service.runtime.auth import RuntimeScope
+    from runtime_service.runtime.contracts import (
+        ModelConnectionBundle,
+        ModelResiliencePolicy,
+        RuntimePolicy,
+        RuntimePrincipal,
+    )
+    from runtime_service.services.eval_diagnosis import agent as module
+
+    project_id = str(uuid4())
+    user_id = str(uuid4())
+    facts = SimpleNamespace(
+        principal=RuntimePrincipal(
+            tenant_id="__default",
+            project_id=project_id,
+            user_id=user_id,
+            role="project_admin",
+            permissions=(),
+        ),
+        policy=RuntimePolicy(
+            version="1",
+            allowed_model_ids=("deepseek:DeepSeek-V4-Flash",),
+            denied_tool_names=(),
+            tool_policy_version="1",
+        ),
+        scope=RuntimeScope(
+            tenant_id="__default",
+            project_id=project_id,
+            assistant_id="eval_diagnosis",
+            operation="run-create",
+        ),
+        context_hash="h",
+        request_id="req-1",
+        platform_trace_id="trace-1",
+        pii_redaction=None,
+    )
+    bundle = ModelConnectionBundle(
+        primary={
+            "model_id": "deepseek:DeepSeek-V4-Flash",
+            "provider": "deepseek",
+            "protocol": "deepseek",
+            "model": "deepseek-v4.1-flash",
+            "api_key": "k-test",
+            "base_url": "https://api.deepseek.com",
+            "context_window_tokens": 128000,
+        },
+        policy=ModelResiliencePolicy(enabled=True, max_attempts=2),
+    )
+
+    monkeypatch.setattr(module, "verified_delegation_from_user", lambda _u: facts)
+    monkeypatch.setattr(module, "read_run_budget", lambda *_a, **_k: 120.0)
+    monkeypatch.setattr(module, "with_langfuse_tracing", lambda ag, *_a, **_k: ag)
+
+    async def fake_fetch(*_a, **_k):
+        return bundle
+
+    monkeypatch.setattr(module, "fetch_model_bundle", fake_fetch)
+
+    captured = {}
+
+    def fake_create(model, *, tools, middleware=(), **kwargs):
+        captured["model"] = model
+        captured["middleware"] = list(middleware)
+        captured["state_schema"] = kwargs.get("state_schema")
+        return SimpleNamespace(name="eval_diagnosis")
+
+    monkeypatch.setattr(module, "create_agent", fake_create)
+
+    config = {
+        "configurable": {
+            "graph_id": "eval_diagnosis",
+            "thread_id": str(uuid4()),
+            "langgraph_auth_user": {"token": "ok"},
+        },
+        "metadata": {"run_id": str(uuid4())},
+    }
+    asyncio.run(module.get_agent(config))
+
+    assert captured["model"].extra_body["thinking"] == {"type": "enabled"}
+    assert captured["model"].extra_body["reasoning_effort"] == "medium"
+    assert captured["state_schema"] is module.EvalDiagnosisState
+    names = [type(m).__name__ for m in captured["middleware"]]
+    assert "InMemorySummarizationMiddleware" in names
+    assert "DiagnosisWorkingMemoryMiddleware" in names
+    assert "ToolOutputPruningMiddleware" in names
+    assert "RuntimeModelRetryMiddleware" in names
+    resilience = next(
+        m
+        for m in captured["middleware"]
+        if type(m).__name__ == "ModelResilienceMiddleware"
+    )
+    assert resilience.context_recovery is True
+    exec_budget = next(
+        m
+        for m in captured["middleware"]
+        if type(m).__name__ == "ExecutionBudgetMiddleware"
+    )
+    assert exec_budget.run_limit == 12
+    assert exec_budget.warning_calls == 3
+
+
+def test_diagnosis_working_memory_and_context_overflow_recovery():
+    from uuid import uuid4
+
+    from langchain.agents import create_agent
+    from langchain_core.exceptions import ContextOverflowError
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+    from langgraph.checkpoint.memory import InMemorySaver
+    from support import BindableFakeMessagesChatModel
+
+    from runtime_service.middlewares import build_in_memory_summarization
+    from runtime_service.services.eval_diagnosis.prompts import DIAGNOSIS_SUMMARY_PROMPT
+    from runtime_service.services.eval_diagnosis.working_memory import (
+        DiagnosisWorkingMemoryMiddleware,
+        EvalDiagnosisState,
+    )
+
+    calls = {"count": 0}
+    run_id = str(uuid4())
+
+    class OverflowThenRecoverModel(BindableFakeMessagesChatModel):
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            calls["count"] += 1
+            joined = "\n".join(str(getattr(m, "content", "")) for m in messages)
+            if "待压缩对话历史" in joined:
+                return super()._generate(
+                    messages, stop=stop, run_manager=run_manager, **kwargs
+                )
+            if calls["count"] == 1:
+                raise ContextOverflowError("maximum context length exceeded")
+            return super()._generate(
+                messages, stop=stop, run_manager=run_manager, **kwargs
+            )
+
+    model = OverflowThenRecoverModel(
+        responses=[
+            AIMessage(
+                content=f"## SESSION INTENT\n诊断 run_id={run_id} case_key=refund_02"
+            ),
+            AIMessage(content="已压缩历史并完成 infra_error 归因。"),
+        ]
+    )
+    model.profile = {"max_input_tokens": 8000, "max_output_tokens": 1000}
+
+    agent = create_agent(
+        model,
+        tools=[],
+        middleware=[
+            build_in_memory_summarization(
+                model, summary_prompt=DIAGNOSIS_SUMMARY_PROMPT
+            ),
+            DiagnosisWorkingMemoryMiddleware(),
+        ],
+        state_schema=EvalDiagnosisState,
+        checkpointer=InMemorySaver(),
+    )
+    big_history = [
+        HumanMessage(
+            content=f"最初排查目标：为什么 run_id={run_id} 中 case_key=refund_02 失败？"
+        ),
+        ToolMessage(
+            name="fetch_cleaned_agent_trace",
+            tool_call_id="tr-1",
+            content=json.dumps(
+                {
+                    "run_id": run_id,
+                    "case_key": "refund_02",
+                    "runtime_diagnostics": {
+                        "model_errors": [
+                            {
+                                "error_stage": "model_call",
+                                "safe_error_summary": "APIError: Upstream request failed",
+                            }
+                        ]
+                    },
+                    "padding": "T" * 2500,
+                }
+            ),
+        ),
+        HumanMessage(content="继续追问：是否属于 infra_error？"),
+        ToolMessage(
+            name="fetch_agent_runtime_logs",
+            tool_call_id="log-1",
+            content=json.dumps({"run_id": run_id, "logs": ["L" * 2500]}),
+        ),
+        HumanMessage(content="给出优化建议并讨论权衡"),
+    ]
+    config = {"configurable": {"thread_id": str(uuid4())}}
+    result = agent.invoke({"messages": big_history}, config)
+    assert calls["count"] >= 2
+    assert "infra_error" in result["messages"][-1].content
+    persisted = agent.get_state(config).values["diagnosis_working_memory"]
+    assert run_id in persisted["original_goal"]
+    assert run_id in persisted["pinned_entities"]["run_id"]
+    assert "refund_02" in persisted["pinned_entities"]["case_key"]
+    assert "infra_error" in persisted["pinned_entities"]["root_cause_layer"]

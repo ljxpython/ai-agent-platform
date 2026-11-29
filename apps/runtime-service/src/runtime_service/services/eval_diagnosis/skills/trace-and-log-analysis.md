@@ -8,7 +8,7 @@
    - 对代表性失败用例调用 `fetch_cleaned_agent_trace(run_id, case_key, focus="waterfall")`。
    - 后端 `TraceLogCleaner` 已完成敏感信息脱敏、`_runtime_chain_state` 去噪与跨轮重复 `messages` 前缀折叠。重点观察：
      - `slowest_spans`（Top-5 最慢节点，分清是启动期 `factory.*`、LLM 推理还是某个 Tool 慢）；
-     - `error_spans` 与 `runtime_diagnostics`（`model_errors`、`retries`、`loop_detections`）；
+     - `error_spans` 与 `runtime_diagnostics`（`model_errors`、`retries`、`loop_detections`）：重点检查 `model_errors` 中的 `error_stage`（区分 `startup` / `model_call` / `tool_call` / `stream` 等失败阶段）与已脱敏的 `safe_error_summary`（HTTP 状态码、上游 APIError、超时摘要），快速判断失败发生于哪一环；
      - `token_turns`（逐轮 `input_tokens` 增长斜率与 `cache_read_tokens` 占比，排查缓存是否失效）；
      - `loop_patterns`（连续相同工具+参数哈希的重复调用）。
 3. **按需精读局部 Span 与跨服务日志**：

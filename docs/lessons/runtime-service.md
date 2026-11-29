@@ -261,3 +261,21 @@
 - **错误：** 在异步执行下 `CallbackHandler` 默认走线程执行器，`root_span` 注册/销毁与事件回挂竞态；已结束子 Span 上调用 `add_event` 会静默丢弃事件；Trace Tag 未剥离公共 UUID 字段导致超出后端 4096 字节上限被截断，且缺少结束短时刷盘与空 `TraceData(spans=[])` 回退分支导致实时读取不到。
 - **正确：** 追踪与诊断 callback 启用 `run_inline = True`，注入前检查 `_span.is_recording()` 并用有界缓冲兜底；Tag 序列化剥离已存放在 trace 上的公共字段并将体积控制在 3800 字节内，Root Chain 结束时短时 join `flush_trace_async_logging`；读取侧对 `not spans` 回退单条 `get_trace`。
 - **日期：** 2026-11-25；用户批准沉淀，证据见[平台助手接入 MLflow 追踪诊断专项](../projects/20261125-platform-assistant-mlflow-diagnostics/verification.md)。
+
+---
+
+## [坑] 无沙箱图复用 `DeepAgents SummarizationMiddleware` 需显式跳过磁盘落盘
+
+- **场景：** 为没有 `FilesystemMiddleware` 与工作区沙箱的 Agent（如 `platform_assistant`）复用 `PiiSummarizationMiddleware` 并传入 `StateBackend()`，同时使用 `PrivateStateAttr` 维护持久化工作记忆。
+- **错误：** `SummarizationMiddleware` 默认调用 `StateBackend` 读写 `state["files"]` 并往摘要注入不可读的 `/conversation_history/...md` 路径，触发 `KeyError: 'files'` 降级告警；且 `PrivateStateAttr` 字段虽持久保存在 `get_state().values` 中，但不会出现在 `invoke()` 返回值 dict 里。
+- **正确：** 继承 `PiiSummarizationMiddleware` 覆写 `_offload_to_backend` / `_aoffload_to_backend` 返回 `None`（保留全部水位计算、PII 脱敏、历史消息保全与 `ContextOverflowError` 自愈），同时保持 `probe` 与执行图相同的 `state_schema` 并从 `get_state().values` 读取私有工作记忆。
+- **日期：** 2026-11-29；用户批准沉淀，证据见[平台助手工业级改造](../projects/20261129-platform-assistant-industrial-upgrade/verification.md)。
+
+---
+
+## [坑] 深度思考分析专家必须限制抽样上限与轮数预算，避免突破 300s 网关流上限
+
+- **场景：** 为只读诊断类专家图（如 `eval_diagnosis`）开启 `pro` 深度思考模式，面向包含大量失败用例（如 38 题 / 9 失败）的评测运行执行分析并走 HTTP SSE 流式返回。
+- **错误：** 未在 Prompt 限制抽样规模，同时 `ExecutionBudgetMiddleware` 放宽到 `run_limit=32`，导致模型开启深度推理后按题逐个串行调用 Trace/日志/考题接口（单次跑出 15+ 轮 / 40 次工具调用），单轮 15~25 秒累积突破 300 秒 HTTP SSE 上限并被网关切断报 `Runtime execution failed`。
+- **正确：** 在 Prompt 明确“聚类后仅抽样 1~2 个典型失败用例并同轮并发拉取 Trace/日志、禁止逐题串行遍历”，同时按单轮思考耗时收紧 `ExecutionBudgetMiddleware(run_limit=12, warning_calls=3)` 与 `ToolCallLimitMiddleware(run_limit=24)` 保证软收敛交付。
+- **日期：** 2026-11-29；用户批准沉淀，证据见[双专家工业级改造验证](../projects/20261129-eval-experts-industrial-upgrade/verification.md)。

@@ -1,19 +1,20 @@
 """All explicitly installed business writes require native approve/reject interrupts."""
 
-from deepagents.graph import DeepAgentState
 from langchain.agents import create_agent
 from langchain.agents.middleware import HumanInTheLoopMiddleware
+
+from runtime_service.services.platform_assistant.working_memory import AssistantState
 
 
 def create_platform_agent(
     model, tools, *, business_write_tools=(), middleware=(), **kwargs
 ):
     """Business tools are supplied by trusted backend code, never by user config."""
+    kwargs.setdefault("state_schema", AssistantState)
     return create_agent(
         model=model,
         tools=[*tools, *business_write_tools],
         middleware=[*middleware, write_approval(business_write_tools)],
-        state_schema=DeepAgentState,
         **kwargs,
     )
 

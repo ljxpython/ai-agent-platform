@@ -511,3 +511,31 @@ def test_fallback_exhaustion_and_later_tool_failure_keep_separate_evidence(
         if expected_exception is LookupError:
             assert any(event["event"] == "runtime.tool.failed" for event in events)
         assert CANARY not in caplog.text
+
+
+def test_model_error_fields_extracts_stage_and_whitelisted_summary_without_canary():
+    from openai import APIError
+
+    from runtime_service.observability.errors import model_error_fields
+
+    stream_err = APIError(
+        "Upstream request failed",
+        request=httpx.Request("POST", "https://provider.invalid"),
+        body=None,
+    )
+    fields = model_error_fields(stream_err)
+    assert fields["code"] == "model_call_failed"
+    assert fields["error_stage"] == "stream_body"
+    assert (
+        fields["safe_error_summary"]
+        == "Upstream request failed during model stream or response"
+    )
+
+    unsafe_err = APIError(
+        f"Unexpected failure secret={CANARY}",
+        request=httpx.Request("POST", "https://provider.invalid"),
+        body=None,
+    )
+    unsafe_fields = model_error_fields(unsafe_err)
+    assert unsafe_fields["safe_error_summary"] is None
+    assert CANARY not in json.dumps(unsafe_fields)

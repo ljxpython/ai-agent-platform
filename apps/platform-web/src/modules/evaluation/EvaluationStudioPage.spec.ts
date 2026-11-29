@@ -476,4 +476,157 @@ describe("EvaluationStudioPage", () => {
     streamSpy.mockRestore();
     createSpy.mockRestore();
   });
+
+  it("loads source suite cases in ImportCasesFromSuiteModal and emits selected keys", async () => {
+    const studioMod = await import("@/services/evaluation/studio");
+    const detailSpy = vi.spyOn(studioMod, "getSuiteDetail").mockResolvedValue({
+      suite: {
+        id: "suite-src",
+        name: "源评测集",
+        description: "",
+        suite_type: "curated",
+        owner_project_id: "proj-1",
+        source_project_id: null,
+        default_graph_id: "dearflow_agent",
+        case_count: 2,
+        runs_count: 0,
+        best_score: null,
+        latest_score: null,
+        sample_cases: [],
+        latest_version: null,
+        created_at: "2026-11-29T00:00:00Z",
+        updated_at: "2026-11-29T00:00:00Z",
+      },
+      cases: [
+        {
+          id: "c1",
+          suite_id: "suite-src",
+          case_key: "df-tool-01",
+          split: "dev",
+          schema_version: "3",
+          required_capabilities: ["workspace_files"],
+          turns: [{ role: "user", content: "清洗 orders_dirty.csv" }],
+          simulation: null,
+          expectations: {},
+          metrics: [],
+          metadata: { fixture: { "orders_dirty.csv": "a,b" } },
+          updated_at: "2026-11-29T00:00:00Z",
+        },
+        {
+          id: "c2",
+          suite_id: "suite-src",
+          case_key: "df-tool-02",
+          split: "dev",
+          schema_version: "3",
+          required_capabilities: [],
+          turns: [{ role: "user", content: "修复 billing.py" }],
+          simulation: null,
+          expectations: {},
+          metrics: [],
+          metadata: {},
+          updated_at: "2026-11-29T00:00:00Z",
+        },
+      ],
+      versions: [],
+    });
+
+    const { default: ImportCasesFromSuiteModal } =
+      await import("@/modules/evaluation/components/ImportCasesFromSuiteModal.vue");
+    const wrapper = mount(ImportCasesFromSuiteModal, {
+      props: {
+        show: true,
+        projectId: "proj-1",
+        targetSuite: {
+          id: "suite-dst",
+          name: "专属评测集",
+          description: "",
+          suite_type: "golden",
+          owner_project_id: "proj-1",
+          source_project_id: null,
+          default_graph_id: "dearflow_agent",
+          case_count: 0,
+          runs_count: 0,
+          best_score: null,
+          latest_score: null,
+          sample_cases: [],
+          latest_version: null,
+          created_at: "2026-11-29T00:00:00Z",
+          updated_at: "2026-11-29T00:00:00Z",
+        },
+        suites: [
+          {
+            id: "suite-dst",
+            name: "专属评测集",
+            description: "",
+            suite_type: "golden",
+            owner_project_id: "proj-1",
+            source_project_id: null,
+            default_graph_id: "dearflow_agent",
+            case_count: 0,
+            runs_count: 0,
+            best_score: null,
+            latest_score: null,
+            sample_cases: [],
+            latest_version: null,
+            created_at: "2026-11-29T00:00:00Z",
+            updated_at: "2026-11-29T00:00:00Z",
+          },
+          {
+            id: "suite-src",
+            name: "源评测集",
+            description: "",
+            suite_type: "curated",
+            owner_project_id: "proj-1",
+            source_project_id: null,
+            default_graph_id: "dearflow_agent",
+            case_count: 2,
+            runs_count: 0,
+            best_score: null,
+            latest_score: null,
+            sample_cases: [],
+            latest_version: null,
+            created_at: "2026-11-29T00:00:00Z",
+            updated_at: "2026-11-29T00:00:00Z",
+          },
+        ],
+      },
+      global: {
+        stubs: {
+          BaseDialog: {
+            template: "<div><slot /></div>",
+            props: ["show", "title", "size"],
+          },
+          BaseSelect: {
+            template: "<select />",
+            props: ["modelValue", "options"],
+          },
+          BaseInput: { template: "<input />", props: ["modelValue"] },
+          BaseButton: {
+            template: "<button @click=\"$emit('click')\"><slot /></button>",
+          },
+          StatusPill: { template: "<span><slot /></span>", props: ["tone"] },
+        },
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(detailSpy).toHaveBeenCalledWith("proj-1", "suite-src");
+    expect(wrapper.text()).toContain("df-tool-01");
+    expect(wrapper.text()).toContain("df-tool-02");
+
+    const checkboxes = wrapper.findAll('input[type="checkbox"]');
+    await checkboxes[1].setValue(true);
+    const confirmBtn = wrapper
+      .findAll("button")
+      .find((b) => b.text().includes("加入当前评测集"))!;
+    await confirmBtn.trigger("click");
+
+    expect(wrapper.emitted("confirm")?.[0]).toEqual([
+      {
+        source_suite_id: "suite-src",
+        case_keys: ["df-tool-01"],
+        on_conflict: "skip",
+      },
+    ]);
+    detailSpy.mockRestore();
+  });
 });

@@ -31,6 +31,61 @@ MODEL_ERROR_CODES = frozenset(
         "model_call_failed",
     }
 )
+ERROR_STAGES = frozenset(
+    {
+        "connect",
+        "response_headers",
+        "response_status",
+        "stream_body",
+        "response_timeout",
+        "unknown",
+    }
+)
+_SAFE_ERROR_PATTERNS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (
+        ("upstream request failed",),
+        "Upstream request failed during model stream or response",
+    ),
+    (
+        (
+            "stream closed",
+            "stream terminated",
+            "stream interrupted",
+            "incomplete chunked read",
+            "peer closed connection",
+        ),
+        "Model stream interrupted by upstream",
+    ),
+    (
+        ("ssl", "tls", "certificate verify failed"),
+        "TLS/SSL handshake or certificate error",
+    ),
+    (
+        (
+            "connection refused",
+            "name or service not known",
+            "nodename nor servname",
+            "temporary failure in name resolution",
+        ),
+        "Upstream host unreachable or DNS resolution failed",
+    ),
+    (
+        ("read timeout", "timed out", "request timed out"),
+        "Timed out waiting for upstream response",
+    ),
+    (
+        ("bad gateway", "service unavailable", "gateway timeout"),
+        "Upstream gateway returned 5xx error",
+    ),
+    (
+        (
+            "maximum context length",
+            "context window is too long",
+            "context_length_exceeded",
+        ),
+        "Input exceeded model context window",
+    ),
+)
 _CODES = {
     "rate_limit_error": "provider_rate_limited",
     "rate_limit_exceeded": "provider_rate_limited",
@@ -151,6 +206,57 @@ def classify_exception(exc: BaseException) -> str | None:
     return "model_call_failed"
 
 
+def classify_error_stage(exc: BaseException) -> str:
+    """Classify the network/stream phase where a model failure occurred."""
+    for item in _chain(exc):
+        status = _attribute(item, "status_code")
+        if type(status) is int and 100 <= status <= 599:
+            return "response_status"
+        name = error_type(item)
+        if name == "ConnectTimeout":
+            return "connect"
+        if isinstance(item, (TimeoutError, ModelTimeoutError)) or name in {
+            "APITimeoutError",
+            "ReadTimeout",
+        }:
+            return "response_timeout"
+        if isinstance(item, (ConnectionError, ModelConnectionError)) or name in {
+            "APIConnectionError",
+            "ConnectError",
+        }:
+            return "connect"
+        tb = getattr(item, "__traceback__", None)
+        while tb is not None:
+            filename = getattr(tb.tb_frame.f_code, "co_filename", "")
+            if "_streaming" in filename or "__stream__" in getattr(
+                tb.tb_frame.f_code, "co_name", ""
+            ):
+                return "stream_body"
+            tb = tb.tb_next
+        try:
+            text = str(item)[:512].lower()
+        except Exception:
+            text = ""
+        if name == "APIError" and (
+            "upstream request failed" in text or "stream" in text
+        ):
+            return "stream_body"
+    return "unknown"
+
+
+def safe_error_summary(exc: BaseException) -> str | None:
+    """Map known safe failure patterns; never export arbitrary raw exception text."""
+    for item in _chain(exc):
+        try:
+            text = str(item)[:1024].lower()
+        except Exception:
+            continue
+        for needles, summary in _SAFE_ERROR_PATTERNS:
+            if any(needle in text for needle in needles):
+                return summary
+    return None
+
+
 def model_error_fields(exc: BaseException) -> dict[str, Any]:
     status = _attribute(exc, "status_code")
     return {
@@ -159,6 +265,8 @@ def model_error_fields(exc: BaseException) -> dict[str, Any]:
         "provider_status": status
         if type(status) is int and 100 <= status <= 599
         else None,
+        "error_stage": classify_error_stage(exc),
+        "safe_error_summary": safe_error_summary(exc),
     }
 
 
@@ -173,10 +281,13 @@ def execution_outcome(exc: BaseException | None) -> str:
 
 
 __all__ = [
+    "ERROR_STAGES",
     "MODEL_ERROR_CODES",
+    "classify_error_stage",
     "classify_exception",
     "error_type",
     "execution_outcome",
     "is_control_flow",
     "model_error_fields",
+    "safe_error_summary",
 ]

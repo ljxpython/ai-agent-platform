@@ -26,7 +26,6 @@ import {
 import BaseDialog from "@/components/base/BaseDialog.vue";
 import SendSessionMaterials from "@/modules/evaluation/components/SendSessionMaterials.vue";
 import PickSessionMaterials from "@/modules/evaluation/components/PickSessionMaterials.vue";
-import { useEvaluationCapabilities } from "@/modules/evaluation/useEvaluationCapabilities";
 import ThreadAccessControl from "@/modules/chat/components/ThreadAccessControl.vue";
 import ThreadActionsMenu from "@/modules/chat/components/ThreadActionsMenu.vue";
 import BaseButton from "@/components/base/BaseButton.vue";
@@ -71,14 +70,8 @@ const auth = useAuthStore();
 const chatSessionStore = useChatSessionStore();
 const { activeProjectId, activeProject } = useWorkspaceProjectContext();
 const { can } = useAuthorization();
-const {
-  available: evaluationAvailable,
-  unavailableReason: evaluationUnavailableReason,
-} = useEvaluationCapabilities(activeProjectId);
-const canUseEvaluation = computed(
-  () =>
-    evaluationAvailable.value &&
-    can("project.evaluation.execute", activeProjectId.value),
+const canUseEvaluation = computed(() =>
+  can("project.evaluation.manage", activeProjectId.value),
 );
 const canWrite = computed(() =>
   can("project.runtime.execute", activeProjectId.value),
@@ -1194,11 +1187,6 @@ defineExpose({ choose, loadThreads, currentSelectedAgent, threads });
                 :can-evaluation="Boolean(selectedThread && canUseEvaluation)"
                 :can-pick-evaluation="
                   Boolean(target?.agentId && canUseEvaluation)
-                "
-                :evaluation-unavailable-reason="
-                  can('project.evaluation.execute', activeProjectId)
-                    ? evaluationUnavailableReason
-                    : ''
                 "
                 :offload-disabled="!sessionRef?.canOffload"
                 :offload-disabled-reason="

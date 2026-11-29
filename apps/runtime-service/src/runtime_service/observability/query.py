@@ -22,7 +22,7 @@ from runtime_service.observability.diagnostics import (
     trace_id_for,
     workspace_execution_fields,
 )
-from runtime_service.observability.errors import MODEL_ERROR_CODES
+from runtime_service.observability.errors import ERROR_STAGES, MODEL_ERROR_CODES
 from runtime_service.observability.startup import PHASE_NAMES
 
 _client: AsyncLangfuseAPI | None = None
@@ -86,6 +86,20 @@ def _identifier(value: Any) -> str | None:
         and re.fullmatch(r"[\w:.-]{1,128}", value, flags=re.ASCII)
         else None
     )
+
+
+def _safe_summary(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = " ".join(value.split()).strip()
+    if (
+        not cleaned
+        or len(cleaned) > 200
+        or not re.fullmatch(r"[A-Za-z0-9 _.,:;()/+-]+", cleaned, flags=re.ASCII)
+        or re.search(r"(?i)http://|https://|sk-|bearer|secret|password|token", cleaned)
+    ):
+        return None
+    return cleaned
 
 
 def _duration(value: Any) -> float | None:
@@ -278,6 +292,7 @@ def _project(
                 else []
             )
             status = metadata.get("provider_status")
+            stage = metadata.get("error_stage")
             result["model_errors"].append(
                 {
                     **common,
@@ -288,6 +303,10 @@ def _project(
                     "provider_status": status
                     if type(status) is int and 100 <= status <= 599
                     else None,
+                    "error_stage": stage if stage in ERROR_STAGES else None,
+                    "safe_error_summary": _safe_summary(
+                        metadata.get("safe_error_summary")
+                    ),
                 }
             )
         elif event == "runtime.graph.completed" and metadata.get("outcome") in {

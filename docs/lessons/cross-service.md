@@ -72,3 +72,12 @@
 - **错误：** 直接用字符串 `id` 过滤 `Uuid` 列触发 `'str' object has no attribute 'hex'`；`worker.py` 硬编码查询新增列导致只建了精简 SQLite 表的旧单测 `no such column` 报错。
 - **正确：** 查询 `Uuid` 模型列前显式转换为 `UUID(...)`；`worker.py` 对扩展列先用 `inspect(engine).get_columns(...)` 探查后再拼接查询，兼顾生产迁移与轻量化夹具测试。
 - **日期：** 2026-11-28；用户批准沉淀，证据见[专题 10](../projects/20261128-independent-eval-platform/10-scheduled-patrol-and-alerting.md)。
+
+---
+
+## [坑] 日志白名单字段正则不得与通用标识正则 `or` 并列
+
+- **场景：** 扩展平台助手结构化日志 `SAFE_FIELDS`（如允许带空格短描述 `safe_error_summary`）时，在同一列表推导式里做字段级安全过滤。
+- **错误：** 将特定字段规则 `(key == "safe_error_summary" and ...)` 与通用标识规则 `or re.fullmatch(...)` 并列，导致含敏感前缀且不含空格的恶意串（如 `https://...`）在左侧校验失败后短路命中右侧通用正则被误放行。
+- **正确：** 按字段名编写互斥分支守卫函数（`if key == ...: return ...` 后再走默认标识校验），绝不用 `or` 拼接不同安全域的字段规则。
+- **日期：** 2026-11-29；用户批准沉淀，证据见[平台助手工业级改造](../projects/20261129-platform-assistant-industrial-upgrade/verification.md)。

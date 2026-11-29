@@ -280,6 +280,7 @@ async def read(
             "source": "search_source",
             "diagnostics": "read_run_diagnostics",
             "logs": "read_run_logs" if body.target_run_id else "search_project_logs",
+            "inspect_incident": "inspect_run_incident",
             "thread_runs": "list_thread_runs",
             "thread_activity": "read_thread_activity",
             "authorize_search": "search_public_web",
@@ -397,7 +398,7 @@ async def read(
                     service=body.log_service,
                 )
             ).model_dump(mode="json")
-        elif body.operation in {"diagnostics", "logs"}:
+        elif body.operation in {"diagnostics", "logs", "inspect_incident"}:
             if not body.target_thread_id or not body.target_run_id:
                 raise BadRequestError(
                     code="assistant_run_required",
@@ -440,7 +441,7 @@ async def read(
                     "unavailable_reason": "backend_unavailable",
                     "correlation": {},
                 }
-            if body.operation == "diagnostics":
+            if body.operation in {"diagnostics", "inspect_incident"}:
                 status = snapshot.get("status")
                 data["run_status"] = (
                     status
@@ -493,7 +494,7 @@ async def read(
                     if key in {"model_id", "access_policy", "plan_mode"}
                     and isinstance(value, (str, bool))
                 }
-            if body.operation == "logs":
+            if body.operation in {"logs", "inspect_incident"}:
                 from platform_api.modules.platform_assistant.logs import (
                     authorized_logs,
                     run_log_window,
@@ -503,22 +504,72 @@ async def read(
                 execution_request_id = (
                     data.get("correlation", {}).get("execution_request_id") or ""
                 )
-                start, end = run_log_window(snapshot, body.log_start, body.log_end)
-                data = (
-                    await authorized_logs(
-                        request,
-                        target_actor,
-                        target_project_id,
-                        trace_id,
-                        verified=True,
-                        execution_request_id=execution_request_id,
-                        target_thread_id=str(body.target_thread_id),
-                        target_run_id=str(body.target_run_id),
-                        start=start,
-                        end=end,
-                        service=body.log_service,
-                    )
-                ).model_dump(mode="json")
+                if body.operation == "logs":
+                    start, end = run_log_window(snapshot, body.log_start, body.log_end)
+                    data = (
+                        await authorized_logs(
+                            request,
+                            target_actor,
+                            target_project_id,
+                            trace_id,
+                            verified=True,
+                            execution_request_id=execution_request_id,
+                            target_thread_id=str(body.target_thread_id),
+                            target_run_id=str(body.target_run_id),
+                            start=start,
+                            end=end,
+                            service=body.log_service,
+                        )
+                    ).model_dump(mode="json")
+                else:
+                    try:
+                        start, end = run_log_window(
+                            snapshot, body.log_start, body.log_end
+                        )
+                        logs_payload = (
+                            await authorized_logs(
+                                request,
+                                target_actor,
+                                target_project_id,
+                                trace_id,
+                                verified=True,
+                                execution_request_id=execution_request_id,
+                                target_thread_id=str(body.target_thread_id),
+                                target_run_id=str(body.target_run_id),
+                                start=start,
+                                end=end,
+                                service=body.log_service,
+                            )
+                        ).model_dump(mode="json")
+                        all_entries = logs_payload.get("logs", [])
+                        prioritized = [
+                            item
+                            for item in all_entries
+                            if isinstance(item, dict)
+                            and (
+                                item.get("level") in {"error", "warning"}
+                                or "failed" in str(item.get("event", ""))
+                                or (item.get("payload") or {}).get("safe_error_summary")
+                            )
+                        ]
+                        selected = (prioritized or all_entries)[:25]
+                        data["incident_logs"] = {
+                            "availability": logs_payload.get("availability"),
+                            "source": logs_payload.get("source"),
+                            "correlation_type": logs_payload.get("correlation_type"),
+                            "query_start": logs_payload.get("query_start"),
+                            "query_end": logs_payload.get("query_end"),
+                            "total": logs_payload.get("total", 0),
+                            "truncated": len(all_entries) > len(selected)
+                            or bool(logs_payload.get("partial")),
+                            "logs": selected,
+                        }
+                    except BadRequestError as exc:
+                        data["incident_logs"] = {
+                            "availability": "unavailable",
+                            "unavailable_reason": exc.code,
+                            "logs": [],
+                        }
         elif body.operation in {"thread_runs", "thread_activity"}:
             (
                 match_status,

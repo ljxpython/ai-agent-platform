@@ -31,6 +31,9 @@ it("keeps date/status filters and pagination without sending or rendering feedba
   const wrapper = mount(PickSessionMaterials, options);
   await wrapper.setProps({ show: true });
   await flushPromises();
+  expect(http.post.mock.calls[0][0]).toBe(
+    "/api/evaluation/studio/source-sessions",
+  );
   expect(wrapper.text()).not.toMatch(/好评|差评|我的反馈/);
   expect(http.post.mock.calls[0][1]).not.toHaveProperty("feedback");
   await wrapper.get("select").setValue("error");

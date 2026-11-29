@@ -1598,3 +1598,681 @@ def test_build_case_snapshot_extracts_mode_fixtures_and_expected_answer() -> Non
     assert by_name["sheet.png"]["data_url"].startswith("data:image/png;base64,")
     assert by_name["notes.py"]["kind"] == "text"
     assert "print(90)" in by_name["notes.py"]["text_preview"]
+
+
+def test_import_cases_from_suite_preserves_source_and_handles_conflicts():
+    from platform_api.modules.evaluation import studio_service
+    from platform_api.modules.evaluation.studio_schemas import CaseUpsert, SuiteCreate
+
+    app, *_ = _make_app()
+    factory = app.state.db_session_factory
+    src = studio_service.create_suite(
+        factory,
+        project_id="proj-1",
+        actor_id="user-1",
+        body=SuiteCreate(
+            name="源题库", suite_type="curated", default_graph_id="dearflow_agent"
+        ),
+    )
+    dst = studio_service.create_suite(
+        factory,
+        project_id="proj-1",
+        actor_id="user-1",
+        body=SuiteCreate(
+            name="专属题库", suite_type="golden", default_graph_id="dearflow_agent"
+        ),
+    )
+
+    studio_service.import_cases(
+        factory,
+        project_id="proj-1",
+        suite_id=src["id"],
+        items=[
+            CaseUpsert(
+                case_key="c-1",
+                turns=[{"role": "user", "content": "源题目1"}],
+                expectations={"expected_answer": "A"},
+                metadata={"fixture": {"a.txt": "hello"}},
+            ),
+            CaseUpsert(
+                case_key="c-2",
+                turns=[{"role": "user", "content": "源题目2"}],
+                expectations={"expected_answer": "B"},
+            ),
+        ],
+    )
+    studio_service.import_cases(
+        factory,
+        project_id="proj-1",
+        suite_id=dst["id"],
+        items=[
+            CaseUpsert(
+                case_key="c-1",
+                turns=[{"role": "user", "content": "目标旧题1"}],
+                expectations={"expected_answer": "OLD"},
+            )
+        ],
+    )
+
+    res_skip = studio_service.import_cases_from_suite(
+        factory,
+        project_id="proj-1",
+        suite_id=dst["id"],
+        source_suite_id=src["id"],
+        case_keys=["c-1", "c-2"],
+        on_conflict="skip",
+    )
+    assert res_skip["imported"] == 1
+    assert res_skip["overwritten"] == 0
+    assert res_skip["skipped"] == ["c-1"]
+
+    dst_detail = studio_service.get_suite_detail(
+        factory, project_id="proj-1", suite_id=dst["id"]
+    )
+    by_key = {c["case_key"]: c for c in dst_detail["cases"]}
+    assert by_key["c-1"]["expectations"]["expected_answer"] == "OLD"
+    assert by_key["c-2"]["expectations"]["expected_answer"] == "B"
+
+    res_overwrite = studio_service.import_cases_from_suite(
+        factory,
+        project_id="proj-1",
+        suite_id=dst["id"],
+        source_suite_id=src["id"],
+        case_keys=["c-1"],
+        on_conflict="overwrite",
+    )
+    assert res_overwrite["overwritten"] == 1
+    dst_detail_after = studio_service.get_suite_detail(
+        factory, project_id="proj-1", suite_id=dst["id"]
+    )
+    by_key_after = {c["case_key"]: c for c in dst_detail_after["cases"]}
+    assert by_key_after["c-1"]["expectations"]["expected_answer"] == "A"
+    assert by_key_after["c-1"]["metadata"]["fixture"] == {"a.txt": "hello"}
+
+    # 源评测集保持原样不变
+    src_detail = studio_service.get_suite_detail(
+        factory, project_id="proj-1", suite_id=src["id"]
+    )
+    assert len(src_detail["cases"]) == 2
+    assert [c["case_key"] for c in src_detail["cases"]] == ["c-1", "c-2"]
+
+
+def test_studio_source_sessions_quick_append_and_privacy_without_workbench_flag():
+    from platform_api.modules.evaluation import studio_router
+
+    app, factory, project_id, *_ = _make_app()
+    app.state.settings.evaluation_workbench_enabled = False
+    client = TestClient(app)
+    headers = {"x-project-id": project_id}
+
+    thread_a = str(uuid4())
+    thread_b = str(uuid4())
+    thread_secret = str(uuid4())
+
+    def _fake_gateway():
+        return NS(
+            search_threads=AsyncMock(
+                return_value=[
+                    {
+                        "thread_id": thread_a,
+                        "status": "idle",
+                        "created_at": "2026-11-28T10:00:00+00:00",
+                        "metadata": {
+                            "title": "退款核对多轮会话",
+                            "agent_id": "agent-1",
+                            "graph_id": "dearflow_agent",
+                        },
+                    },
+                    {
+                        "thread_id": "expert-thread-ignore",
+                        "status": "idle",
+                        "created_at": "2026-11-28T10:01:00+00:00",
+                        "metadata": {
+                            "title": "AI 出题专家内部会话",
+                            "graph_id": "eval_copilot",
+                            "eval_expert": True,
+                        },
+                    },
+                ]
+            ),
+            get_thread=AsyncMock(
+                side_effect=lambda **kw: {
+                    "thread_id": kw["thread_id"],
+                    "metadata": {"title": "退款核对", "agent_id": "agent-1"},
+                }
+            ),
+            get_thread_state=AsyncMock(
+                side_effect=lambda **kw: {
+                    "checkpoint": {"checkpoint_id": "cp-2"},
+                    "values": {"messages": []},
+                }
+            ),
+            get_thread_history=AsyncMock(
+                side_effect=lambda **kw: [
+                    {
+                        "checkpoint": {"checkpoint_id": "cp-1"},
+                        "values": {
+                            "messages": [
+                                {
+                                    "id": "u1",
+                                    "type": "human",
+                                    "content": (
+                                        "请核对订单文件 {{orders.csv}} 的退款，"
+                                        "联系人手机 13812345678 邮箱 alice@example.com"
+                                    )
+                                    if kw["thread_id"] != thread_secret
+                                    else "api_key=sk-secretkey1234567890",
+                                },
+                                {
+                                    "id": "t1",
+                                    "type": "ai",
+                                    "content": "",
+                                    "tool_calls": [
+                                        {
+                                            "name": "read_file",
+                                            "args": {"path": "orders.csv"},
+                                        }
+                                    ],
+                                },
+                                {
+                                    "id": "t2",
+                                    "type": "tool",
+                                    "name": "read_file",
+                                    "content": "amount\n100\n",
+                                },
+                                {
+                                    "id": "a1",
+                                    "type": "ai",
+                                    "content": "第一轮核对总金额为 100。",
+                                },
+                                {
+                                    "id": "u2",
+                                    "type": "human",
+                                    "content": "请补算服务费 20 后的总退款额。",
+                                },
+                                {
+                                    "id": "a2",
+                                    "type": "ai",
+                                    "content": "含服务费总金额为 120。",
+                                },
+                            ]
+                        },
+                    }
+                ]
+            ),
+            list_thread_runs=AsyncMock(
+                return_value=[
+                    {
+                        "run_id": "run-1",
+                        "status": "success",
+                        "created_at": "2026-11-28T10:00:01+00:00",
+                    }
+                ]
+            ),
+            get_thread_execution_evidence=AsyncMock(
+                return_value={
+                    "manifest": {
+                        "environment": {
+                            "status": "ok",
+                            "initial_files": {
+                                "orders.csv": "amount,phone\n100,13812345678\n"
+                            },
+                        }
+                    }
+                }
+            ),
+        )
+
+    app.dependency_overrides[studio_router.get_runtime_gateway_service] = _fake_gateway
+
+    # 1. 原生选会话接口不依赖旧 workbench.enabled 开关，且自动过滤 eval_copilot 内部线程
+    list_res = client.post(
+        "/api/evaluation/studio/source-sessions",
+        headers=headers,
+        json={"status": "all"},
+    )
+    assert list_res.status_code == 200, list_res.text
+    assert [it["thread_id"] for it in list_res.json()["items"]] == [thread_a]
+
+    # 2. 快速新建评测集：保留多轮、initial_files 入 fixture、自动脱敏 PII 并预配 protected_unchanged
+    create_res = client.post(
+        "/api/evaluation/studio/suites/from-sessions",
+        headers=headers,
+        json={
+            "name": "会话多轮脱敏集",
+            "default_graph_id": "dearflow_agent",
+            "thread_ids": [thread_a],
+            "mode": "quick",
+            "data_class": "business",
+            "material_consent": True,
+        },
+    )
+    assert create_res.status_code == 201, create_res.text
+    detail = create_res.json()
+    suite_id = detail["suite"]["id"]
+    assert len(detail["cases"]) == 1
+    case_0 = detail["cases"][0]
+    assert len(case_0["turns"]) == 2
+    assert "13812345678" not in case_0["turns"][0]["content"]
+    assert "alice@example.com" not in case_0["turns"][0]["content"]
+    assert "[个人标识_" in case_0["turns"][0]["content"]
+    assert "orders.csv" in case_0["turns"][0]["fixture"]
+    assert "13812345678" not in case_0["turns"][0]["fixture"]["orders.csv"]
+    assert case_0["expectations"]["expected_answer"] == "含服务费总金额为 120。"
+    metric_names = {m["name"] if isinstance(m, dict) else m for m in case_0["metrics"]}
+    assert {"completion", "protected_unchanged", "ConversationalGEval"} <= metric_names
+    assert case_0["metadata"]["tool_calls_observed"] == ["read_file"]
+
+    # 3. 向已有评测集追加：同 thread rename 冲突策略不会覆盖旧题
+    append_rename = client.post(
+        f"/api/evaluation/studio/suites/{suite_id}/cases/from-sessions",
+        headers=headers,
+        json={
+            "thread_ids": [thread_a, thread_b],
+            "mode": "quick",
+            "on_conflict": "rename",
+        },
+    )
+    assert append_rename.status_code == 200, append_rename.text
+    assert append_rename.json()["imported"] == 2
+    assert len(append_rename.json()["cases"]) == 3
+
+    # 4. 密钥拦截
+    secret_res = client.post(
+        f"/api/evaluation/studio/suites/{suite_id}/cases/from-sessions",
+        headers=headers,
+        json={"thread_ids": [thread_secret], "mode": "quick"},
+    )
+    assert secret_res.status_code == 400
+    assert secret_res.json()["error"]["code"] == "evaluation_export_secret"
+
+
+def test_ai_copilot_async_conversion_idempotency_and_batch_save(monkeypatch):
+    from sqlalchemy import select
+
+    from platform_api.modules.evaluation import studio_router, studio_service
+    from platform_api.modules.notifications.models import NotificationRecord
+
+    app, factory, project_id, target_project_id, agent_id, model_id, _ = _make_app()
+    client = TestClient(app)
+    headers = {"x-project-id": project_id}
+    src_tid = str(uuid4())
+
+    # 验证 copilot_save_cases 放开 >=5 条纯新增草稿（10 条），同时覆盖旧题仍抛 409
+    suite = studio_service.create_suite(
+        factory,
+        project_id=project_id,
+        actor_id="u1",
+        body=studio_router.SuiteCreate(
+            name="AI 批量草稿集", default_graph_id="dearflow_agent"
+        ),
+    )
+    six_cases = [
+        {
+            "case_key": f"AUTO-BATCH-{i:02d}",
+            "turns": [{"role": "user", "content": f"测试指令 {i}"}],
+            "metrics": ["completion"],
+        }
+        for i in range(1, 7)
+    ]
+    saved_six = studio_service.copilot_save_cases(
+        factory,
+        project_id=project_id,
+        suite_id=suite["id"],
+        items=six_cases,
+        mode="create_only",
+    )
+    assert len(saved_six["created"]) == 6
+
+    try:
+        studio_service.copilot_save_cases(
+            factory,
+            project_id=project_id,
+            suite_id=suite["id"],
+            items=[six_cases[0]],
+            mode="create_only",
+        )
+        raise AssertionError("Expected overwrite conflict")
+    except Exception as exc:
+        assert getattr(exc, "code", "") == "copilot_overwrite_approval_required"
+
+    # Mock gateway：后台调用 copilot run 时写入候选草稿并结束
+    def _copilot_gw():
+        async def _create_run(**kw):
+            suite_id_local = suite["id"]
+            studio_service.copilot_save_cases(
+                factory,
+                project_id=project_id,
+                suite_id=suite_id_local,
+                items=[
+                    {
+                        "case_key": "COP-SESSION-01",
+                        "turns": [{"role": "user", "content": "脱敏后转化的测试提问"}],
+                        "metrics": ["completion", "BusinessFacts"],
+                        "metadata": {
+                            "source_thread_id": src_tid,
+                            "review_status": "candidate",
+                        },
+                    }
+                ],
+                mode="create_only",
+            )
+            return {"run_id": "copilot-run-1"}
+
+        return NS(
+            get_thread=AsyncMock(
+                return_value={"thread_id": src_tid, "metadata": {"title": "业务对话"}}
+            ),
+            get_thread_state=AsyncMock(
+                return_value={
+                    "checkpoint": {"checkpoint_id": "cp-1"},
+                    "values": {"messages": []},
+                }
+            ),
+            get_thread_history=AsyncMock(
+                return_value=[
+                    {
+                        "checkpoint": {"checkpoint_id": "cp-1"},
+                        "values": {
+                            "messages": [
+                                {
+                                    "id": "m1",
+                                    "type": "human",
+                                    "content": "联系 13900001111 核对订单",
+                                },
+                                {"id": "m2", "type": "ai", "content": "已核对完成。"},
+                            ]
+                        },
+                    }
+                ]
+            ),
+            list_thread_runs=AsyncMock(return_value=[]),
+            create_thread=AsyncMock(return_value={"thread_id": "copilot-thread-1"}),
+            create_thread_run=AsyncMock(side_effect=_create_run),
+            get_thread_run=AsyncMock(
+                side_effect=[{"status": "running"}, {"status": "success"}]
+            ),
+        )
+
+    app.dependency_overrides[studio_router.get_runtime_gateway_service] = _copilot_gw
+
+    req_id = str(uuid4())
+    res_202 = client.post(
+        f"/api/evaluation/studio/suites/{suite['id']}/cases/from-sessions",
+        headers=headers,
+        json={
+            "thread_ids": [src_tid],
+            "mode": "ai_copilot",
+            "model_id": model_id,
+            "request_id": req_id,
+            "instruction": "重点测核对流程",
+        },
+    )
+    assert res_202.status_code == 202, res_202.text
+    task_id = res_202.json()["task_id"]
+
+    # 幂等重复请求应复用同一个 task_id
+    res_dup = client.post(
+        f"/api/evaluation/studio/suites/{suite['id']}/cases/from-sessions",
+        headers=headers,
+        json={
+            "thread_ids": [src_tid],
+            "mode": "ai_copilot",
+            "model_id": model_id,
+            "request_id": req_id,
+        },
+    )
+    assert res_dup.status_code == 202
+    assert res_dup.json()["task_id"] == task_id
+    assert res_dup.json()["reused"] is True
+
+    poll = client.get(
+        f"/api/evaluation/studio/session-conversions/{task_id}",
+        headers=headers,
+    )
+    assert poll.status_code == 200
+    assert poll.json()["status"] == "completed"
+    assert poll.json()["created_case_keys"] == ["COP-SESSION-01"]
+
+    with factory() as session:
+        notifs = session.scalars(select(NotificationRecord)).all()
+        assert len(notifs) == 1
+        assert notifs[0].category == "eval"
+        assert (
+            notifs[0].action_url
+            == f"/workspace/projects/{project_id}/evaluation/{suite['id']}"
+        )
+
+    # 内部 HMAC 快照桥权限与返回测试
+    monkeypatch.setattr(
+        studio_router,
+        "load_user_actor",
+        lambda **kw: ActorContext(
+            user_id=str(kw.get("user_id") or "u1"),
+            project_roles={project_id: ("project_admin",)}
+            if kw.get("project_id") == project_id
+            else {},
+        ),
+    )
+
+    def _signed_snapshot(data: dict):
+        raw_b = json.dumps(data).encode()
+        st = str(int(time.time()))
+        sg = hmac.new(
+            b"test-secret-123",
+            b"\n".join([b"copilot-session-snapshot", st.encode(), raw_b]),
+            hashlib.sha256,
+        ).hexdigest()
+        return client.post(
+            "/api/evaluation/internal/copilot-session-snapshot",
+            content=raw_b,
+            headers={
+                "content-type": "application/json",
+                "x-eval-time": st,
+                "x-eval-signature": sg,
+            },
+        )
+
+    denied = _signed_snapshot(
+        {
+            "project_id": project_id,
+            "source_project_id": str(uuid4()),
+            "actor_id": "u1",
+            "thread_ids": [src_tid],
+        }
+    )
+    assert denied.status_code == 403
+
+    snap_ok = _signed_snapshot(
+        {
+            "project_id": project_id,
+            "source_project_id": project_id,
+            "actor_id": "u1",
+            "thread_ids": [src_tid],
+        }
+    )
+    assert snap_ok.status_code == 200, snap_ok.text
+    snaps = snap_ok.json()["snapshots"]
+    assert len(snaps) == 1
+    assert "13900001111" not in snaps[0]["messages"][0]["content"]
+
+
+def test_wait_copilot_run_refreshes_expired_delegation_jwt():
+    import asyncio
+
+    from platform_api.core.errors import PlatformApiError
+    from platform_api.modules.evaluation.session_conversion import _wait_copilot_run
+
+    stale_gw = NS(
+        get_thread_run=AsyncMock(
+            side_effect=PlatformApiError(
+                status_code=401,
+                code="runtime_auth_failed",
+                message="Runtime authentication failed",
+            )
+        )
+    )
+    fresh_gw = NS(get_thread_run=AsyncMock(return_value={"status": "success"}))
+    actor = ActorContext(user_id="u1", project_roles={"p1": ("project_admin",)})
+    res = asyncio.run(
+        _wait_copilot_run(
+            stale_gw,
+            actor=actor,
+            project_id="p1",
+            thread_id="th-1",
+            run_id="run-1",
+            gateway_refresher=lambda: fresh_gw,
+        )
+    )
+    assert res["status"] == "success"
+    assert fresh_gw.get_thread_run.await_count == 1
+
+
+def test_build_internal_gateway_without_overrides():
+    from platform_api.config import Settings
+    from platform_api.modules.evaluation import studio_router
+
+    app, _, project_id, *_ = _make_app()
+    app.dependency_overrides.clear()
+    app.state.settings = Settings(runtime_delegation_secret="x" * 32)
+    actor = ActorContext(user_id="u1", project_roles={project_id: ("project_admin",)})
+    gw = studio_router._build_internal_gateway(app, actor, project_id)
+    assert gw is not None
+
+
+def test_copilot_session_snapshot_route_bypasses_bearer_auth_with_hmac():
+    import hashlib
+    import hmac
+    import json
+    import time
+
+    from platform_api.config import Settings
+    from platform_api.entrypoints.http.middleware import (
+        register_auth_context_middleware,
+        register_request_context_middleware,
+    )
+    from platform_api.modules.evaluation import studio_router
+
+    secret = "copilot-snap-sec-0123456789-abcdef012345"
+    settings = Settings(
+        auth_required=True,
+        database_enabled=False,
+        redis_enabled=False,
+        runtime_delegation_secret=secret,
+    )
+    app = FastAPI()
+    app.state.settings = settings
+    register_auth_context_middleware(app, settings)
+    register_request_context_middleware(app)
+    app.include_router(studio_router.router)
+
+    raw = json.dumps({"project_id": "p1", "thread_ids": []}).encode("utf-8")
+    ts = str(int(time.time()))
+    sig = hmac.new(
+        secret.encode("utf-8"),
+        b"copilot-session-snapshot:" + ts.encode("utf-8") + b":" + raw,
+        hashlib.sha256,
+    ).hexdigest()
+    tc = TestClient(app, raise_server_exceptions=False)
+    resp = tc.post(
+        "/api/evaluation/internal/copilot-session-snapshot",
+        content=raw,
+        headers={
+            "x-eval-internal-ts": ts,
+            "x-eval-internal-sig": sig,
+            "content-type": "application/json",
+        },
+    )
+    assert resp.status_code != 401
+
+
+def test_background_conversion_retries_once_on_transient_run_failure(monkeypatch):
+    import asyncio
+
+    from platform_api.modules.evaluation import session_conversion
+
+    app, sf, project_id, suite_id, *_ = _make_app()
+    store = session_conversion.ConversionTaskStore()
+    record, _ = store.create_or_get(
+        project_id=project_id,
+        actor_id="u1",
+        suite_id=suite_id,
+        suite_name="RetrySuite",
+        thread_ids=["src-t1"],
+    )
+    task_id = record["task_id"]
+
+    monkeypatch.setattr(
+        session_conversion,
+        "snapshot_and_sanitize_sessions",
+        AsyncMock(
+            return_value=(
+                [
+                    {
+                        "thread_id": "src-t1",
+                        "messages": [{"role": "user", "content": "hi"}],
+                    }
+                ],
+                [],
+            )
+        ),
+    )
+    monkeypatch.setattr(session_conversion.asyncio, "sleep", AsyncMock())
+
+    notices: list[dict] = []
+    monkeypatch.setattr(
+        session_conversion,
+        "emit_conversion_notification",
+        lambda _sf, **kw: notices.append(kw),
+    )
+
+    get_calls = 0
+
+    def _fake_get_suite_detail(_sf, *, project_id: str, suite_id: str):
+        # 1st call: before_detail; 2nd call: mid_detail on attempt 0 failure;
+        # 3rd/4th calls: latest_detail / after_detail after retry succeeds.
+        nonlocal get_calls
+        get_calls += 1
+        if get_calls <= 2:
+            return {"cases": []}
+        return {"cases": [{"case_key": "CASE-RETRY-01"}]}
+
+    monkeypatch.setattr(
+        session_conversion.studio_service, "get_suite_detail", _fake_get_suite_detail
+    )
+
+    gw = NS(
+        create_thread=AsyncMock(
+            side_effect=[{"thread_id": "co-1"}, {"thread_id": "co-2"}]
+        ),
+        create_thread_run=AsyncMock(side_effect=[{"run_id": "r-1"}, {"run_id": "r-2"}]),
+        get_thread_run=AsyncMock(
+            side_effect=[{"status": "error"}, {"status": "success"}]
+        ),
+    )
+    actor = ActorContext(user_id="u1", project_roles={project_id: ("project_admin",)})
+
+    asyncio.run(
+        session_conversion.run_ai_copilot_conversion_background(
+            session_factory=sf,
+            task_store=store,
+            task_id=task_id,
+            actor=actor,
+            project_id=project_id,
+            source_project_id=project_id,
+            suite_id=suite_id,
+            suite_name="RetrySuite",
+            default_graph_id="dearflow_agent",
+            thread_ids=["src-t1"],
+            source_gateway=gw,
+            copilot_gateway=gw,
+        )
+    )
+    task = store.get(task_id, project_id=project_id)
+    assert task is not None
+    assert task["status"] == "completed"
+    assert task["created_case_keys"] == ["CASE-RETRY-01"]
+    assert gw.create_thread.await_count == 2
+    assert len(notices) == 1
+    assert notices[0].get("error_message") is None
+    assert notices[0]["created_case_keys"] == ["CASE-RETRY-01"]

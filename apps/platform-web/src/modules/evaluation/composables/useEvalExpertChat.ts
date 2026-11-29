@@ -33,6 +33,7 @@ export interface ExpertMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
+  reasoning?: string;
   attachments?: string[];
   candidates?: CaseUpsertPayload[];
   optimizationPlan?: OptimizationPlanCard | null;
@@ -317,15 +318,11 @@ export function useEvalExpertChat(
     _saveLastThread(targetId, refId);
     try {
       const state = await getExpertThreadState(projectId.value, targetId);
-      messages.value = state.messages.map((m) => ({
-        ...m,
-        ...(m.role === "assistant" && kind.value === "eval_copilot"
-          ? { candidates: parseCandidateCases(m.content) }
-          : {}),
-        ...(m.role === "assistant" && kind.value === "eval_diagnosis"
-          ? { optimizationPlan: parseOptimizationPlans(m.content) }
-          : {}),
-      }));
+      messages.value = state.messages.map((m) => {
+        const item: ExpertMessage = { ...m };
+        _applyStructuredArtifacts(item);
+        return item;
+      });
       pendingInterrupts.value = state.interrupts;
     } catch (cause) {
       error.value = resolvePlatformHttpErrorMessage(
@@ -381,10 +378,26 @@ export function useEvalExpertChat(
     pendingFiles.value = pendingFiles.value.filter((f) => f.name !== fileName);
   }
 
+  function _applyStructuredArtifacts(msg: ExpertMessage) {
+    if (msg.role !== "assistant" || !msg.content) return;
+    if (kind.value === "eval_copilot") {
+      msg.candidates = parseCandidateCases(msg.content);
+    } else if (kind.value === "eval_diagnosis") {
+      msg.optimizationPlan = parseOptimizationPlans(msg.content);
+    }
+  }
+
   function _streamCallbacks(assistantMsg: ExpertMessage) {
     return {
-      onChunk: (fullText: string) => {
+      onChunk: (fullText: string, reasoning?: string) => {
         assistantMsg.content = fullText;
+        if (reasoning !== undefined) {
+          assistantMsg.reasoning = reasoning;
+        }
+        messages.value = [...messages.value];
+      },
+      onReasoning: (reasoning: string) => {
+        assistantMsg.reasoning = reasoning;
         messages.value = [...messages.value];
       },
       onError: (msg: string) => {
@@ -519,13 +532,7 @@ export function useEvalExpertChat(
         _streamCallbacks(assistantMsg),
       );
       assistantMsg.content = finalText || assistantMsg.content;
-      if (kind.value === "eval_copilot" && assistantMsg.content) {
-        assistantMsg.candidates = parseCandidateCases(assistantMsg.content);
-      } else if (kind.value === "eval_diagnosis" && assistantMsg.content) {
-        assistantMsg.optimizationPlan = parseOptimizationPlans(
-          assistantMsg.content,
-        );
-      }
+      _applyStructuredArtifacts(assistantMsg);
       if (pendingInterrupts.value.length === 0) {
         await _syncPendingInterrupts();
       }
@@ -590,9 +597,7 @@ export function useEvalExpertChat(
         _streamCallbacks(targetMsg),
       );
       targetMsg.content = finalText || targetMsg.content;
-      if (kind.value === "eval_copilot" && targetMsg.content) {
-        targetMsg.candidates = parseCandidateCases(targetMsg.content);
-      }
+      _applyStructuredArtifacts(targetMsg);
       if (pendingInterrupts.value.length === 0) {
         await _syncPendingInterrupts();
       }

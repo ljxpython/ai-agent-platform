@@ -20,7 +20,10 @@ from runtime_service.middlewares import (
     RuntimeConfigMiddleware,
     TimeoutWrapupMiddleware,
     TokenBudgetMiddleware,
+    ToolOutputPruningMiddleware,
+    build_in_memory_summarization,
 )
+from runtime_service.middlewares.retry import RuntimeModelRetryMiddleware
 from runtime_service.observability import with_langfuse_tracing
 from runtime_service.observability.startup import StartupDiagnostics
 from runtime_service.runtime import (
@@ -37,17 +40,34 @@ from runtime_service.runtime import (
 )
 from runtime_service.runtime.pii import pii_config_for_facts
 from runtime_service.runtime.run_budget import RUN_BUDGET_KEY, read_run_budget
+from runtime_service.services.dearflow_agent.modes import apply_reasoning, resolve_mode
 from runtime_service.services.platform_assistant.approval import create_platform_agent
 from runtime_service.services.platform_assistant.capabilities import TOOL_NAMES
-from runtime_service.services.platform_assistant.prompts import SYSTEM_PROMPT
+from runtime_service.services.platform_assistant.prompts import (
+    ASSISTANT_SUMMARY_PROMPT,
+    SYSTEM_PROMPT,
+)
 from runtime_service.services.platform_assistant.tools import make_tools, platform_read
+from runtime_service.services.platform_assistant.working_memory import (
+    WorkingMemoryMiddleware,
+)
 
 DEFAULTS = AgentDefaults(
     model_id="deepseek:DeepSeek-V4-Flash",
     system_prompt=SYSTEM_PROMPT,
-    prompt_version="platform-assistant-v1",
+    prompt_version="platform-assistant-v2",
     optional_tool_names=TOOL_NAMES,
 )
+
+
+def _build_summarization(model, pii_config=None):
+    """Create non-mutating, PII-safe in-state summarization without disk sandbox."""
+
+    return build_in_memory_summarization(
+        model,
+        summary_prompt=ASSISTANT_SUMMARY_PROMPT,
+        pii_config=pii_config,
+    )
 
 
 class CurrentAuthorization(AgentMiddleware):
@@ -134,9 +154,14 @@ async def build_agent(config, startup):
         "checkpoint_ns",
     }
     if probe:
+        probe_model = ChatOpenAI(model="schema-only", api_key="schema-only")
         return create_platform_agent(
-            ChatOpenAI(model="schema-only", api_key="schema-only"),
+            probe_model,
             tools=make_tools(None),
+            middleware=[
+                WorkingMemoryMiddleware(),
+                _build_summarization(probe_model),
+            ],
             system_prompt=SYSTEM_PROMPT,
             context_schema=RuntimeContext,
             name="platform_assistant",
@@ -165,14 +190,23 @@ async def build_agent(config, startup):
     if not bundle.primary:
         raise RuntimeAuthError("assistant.managed_model_required")
 
+    flash_mode = resolve_mode("flash")
+
     def model_builder(candidate):
-        return build_model(candidate, connection=bundle.primary, max_retries=0)
+        built = build_model(candidate, connection=bundle.primary, max_retries=0)
+        return apply_reasoning(built, flash_mode)[0]
 
     model = model_builder(resolved)
+    summary_model = model_builder(resolved)
+    fallback_model = build_fallback_model(resolved, bundle)
+    if fallback_model is not None:
+        fallback_model = apply_reasoning(fallback_model, flash_mode)[0]
     pii = pii_config_for_facts(facts, configurable.get("thread_id"))
     budget = read_run_budget(config, required=facts.scope.operation == "run-create")
     startup.metadata["model_id"] = resolved.model_id
     middleware = [
+        TokenBudgetMiddleware(exit_behavior="end"),
+        _build_summarization(summary_model, pii_config=pii if pii.enabled else None),
         RuntimeConfigMiddleware(
             principal=facts.principal,
             policy=facts.policy,
@@ -181,29 +215,32 @@ async def build_agent(config, startup):
             model_builder=model_builder,
         ),
         CurrentAuthorization(facts),
-        TokenBudgetMiddleware(exit_behavior="end"),
+        WorkingMemoryMiddleware(),
         ExecutionBudgetMiddleware(
             run_limit=20, exit_behavior="end", graph_key="platform_assistant"
         ),
         ToolCallLimitMiddleware(run_limit=30, exit_behavior="error"),
+        TimeoutWrapupMiddleware(budget, graph_key="platform_assistant"),
         *(
             [
                 ModelResilienceMiddleware(
                     bundle.policy,
-                    build_fallback_model(resolved, bundle),
+                    fallback_model,
                     primary_model_id=resolved.model_id,
+                    context_recovery=True,
                 )
             ]
             if bundle.policy.enabled
             else []
         ),
-        TimeoutWrapupMiddleware(budget, graph_key="platform_assistant"),
+        RuntimeModelRetryMiddleware(startup.metadata, delegated=bundle.policy.enabled),
         ModelErrorMiddleware(startup.metadata),
         ModelCallTimeoutMiddleware(
             bundle.policy.attempt_timeout_seconds if bundle.policy.enabled else None
         ),
         MessageQueueMiddleware(),
         *([PiiRedactionMiddleware(pii)] if pii.enabled else []),
+        ToolOutputPruningMiddleware(keep_recent=4, min_chars=4096),
     ]
     agent = create_platform_agent(
         model=model,

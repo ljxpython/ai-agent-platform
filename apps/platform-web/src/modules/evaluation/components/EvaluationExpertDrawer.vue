@@ -4,6 +4,7 @@ import BaseButton from "@/components/base/BaseButton.vue";
 import BaseDrawer from "@/components/base/BaseDrawer.vue";
 import BaseIcon from "@/components/base/BaseIcon.vue";
 import BaseInput from "@/components/base/BaseInput.vue";
+import ReasoningCollapse from "@/components/chat/ReasoningCollapse.vue";
 import MarkdownContent from "@/components/platform/MarkdownContent.vue";
 import StateBanner from "@/components/platform/StateBanner.vue";
 import StatusPill from "@/components/platform/StatusPill.vue";
@@ -142,6 +143,12 @@ const quickPrompts = computed(() => {
         desc: "排查最近一次试跑失败原因",
         text: `帮我检查 suite_id=${props.refId} 最近一次试跑或失败记录，指出可改进的考题或补建 1 道回归用例`,
       },
+      {
+        icon: "🧵",
+        title: "从线上会话转用例",
+        desc: "读取脱敏对话与初态文件直接出题",
+        text: `请把以下线上会话（请替换为 thread_id=...）通过 read_session_snapshot 拉取脱敏快照，并按 session-to-case 规范拆解转化为 1 至多条 Case v3 写入 suite_id=${props.refId} 草稿`,
+      },
     ];
   }
   const focusCaseText = props.caseKey
@@ -246,7 +253,11 @@ watch(
   () => {
     const list = chat.messages.value;
     const last = list[list.length - 1];
-    return [list.length, last?.content?.length || 0];
+    return [
+      list.length,
+      last?.content?.length || 0,
+      last?.reasoning?.length || 0,
+    ];
   },
   () => scrollToBottom(),
 );
@@ -688,6 +699,8 @@ const trialFinished = computed(() =>
                   >AI</span
                 >
               </div>
+
+              <ReasoningCollapse :reasoning="msg.reasoning" />
 
               <div
                 v-if="msg.content"

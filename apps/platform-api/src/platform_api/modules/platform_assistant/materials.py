@@ -90,7 +90,7 @@ def read_material(root, body, *, source=False):
             start = body.line - 1
         elif body.query:
             terms = body.query.casefold().split()
-            start = next(
+            hit = next(
                 (
                     i
                     for i, line in enumerate(lines)
@@ -98,12 +98,18 @@ def read_material(root, body, *, source=False):
                 ),
                 -1,
             )
-            if start < 0:
+            if hit < 0:
                 continue
+            start = max(0, hit - 25)
         else:
             start = 0
         line_limit, char_limit = (80, 8000) if source else (300, 16000)
         text = "\n".join(lines[start : start + line_limit])[:char_limit]
+        line_count = len(text.splitlines())
+        truncated = (
+            start + line_limit < len(lines)
+            or len("\n".join(lines[start : start + line_limit])) > char_limit
+        )
         results.append(
             {
                 "document_id": entry["id"],
@@ -112,10 +118,10 @@ def read_material(root, body, *, source=False):
                 "revision": revision,
                 "sha256": hashlib.sha256(content.encode()).hexdigest(),
                 "line_start": start + 1,
-                "line_end": start + len(text.splitlines()),
+                "line_end": start + line_count,
+                "next_line": start + line_count + 1 if truncated else None,
                 "text": text,
-                "truncated": start + line_limit < len(lines)
-                or len("\n".join(lines[start : start + line_limit])) > char_limit,
+                "truncated": truncated,
             }
         )
         if len(results) >= 5:

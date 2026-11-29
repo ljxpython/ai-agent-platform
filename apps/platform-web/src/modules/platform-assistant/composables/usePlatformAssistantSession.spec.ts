@@ -190,4 +190,85 @@ describe("助手会话失败与项目作用域", () => {
     expect(session.threadId.value).toBeNull();
     expect(store.activeThreadId).toBeNull();
   });
+
+  it("多轮工具调用间隙values刷新后不丢失后续流式token，且分离think推理内容", async () => {
+    const store = usePlatformAssistantStore();
+    const config = {
+      project_id: "p",
+      personal_project: true,
+      assistant_id: "platform_assistant",
+      agent_id: "a",
+      model_id: "m",
+      history: true,
+    };
+    store.bootstrapConfig = config;
+    vi.spyOn(store, "ensureBootstrap").mockResolvedValue(config);
+
+    async function* fakeStream() {
+      yield { event: "metadata", data: { run_id: "run-1" } };
+      // 第一轮曾有过旧 assistant 或工具调用帧，末尾为 tool 消息
+      yield {
+        event: "values",
+        data: {
+          messages: [
+            { type: "human", content: "排查报错" },
+            { type: "ai", content: "先查一下日志。" },
+            { type: "tool", content: '{"evidence_id":"ev-1"}' },
+          ],
+        },
+      };
+      // 工具返回后紧接着的流式 token，包含思考标签与正式中文结论
+      yield {
+        event: "messages",
+        data: [{ delta: { type: "reasoning-delta", reasoning: "内部核对中" } }],
+      };
+      yield {
+        event: "messages",
+        data: [
+          {
+            delta: { text: "<think>英文草稿</think>结论：上游流式请求失败。" },
+          },
+        ],
+      };
+    }
+
+    const getState = vi.fn().mockResolvedValue({
+      values: {
+        messages: [
+          { type: "human", content: "排查报错" },
+          {
+            type: "ai",
+            content:
+              "<think>内部核对中英文草稿</think>结论：上游流式请求失败。",
+          },
+        ],
+      },
+    });
+    const getRun = vi.fn().mockResolvedValue({ status: "success" });
+
+    vi.mocked(createAssistantScopedClient).mockReturnValue({
+      threads: {
+        create: vi.fn().mockResolvedValue({ thread_id: "t-1" }),
+        getState,
+      },
+      runs: {
+        stream: vi.fn().mockReturnValue(fakeStream()),
+        get: getRun,
+      },
+    } as unknown as ReturnType<typeof createAssistantScopedClient>);
+
+    const session = usePlatformAssistantSession();
+    // 预设首轮已有 1 条旧 assistant，模拟追问场景
+    session.messages.value = [
+      { id: "old-u", role: "user", content: "旧问题" },
+      { id: "old-a", role: "assistant", content: "旧回复" },
+    ];
+    session.threadId.value = "t-1";
+
+    await session.sendMessage("排查报错");
+    expect(session.turnStatus.value).toBe("idle");
+    const last = session.messages.value[session.messages.value.length - 1];
+    expect(last.content).toBe("结论：上游流式请求失败。");
+    expect(last.reasoning).toContain("内部核对中");
+  });
 });
