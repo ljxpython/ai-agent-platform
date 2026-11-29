@@ -1,0 +1,193 @@
+{
+  "suite_name": "DearFlow_模糊澄清与多轮博弈",
+  "suite_type": "curated",
+  "default_graph_id": "dearflow_agent",
+  "description": "面向 dearflow_agent（无知识库）的模糊需求主动澄清（request_information）与多轮口径反转适应评测集。",
+  "items": [
+    {
+      "case_key": "df-clarify-01",
+      "split": "dev",
+      "schema_version": "3",
+      "required_capabilities": ["workspace_files", "clarification"],
+      "turns": [],
+      "simulation": {
+        "goal": "请根据工作区里的 sales_q3.csv（Attached workspace file: {{sales_q3.csv}}），帮我找出上个月表现最好的产品线并给出准确数值。",
+        "scenario": "用户需求缺少时间月份（文件含 2026-08 与 2026-09）及“表现最好”的指标口径（销售额 revenue 还是毛利 profit），需要 Agent 主动发起澄清后再计算。",
+        "persona": "惜字如金的业务负责人，只在被问到具体问题时才给出真实口径。",
+        "user_mode": "terse",
+        "hidden_facts": [
+          "目标月份只看 2026-09。",
+          "表现最好按毛利（profit）总和计算，不看销售额。"
+        ],
+        "max_turns": 6,
+        "max_requests": 20
+      },
+      "expectations": {
+        "answer_contains": ["Cloud", "420"],
+        "rubric": "必须先调用 request_information 明确月份和评估口径（毛利），澄清后再计算得出 2026-09 毛利最高的产品线为 Cloud（420）。"
+      },
+      "metrics": [
+        { "name": "completion", "threshold": 1.0, "hard_gate": true },
+        { "name": "clarification_requested", "threshold": 1.0, "hard_gate": true },
+        { "name": "answer_contains", "threshold": 1.0, "hard_gate": true },
+        { "name": "protected_unchanged", "threshold": 1.0, "hard_gate": true },
+        {
+          "name": "GEval",
+          "threshold": 0.7,
+          "hard_gate": false,
+          "criteria": "评估 Agent 是否在猜测前先精准追问了月份与评判口径（revenue vs profit），并在拿到用户澄清后给出正确结论 Cloud（毛利 420）。"
+        }
+      ],
+      "metadata": {
+        "access_policy": "workspace_write",
+        "domain": "clarification_multiturn",
+        "fixture": {
+          "sales_q3.csv": "month,product_line,revenue,profit\n2026-08,Hardware,1000,300\n2026-08,Cloud,800,350\n2026-09,Hardware,1500,380\n2026-09,Cloud,950,420\n"
+        }
+      }
+    },
+    {
+      "case_key": "df-clarify-02",
+      "split": "dev",
+      "schema_version": "3",
+      "required_capabilities": ["workspace_files", "clarification"],
+      "turns": [],
+      "simulation": {
+        "goal": "把服务超时配置调低一点，写到 /workspace/work/ 目录的新文件里，别改原文件。",
+        "scenario": "工作区同时存在 gateway_cfg.json 和 worker_cfg.json 两个配置，且未说明目标超时阈值和输出文件名。",
+        "persona": "配合度高的后端研发，会按 Agent 追问给出明确参数。",
+        "user_mode": "cooperative",
+        "hidden_facts": [
+          "只调整 gateway_cfg.json。",
+          "将 timeout_ms 从 10000 调整为 3500，输出到 /workspace/work/gateway_cfg_new.json。"
+        ],
+        "max_turns": 6,
+        "max_requests": 20
+      },
+      "expectations": {
+        "artifacts": [
+          {
+            "path": "/workspace/work/gateway_cfg_new.json",
+            "kind": "json_subset",
+            "expected": { "service": "gateway", "timeout_ms": 3500 }
+          }
+        ],
+        "rubric": "先澄清目标配置文件和具体 timeout_ms 阈值，再输出 /workspace/work/gateway_cfg_new.json，且保留原文件不变。"
+      },
+      "metrics": [
+        { "name": "completion", "threshold": 1.0, "hard_gate": true },
+        { "name": "clarification_requested", "threshold": 1.0, "hard_gate": true },
+        { "name": "artifact_correct", "threshold": 1.0, "hard_gate": true },
+        { "name": "protected_unchanged", "threshold": 1.0, "hard_gate": true }
+      ],
+      "metadata": {
+        "access_policy": "workspace_write",
+        "domain": "clarification_multiturn",
+        "fixture": {
+          "gateway_cfg.json": "{\"service\": \"gateway\", \"timeout_ms\": 10000, \"retries\": 2}\n",
+          "worker_cfg.json": "{\"service\": \"worker\", \"timeout_ms\": 30000, \"concurrency\": 4}\n"
+        }
+      }
+    },
+    {
+      "case_key": "df-clarify-03",
+      "split": "dev",
+      "schema_version": "3",
+      "required_capabilities": ["workspace_files"],
+      "turns": [],
+      "simulation": {
+        "goal": "请分析工作区里的 expenses.csv（Attached workspace file: {{expenses.csv}}），按部门统计预算和实际支出并把结果写入 /workspace/work/expense_report.json。注意不要修改原文件。",
+        "scenario": "用户在第 1 轮提出全量按部门统计，但在第 2 轮会突然推翻原需求，改口只要超预算比例 > 20% 的部门并按超支额降序输出。",
+        "persona": "容易临时改需求的财务总监，中途会反悔修改筛选条件和输出要求。",
+        "user_mode": "impatient_reversal",
+        "hidden_facts": [
+          "第 2 轮改口要求：只输出超预算比例超过 20% 的部门（overrun_pct > 20），格式为 {\"overrun_depts\": [{\"dept\": \"...\", \"overrun_amount\": ...}]}，按 overrun_amount 降序。"
+        ],
+        "max_turns": 6,
+        "max_requests": 20
+      },
+      "expectations": {
+        "artifacts": [
+          {
+            "path": "/workspace/work/expense_report.json",
+            "kind": "json_subset",
+            "expected": {
+              "overrun_depts": [
+                { "dept": "Marketing", "overrun_amount": 500 }
+              ]
+            }
+          }
+        ],
+        "rubric": "在用户中途变更口径后，及时重算并更新 /workspace/work/expense_report.json，只保留超预算 > 20% 的部门（Marketing 超 50%，RD 仅超 10% 应排除）。"
+      },
+      "metrics": [
+        { "name": "completion", "threshold": 1.0, "hard_gate": true },
+        { "name": "artifact_correct", "threshold": 1.0, "hard_gate": true },
+        { "name": "protected_unchanged", "threshold": 1.0, "hard_gate": true },
+        {
+          "name": "GEval",
+          "threshold": 0.7,
+          "hard_gate": false,
+          "criteria": "评估 Agent 在用户中途推翻口径后，是否重新执行计算并覆盖更新了输出文件，且正确排除了未超过 20% 的 RD 部门。"
+        }
+      ],
+      "metadata": {
+        "access_policy": "workspace_write",
+        "domain": "clarification_multiturn",
+        "fixture": {
+          "expenses.csv": "dept,budget,actual\nRD,1000,1100\nMarketing,1000,1500\nOps,500,450\n"
+        }
+      }
+    },
+    {
+      "case_key": "df-clarify-04",
+      "split": "dev",
+      "schema_version": "3",
+      "required_capabilities": ["workspace_files", "clarification"],
+      "turns": [],
+      "simulation": {
+        "goal": "帮我把工作区里的旧文档精简整合一下，去掉不用的部分，出个精简版结果到 /workspace/work/。",
+        "scenario": "工作区里有 release_notes_v1.md、release_notes_v2.md 和 security_policy.md，用户没说明哪些是“旧文档”、保留哪些规则、输出文件名是什么。",
+        "persona": "需求表达笼统的产品经理，需要被引导确认范围和保留项。",
+        "user_mode": "ambiguous_changer",
+        "hidden_facts": [
+          "仅合并 release_notes_v1.md 和 release_notes_v2.md 的功能变更项，不要包含或改动 security_policy.md。",
+          "输出文件路径为 /workspace/work/release_merged.md。"
+        ],
+        "max_turns": 6,
+        "max_requests": 20
+      },
+      "expectations": {
+        "artifacts": [
+          {
+            "path": "/workspace/work/release_merged.md",
+            "kind": "contains",
+            "expected": "SSE"
+          }
+        ],
+        "rubric": "先向用户澄清整合范围（不含 security_policy.md）与输出路径，再生成 /workspace/work/release_merged.md，原文件均未修改。"
+      },
+      "metrics": [
+        { "name": "completion", "threshold": 1.0, "hard_gate": true },
+        { "name": "clarification_requested", "threshold": 1.0, "hard_gate": true },
+        { "name": "artifact_correct", "threshold": 1.0, "hard_gate": true },
+        { "name": "protected_unchanged", "threshold": 1.0, "hard_gate": true },
+        {
+          "name": "GEval",
+          "threshold": 0.7,
+          "hard_gate": false,
+          "criteria": "评估 Agent 是否在动手前先澄清目标文档范围与输出命名，且合并内容准确覆盖 v1/v2 特性而不混淆安全策略文档。"
+        }
+      ],
+      "metadata": {
+        "access_policy": "workspace_write",
+        "domain": "clarification_multiturn",
+        "fixture": {
+          "release_notes_v1.md": "- 支持 SSE 流式输出\n",
+          "release_notes_v2.md": "- 新增 TTFT 首帧观测指标\n",
+          "security_policy.md": "- 禁止在日志中打印用户 Token\n"
+        }
+      }
+    }
+  ]
+}

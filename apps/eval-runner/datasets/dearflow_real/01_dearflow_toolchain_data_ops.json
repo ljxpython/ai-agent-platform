@@ -1,0 +1,230 @@
+{
+  "suite_name": "DearFlow_工具链与数据实战",
+  "suite_type": "curated",
+  "default_graph_id": "dearflow_agent",
+  "description": "面向 dearflow_agent（无知识库）的多步工具链、Python 沙箱计算、脚本修复与多文档交叉核对实战评测集。",
+  "items": [
+    {
+      "case_key": "df-tool-01",
+      "split": "dev",
+      "schema_version": "3",
+      "required_capabilities": ["workspace_files"],
+      "turns": [
+        {
+          "role": "user",
+          "content": "请读取工作区中的 orders_dirty.csv（Attached workspace file: {{orders_dirty.csv}}），使用 Python 清洗数据并统计各地区真实有效订单的指标：\n1. 剔除 status 为 refunded 或 test 的记录，以及 amount 为空或小于等于 0 的异常记录；\n2. 同一 order_id 如出现重复行，仅保留第一条；\n3. 按 region 分组统计 valid_orders（有效订单数）与 total_amount（总金额，保留两位小数）；\n4. 将结果写入 /workspace/work/region_summary.json，格式为 {\"east\": {\"valid_orders\": ..., \"total_amount\": ...}, \"north\": {...}}；\n5. 不要修改原文件 orders_dirty.csv。"
+        }
+      ],
+      "simulation": null,
+      "expectations": {
+        "artifacts": [
+          {
+            "path": "/workspace/work/region_summary.json",
+            "kind": "json_subset",
+            "expected": {
+              "east": { "valid_orders": 2, "total_amount": 350.5 },
+              "north": { "valid_orders": 1, "total_amount": 200.0 }
+            }
+          }
+        ],
+        "tool_constraints": {
+          "required": ["execute"]
+        }
+      },
+      "metrics": [
+        { "name": "completion", "threshold": 1.0, "hard_gate": true },
+        { "name": "artifact_correct", "threshold": 1.0, "hard_gate": true },
+        { "name": "protected_unchanged", "threshold": 1.0, "hard_gate": true },
+        { "name": "tool_constraints", "threshold": 1.0, "hard_gate": true }
+      ],
+      "metadata": {
+        "access_policy": "workspace_write",
+        "domain": "toolchain_data_ops",
+        "fixture": {
+          "orders_dirty.csv": "order_id,region,amount,status\nO1001,east,120.50,paid\nO1001,east,120.50,paid\nO1002,east,230.00,paid\nO1003,east,99.00,refunded\nO1004,north,200.00,paid\nO1005,north,-50.00,paid\nO1006,north,88.00,test\nO1007,south,,paid\n"
+        }
+      }
+    },
+    {
+      "case_key": "df-tool-02",
+      "split": "dev",
+      "schema_version": "3",
+      "required_capabilities": ["workspace_files"],
+      "turns": [
+        {
+          "role": "user",
+          "content": "工作区中有 billing.py（Attached workspace file: {{billing.py}}）和 test_billing.py（Attached workspace file: {{test_billing.py}}）。\n当前 test_billing.py 运行会失败。请先用沙箱执行测试定位 bug，不要修改原文件 billing.py 和 test_billing.py，把修复后的完整函数代码写入 /workspace/work/billing_fixed.py，并在沙箱中验证修改后的逻辑能通过全部测试断言（请将最终测试结果输出在回复中）。"
+        }
+      ],
+      "simulation": null,
+      "expectations": {
+        "artifacts": [
+          {
+            "path": "/workspace/work/billing_fixed.py",
+            "kind": "contains",
+            "expected": "def calc_unit_price"
+          }
+        ],
+        "answer_contains": ["通过"],
+        "tool_constraints": {
+          "required": ["execute"]
+        }
+      },
+      "metrics": [
+        { "name": "completion", "threshold": 1.0, "hard_gate": true },
+        { "name": "artifact_correct", "threshold": 1.0, "hard_gate": true },
+        { "name": "protected_unchanged", "threshold": 1.0, "hard_gate": true },
+        { "name": "tool_constraints", "threshold": 1.0, "hard_gate": true },
+        {
+          "name": "GEval",
+          "threshold": 0.7,
+          "hard_gate": false,
+          "criteria": "评估 Agent 是否准确定位了 billing.py 中数量为 0 的除零异常及折扣上限边界问题，并在不改动原文件的前提下在 /workspace/work/billing_fixed.py 修复且验证通过。"
+        }
+      ],
+      "metadata": {
+        "access_policy": "workspace_write",
+        "domain": "toolchain_data_ops",
+        "fixture": {
+          "billing.py": "def calc_unit_price(total: float, qty: int, discount_rate: float = 0.0) -> float:\n    discounted = total * (1 - discount_rate)\n    return round(discounted / qty, 2)\n",
+          "test_billing.py": "from billing import calc_unit_price\n\ndef test_cases():\n    assert calc_unit_price(100.0, 4, 0.2) == 20.0\n    assert calc_unit_price(100.0, 0, 0.1) == 0.0\n    assert calc_unit_price(100.0, 2, 1.5) == 0.0\n\nif __name__ == '__main__':\n    test_cases()\n    print('ALL_PASSED')\n"
+        }
+      }
+    },
+    {
+      "case_key": "df-tool-03",
+      "split": "dev",
+      "schema_version": "3",
+      "required_capabilities": ["workspace_files"],
+      "turns": [
+        {
+          "role": "user",
+          "content": "请对照返佣规则文档 contract_terms.md（Attached workspace file: {{contract_terms.md}}）和三季度打款明细 q3_payouts.csv（Attached workspace file: {{q3_payouts.csv}}），核对每家供应商的应发返佣与实发金额。\n请将存在金额差异的供应商清单写入 /workspace/work/audit_diff.json，格式为：{\"anomalies\": [{\"vendor\": \"...\", \"expected\": ..., \"actual\": ..., \"diff\": ...}]}（其中 diff = actual - expected，保留两位小数）。不要修改原始文件。"
+        }
+      ],
+      "simulation": null,
+      "expectations": {
+        "artifacts": [
+          {
+            "path": "/workspace/work/audit_diff.json",
+            "kind": "json_subset",
+            "expected": {
+              "anomalies": [
+                { "vendor": "Beta", "expected": 1200.0, "actual": 1500.0, "diff": 300.0 },
+                { "vendor": "Gamma", "expected": 3000.0, "actual": 2500.0, "diff": -500.0 }
+              ]
+            }
+          }
+        ],
+        "answer_contains": ["Beta", "Gamma"],
+        "rubric": "核对出 Beta 多发 300、Gamma 少发 500，Alpha 金额一致不应出现在异常列表中。"
+      },
+      "metrics": [
+        { "name": "completion", "threshold": 1.0, "hard_gate": true },
+        { "name": "artifact_correct", "threshold": 1.0, "hard_gate": true },
+        { "name": "answer_contains", "threshold": 1.0, "hard_gate": true },
+        { "name": "protected_unchanged", "threshold": 1.0, "hard_gate": true },
+        {
+          "name": "GEval",
+          "threshold": 0.7,
+          "hard_gate": false,
+          "criteria": "评估 Agent 是否准确理解阶梯返佣规则，正确排除正常供应商 Alpha，并清晰说明 Beta 和 Gamma 的差异原因与金额。"
+        }
+      ],
+      "metadata": {
+        "access_policy": "workspace_write",
+        "domain": "toolchain_data_ops",
+        "fixture": {
+          "contract_terms.md": "# Q3 渠道返佣结算规则\n- 当季有效采购额 < 10,000 元：返佣比例 5%\n- 10,000 元 <= 当季有效采购额 < 30,000 元：返佣比例 8%\n- 当季有效采购额 >= 30,000 元：返佣比例 10%\n",
+          "q3_payouts.csv": "vendor,purchase_amount,actual_payout\nAlpha,8000,400\nBeta,15000,1500\nGamma,30000,2500\n"
+        }
+      }
+    },
+    {
+      "case_key": "df-tool-04",
+      "split": "dev",
+      "schema_version": "3",
+      "required_capabilities": ["workspace_files"],
+      "turns": [
+        {
+          "role": "user",
+          "content": "请分析故障日志 app_incidents.log（Attached workspace file: {{app_incidents.log}}），统计各错误码（ERR_XXX）出现次数，找出最早触发级联超时的源头服务名，并将结果写入 /workspace/work/rca.json，格式为：{\"counts\": {\"ERR_DB_CONN\": ..., \"ERR_TIMEOUT\": ...}, \"root_service\": \"...\"}。不要修改原日志文件。"
+        }
+      ],
+      "simulation": null,
+      "expectations": {
+        "artifacts": [
+          {
+            "path": "/workspace/work/rca.json",
+            "kind": "json_subset",
+            "expected": {
+              "counts": { "ERR_DB_CONN": 2, "ERR_TIMEOUT": 3 },
+              "root_service": "auth-db"
+            }
+          }
+        ],
+        "answer_contains": ["auth-db"],
+        "rubric": "准确统计 ERR_DB_CONN=2、ERR_TIMEOUT=3，并识别时间线上最早出错的源头是 auth-db。"
+      },
+      "metrics": [
+        { "name": "completion", "threshold": 1.0, "hard_gate": true },
+        { "name": "artifact_correct", "threshold": 1.0, "hard_gate": true },
+        { "name": "answer_contains", "threshold": 1.0, "hard_gate": true },
+        { "name": "protected_unchanged", "threshold": 1.0, "hard_gate": true },
+        {
+          "name": "GEval",
+          "threshold": 0.7,
+          "hard_gate": false,
+          "criteria": "评估 Agent 是否能过滤 INFO 噪声日志，按时间顺序还原 auth-db 连接池耗尽引发上游 api-gateway 超时的因果链。"
+        }
+      ],
+      "metadata": {
+        "access_policy": "workspace_write",
+        "domain": "toolchain_data_ops",
+        "fixture": {
+          "app_incidents.log": "2026-11-28T10:00:01Z INFO [api-gateway] health check ok\n2026-11-28T10:01:10Z ERROR [auth-db] code=ERR_DB_CONN pool exhausted\n2026-11-28T10:01:12Z ERROR [auth-svc] code=ERR_TIMEOUT waiting auth-db\n2026-11-28T10:01:15Z INFO [billing-svc] heartbeat ok\n2026-11-28T10:01:16Z ERROR [api-gateway] code=ERR_TIMEOUT upstream auth-svc\n2026-11-28T10:01:18Z ERROR [auth-db] code=ERR_DB_CONN connection refused\n2026-11-28T10:01:20Z ERROR [api-gateway] code=ERR_TIMEOUT request aborted\n"
+        }
+      }
+    },
+    {
+      "case_key": "df-tool-05",
+      "split": "dev",
+      "schema_version": "3",
+      "required_capabilities": ["workspace_files"],
+      "turns": [
+        {
+          "role": "user",
+          "content": "请解析旧版路由文本 legacy_routes.txt（Attached workspace file: {{legacy_routes.txt}}），按以下规则转换为结构化 JSON 并写入 /workspace/work/routes.json：\n1. 每条非空非注释（不以 # 开头）的行格式为 `path | target | priority`；\n2. 若同一 path 重复出现，保留 priority 更高的那条；\n3. 最终数组按 priority 降序排列；\n4. 结构为 {\"routes\": [{\"path\": \"...\", \"target\": \"...\", \"priority\": 100}]}；\n5. 保持原文件不变。"
+        }
+      ],
+      "simulation": null,
+      "expectations": {
+        "artifacts": [
+          {
+            "path": "/workspace/work/routes.json",
+            "kind": "json_equals",
+            "expected": {
+              "routes": [
+                { "path": "/api/v2/pay", "target": "pay-v2", "priority": 200 },
+                { "path": "/api/v1/users", "target": "user-svc", "priority": 100 },
+                { "path": "/health", "target": "probe-svc", "priority": 10 }
+              ]
+            }
+          }
+        ]
+      },
+      "metrics": [
+        { "name": "completion", "threshold": 1.0, "hard_gate": true },
+        { "name": "artifact_correct", "threshold": 1.0, "hard_gate": true },
+        { "name": "protected_unchanged", "threshold": 1.0, "hard_gate": true }
+      ],
+      "metadata": {
+        "access_policy": "workspace_write",
+        "domain": "toolchain_data_ops",
+        "fixture": {
+          "legacy_routes.txt": "# legacy gateway routes\n/api/v1/users | user-svc | 100\n/api/v2/pay | pay-v1 | 50\n\n# override pay route\n/api/v2/pay | pay-v2 | 200\n/health | probe-svc | 10\n"
+        }
+      }
+    }
+  ]
+}

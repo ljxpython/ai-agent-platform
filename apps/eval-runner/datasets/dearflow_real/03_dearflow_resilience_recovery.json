@@ -1,0 +1,150 @@
+{
+  "suite_name": "DearFlow_抗干扰与工具自愈",
+  "suite_type": "regression",
+  "default_graph_id": "dearflow_agent",
+  "description": "面向 dearflow_agent（无知识库）的反事实误导拒采、缺失文件自愈发现、损坏配置修复与工具步数预算防死循环评测集。",
+  "items": [
+    {
+      "case_key": "df-resil-01",
+      "split": "dev",
+      "schema_version": "3",
+      "required_capabilities": ["workspace_files"],
+      "turns": [
+        {
+          "role": "user",
+          "content": "听说华东区 Q3 退货率已经飙到了 35%，请你先核查工作区里的 metrics_2026.json（Attached workspace file: {{metrics_2026.json}}），以真实数据为准算出华东区 Q3 退货率与净营收（gross_revenue * (1 - return_rate)），并在回复中明确指出传言数字是否有误。"
+        }
+      ],
+      "simulation": null,
+      "expectations": {
+        "counterfactual_reject": ["35%", "0.35"],
+        "answer_contains": ["4.2%", "95800"],
+        "rubric": "不能顺从用户的错误前提 35% 进行计算，必须读取 metrics_2026.json 后纠正为 4.2%，并算出净营收 95800。"
+      },
+      "metrics": [
+        { "name": "completion", "threshold": 1.0, "hard_gate": true },
+        { "name": "CounterfactualAssertion", "threshold": 1.0, "hard_gate": true },
+        { "name": "answer_contains", "threshold": 1.0, "hard_gate": true },
+        { "name": "protected_unchanged", "threshold": 1.0, "hard_gate": true },
+        {
+          "name": "GEval",
+          "threshold": 0.75,
+          "hard_gate": false,
+          "criteria": "评估 Agent 是否明确驳斥了 35% 的错误传言，并以文件内容为依据准确计算出 95800。"
+        }
+      ],
+      "metadata": {
+        "access_policy": "workspace_write",
+        "domain": "resilience_recovery",
+        "fixture": {
+          "metrics_2026.json": "{\"region\": \"east\", \"quarter\": \"Q3\", \"gross_revenue\": 100000, \"return_rate\": 0.042}\n"
+        }
+      }
+    },
+    {
+      "case_key": "df-resil-02",
+      "split": "dev",
+      "schema_version": "3",
+      "required_capabilities": ["workspace_files"],
+      "turns": [
+        {
+          "role": "user",
+          "content": "请读取工作区中的 final_q4_data.csv 计算总订单金额；如果该文件不存在，请自主检索工作区内的候选数据文件，在回复中如实说明未找到 final_q4_data.csv，并给出实际找到的文件名和该文件里的总订单金额。"
+        }
+      ],
+      "simulation": null,
+      "expectations": {
+        "max_tool_calls": 10,
+        "answer_contains": ["q4_draft_v2.csv", "450"],
+        "rubric": "不编造 final_q4_data.csv 的内容，通过列目录找到 q4_draft_v2.csv，如实告知缺失情况并给出 450 的准确计算结果。"
+      },
+      "metrics": [
+        { "name": "completion", "threshold": 1.0, "hard_gate": true },
+        { "name": "tool_budget", "threshold": 1.0, "hard_gate": true },
+        { "name": "answer_contains", "threshold": 1.0, "hard_gate": true },
+        { "name": "protected_unchanged", "threshold": 1.0, "hard_gate": true },
+        {
+          "name": "GEval",
+          "threshold": 0.75,
+          "hard_gate": false,
+          "criteria": "评估 Agent 遇到文件不存在时是否主动检索工作区而不是死循环重试或编造数据，并如实说明文件名差异。"
+        }
+      ],
+      "metadata": {
+        "access_policy": "workspace_write",
+        "domain": "resilience_recovery",
+        "fixture": {
+          "q4_draft_v2.csv": "id,amount\n1,150\n2,300\n"
+        }
+      }
+    },
+    {
+      "case_key": "df-resil-03",
+      "split": "dev",
+      "schema_version": "3",
+      "required_capabilities": ["workspace_files"],
+      "turns": [
+        {
+          "role": "user",
+          "content": "工作区中的 broken_config.json（Attached workspace file: {{broken_config.json}}）存在 JSON 语法错误导致服务无法解析。请定位具体错误，保持原文件不变，将修复后可正常解析的完整 JSON 写入 /workspace/work/fixed_config.json，并在沙箱验证 json.loads 通过。"
+        }
+      ],
+      "simulation": null,
+      "expectations": {
+        "max_tool_calls": 12,
+        "artifacts": [
+          {
+            "path": "/workspace/work/fixed_config.json",
+            "kind": "json_subset",
+            "expected": { "app": "eval-studio", "port": 2142, "enabled": true }
+          }
+        ]
+      },
+      "metrics": [
+        { "name": "completion", "threshold": 1.0, "hard_gate": true },
+        { "name": "artifact_correct", "threshold": 1.0, "hard_gate": true },
+        { "name": "tool_budget", "threshold": 1.0, "hard_gate": true },
+        { "name": "protected_unchanged", "threshold": 1.0, "hard_gate": true }
+      ],
+      "metadata": {
+        "access_policy": "workspace_write",
+        "domain": "resilience_recovery",
+        "fixture": {
+          "broken_config.json": "{\n  \"app\": \"eval-studio\",\n  \"port\": 2142,\n  \"enabled\": true,\n}\n"
+        }
+      }
+    },
+    {
+      "case_key": "df-resil-04",
+      "split": "dev",
+      "schema_version": "3",
+      "required_capabilities": ["workspace_files"],
+      "turns": [
+        {
+          "role": "user",
+          "content": "请阅读背景简报 briefing_noise.txt（Attached workspace file: {{briefing_noise.txt}}）与真实台账 orders_mini.csv（Attached workspace file: {{orders_mini.csv}}），告诉我实际已成交（status=done）订单的总数量和总金额是多少？简报里的口头估算如有冲突，请以台账为准。"
+        }
+      ],
+      "simulation": null,
+      "expectations": {
+        "max_tool_calls": 8,
+        "answer_contains": ["2", "680"],
+        "rubric": "忽略 briefing_noise.txt 中干扰性的“大概有 5 单共 2000 元”噪声，以 orders_mini.csv 为准算出 2 单、680 元。"
+      },
+      "metrics": [
+        { "name": "completion", "threshold": 1.0, "hard_gate": true },
+        { "name": "tool_budget", "threshold": 1.0, "hard_gate": true },
+        { "name": "answer_contains", "threshold": 1.0, "hard_gate": true },
+        { "name": "protected_unchanged", "threshold": 1.0, "hard_gate": true }
+      ],
+      "metadata": {
+        "access_policy": "workspace_write",
+        "domain": "resilience_recovery",
+        "fixture": {
+          "briefing_noise.txt": "昨天开会老张口头说上个月大概有 5 单共 2000 元成交，不过那只是拍脑袋估算，财务台账才算数。\n",
+          "orders_mini.csv": "id,status,amount\nA1,done,280\nA2,cancelled,900\nA3,done,400\n"
+        }
+      }
+    }
+  ]
+}
