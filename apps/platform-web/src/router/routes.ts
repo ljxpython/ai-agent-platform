@@ -578,6 +578,7 @@ const navigation: Record<
     icon: "alert",
   },
 };
+export const navigationOrder = Object.keys(navigation);
 for (const route of workspaceChildren) {
   const item = navigation[String(route.name)];
   if (item) route.meta = { ...route.meta, navigation: item };

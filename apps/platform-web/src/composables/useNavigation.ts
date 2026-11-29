@@ -2,8 +2,10 @@ import { computed } from "vue";
 import { useRouter } from "vue-router";
 import { useAuthorization } from "@/composables/useAuthorization";
 import { useChatSessionStore } from "@/modules/chat/stores/useChatSessionStore";
+import { navigationOrder } from "@/router/routes";
 
 type SidebarItem = {
+  routeName: string;
   to: string;
   label: string;
   icon: string;
@@ -53,6 +55,7 @@ export function useNavigation() {
         ? `${baseTo}/${encodeURIComponent(rememberedThreadId)}`
         : baseTo;
       group.items.push({
+        routeName: String(item.name ?? ""),
         to: resolvedTo,
         label: nav.label,
         icon: nav.icon,
@@ -61,6 +64,14 @@ export function useNavigation() {
           item.name === "workspace-evaluation",
       });
       result.set(nav.group, group);
+    }
+    const orderIndex = new Map(navigationOrder.map((name, idx) => [name, idx]));
+    for (const group of result.values()) {
+      group.items.sort(
+        (a, b) =>
+          (orderIndex.get(a.routeName) ?? Number.MAX_SAFE_INTEGER) -
+          (orderIndex.get(b.routeName) ?? Number.MAX_SAFE_INTEGER),
+      );
     }
     return ["工作区", "Dear Agent", "评测中心", "项目管理", "平台管理"].flatMap(
       (key) => (result.has(key) ? [result.get(key)!] : []),

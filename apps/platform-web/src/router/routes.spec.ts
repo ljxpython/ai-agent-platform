@@ -1,7 +1,11 @@
-import type { RouteRecordRaw } from "vue-router";
+import {
+  createMemoryHistory,
+  createRouter,
+  type RouteRecordRaw,
+} from "vue-router";
 import { describe, expect, it } from "vitest";
 
-import { routes } from "./routes";
+import { navigationOrder, routes } from "./routes";
 
 function getWorkspaceChildren(): RouteRecordRaw[] {
   const workspaceRoute = routes.find((route) => route.path === "/workspace");
@@ -102,5 +106,34 @@ describe("workspace runtime debug route", () => {
     );
 
     expect(debugRoute).toBeUndefined();
+  });
+
+  it("keeps evaluation center navigation items in intended order even after vue-router ranking", () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes,
+    });
+    const orderIndex = new Map(navigationOrder.map((name, idx) => [name, idx]));
+    const evalRoutes = router
+      .getRoutes()
+      .filter((r) => r.meta?.navigation?.group === "评测中心")
+      .sort(
+        (a, b) =>
+          (orderIndex.get(String(a.name ?? "")) ?? Number.MAX_SAFE_INTEGER) -
+          (orderIndex.get(String(b.name ?? "")) ?? Number.MAX_SAFE_INTEGER),
+      );
+
+    expect(evalRoutes.map((r) => r.name)).toEqual([
+      "workspace-evaluation",
+      "workspace-evaluation-cases",
+      "workspace-evaluation-runs",
+      "workspace-evaluation-patrols",
+    ]);
+    expect(evalRoutes.map((r) => r.meta.navigation?.label)).toEqual([
+      "题库资产全景",
+      "考题表格汇总",
+      "打擂任务大厅",
+      "定时巡检",
+    ]);
   });
 });
