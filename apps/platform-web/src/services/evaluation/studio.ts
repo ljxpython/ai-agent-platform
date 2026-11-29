@@ -2,6 +2,13 @@ import { platformApiBaseUrl, platformHttpClient } from "@/services/http/client";
 import { createLanggraphAuthorizedFetch } from "@/services/langgraph/client";
 import type { RuntimeModelItem } from "@/types/management";
 
+export interface FewShotExampleItem {
+  tier: string;
+  input_summary: string;
+  output_summary: string;
+  rationale: string;
+}
+
 export interface EvalSuiteVersionSummary {
   id: string;
   suite_id: string;
@@ -117,6 +124,8 @@ export interface EvalRunItem {
   mode: string;
   concurrency: number;
   repeat_k: number;
+  judge_position_swap?: boolean;
+  judge_reason_language?: "zh" | "en";
   status: string;
   gate_exit_code: number | null;
   summary_metrics: Record<string, unknown>;
@@ -523,6 +532,8 @@ export async function createRun(
     repeat_k: number;
     confirm_non_sandbox: boolean;
     skip_incompatible: boolean;
+    judge_position_swap?: boolean;
+    judge_reason_language?: "zh" | "en";
     case_keys?: string[];
   },
 ): Promise<EvalRunItem> {
@@ -545,6 +556,8 @@ export async function createMatrixRuns(
     concurrency: number;
     repeat_k: number;
     confirm_non_sandbox: boolean;
+    judge_position_swap?: boolean;
+    judge_reason_language?: "zh" | "en";
     variants: Array<{ agent_id: string; model_id: string; label?: string }>;
     case_keys?: string[];
   },
@@ -656,6 +669,35 @@ export async function submitHumanReview(
     payload,
     { headers: projectHeaders(projectId) },
   );
+}
+
+export async function promoteFewShotExample(
+  projectId: string,
+  runCaseId: string,
+  payload: {
+    metric_name: string;
+    tier: string;
+    rationale: string;
+    input_summary?: string;
+    output_summary?: string;
+  },
+): Promise<{
+  case_key: string;
+  metric_name: string;
+  examples_count: number;
+  case: EvalCaseItem;
+}> {
+  const { data } = await platformHttpClient.post<{
+    case_key: string;
+    metric_name: string;
+    examples_count: number;
+    case: EvalCaseItem;
+  }>(
+    `/api/evaluation/studio/run-cases/${runCaseId}/promote-few-shot`,
+    payload,
+    { headers: projectHeaders(projectId) },
+  );
+  return data;
 }
 
 export async function listPatrols(

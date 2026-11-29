@@ -539,6 +539,7 @@ function openMlflowDashboard() {
       @control="studio.sendRunControl"
       @compare="handleCompare"
       @review="studio.reviewCase"
+      @promote-few-shot="studio.promoteFewShot"
       @rerun-suite="handleRerunBySuiteId"
       @toggle-sandbox="() => studio.toggleSandbox(true)"
       @open-diagnosis="

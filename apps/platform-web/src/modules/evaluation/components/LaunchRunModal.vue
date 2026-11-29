@@ -53,6 +53,8 @@ const emit = defineEmits<{
       repeat_k: number;
       confirm_non_sandbox: boolean;
       skip_incompatible: boolean;
+      judge_position_swap?: boolean;
+      judge_reason_language?: "zh" | "en";
       case_keys?: string[];
     },
   ];
@@ -66,6 +68,8 @@ const emit = defineEmits<{
       concurrency: number;
       repeat_k: number;
       confirm_non_sandbox: boolean;
+      judge_position_swap?: boolean;
+      judge_reason_language?: "zh" | "en";
       variants: Array<{ agent_id: string; model_id: string; label?: string }>;
       case_keys?: string[];
     },
@@ -84,6 +88,13 @@ const concurrency = ref("3");
 const repeatK = ref("1");
 const confirmNonSandbox = ref(false);
 const skipIncompatible = ref(false);
+const judgePositionSwap = ref(false);
+const judgeReasonLanguage = ref<"zh" | "en">("zh");
+
+const reasonLanguageOptions = [
+  { label: "简体中文 (默认)", value: "zh" },
+  { label: "English (原生英文)", value: "en" },
+];
 
 const versionOptions = computed(() =>
   props.versions.map((v) => ({
@@ -146,6 +157,8 @@ watch(
     if (!open) return;
     confirmNonSandbox.value = false;
     skipIncompatible.value = false;
+    judgePositionSwap.value = false;
+    judgeReasonLanguage.value = "zh";
     if (!targetProjectId.value && props.projectOptions.length) {
       targetProjectId.value = props.projectOptions[0].value;
     }
@@ -237,6 +250,8 @@ function submitLaunch() {
       concurrency: Number(concurrency.value),
       repeat_k: Number(repeatK.value),
       confirm_non_sandbox: confirmNonSandbox.value,
+      judge_position_swap: judgePositionSwap.value,
+      judge_reason_language: judgeReasonLanguage.value,
       variants: matrixModelIds.value.map((mid) => ({
         agent_id: agentId.value,
         model_id: mid,
@@ -260,6 +275,8 @@ function submitLaunch() {
     repeat_k: Number(repeatK.value),
     confirm_non_sandbox: confirmNonSandbox.value,
     skip_incompatible: skipIncompatible.value,
+    judge_position_swap: judgePositionSwap.value,
+    judge_reason_language: judgeReasonLanguage.value,
     case_keys: caseKeys,
   });
 }
@@ -389,6 +406,16 @@ function submitLaunch() {
           >
           <BaseSelect v-model="repeatK" :options="repeatOptions" />
         </div>
+        <div>
+          <label class="block text-xs font-medium mb-1"
+            >L2 裁判打分理由语言</label
+          >
+          <BaseSelect
+            v-model="judgeReasonLanguage"
+            :options="reasonLanguageOptions"
+            data-testid="launch-judge-reason-language"
+          />
+        </div>
       </div>
 
       <div v-if="launchMode === 'matrix'" class="space-y-2">
@@ -413,6 +440,21 @@ function submitLaunch() {
           </button>
         </div>
       </div>
+
+      <label
+        class="flex items-center gap-2 text-xs text-gray-700 dark:text-dark-200 cursor-pointer px-3 py-2 rounded-lg bg-gray-50 dark:bg-dark-800/60 border border-gray-200/80 dark:border-dark-700"
+      >
+        <input
+          v-model="judgePositionSwap"
+          type="checkbox"
+          class="rounded"
+          data-testid="launch-judge-position-swap"
+        />
+        <span>
+          启用全局 L2 Position Swap 双向位置校验（仅对 L2 指标生效，裁判模型
+          Token 开销约×2）
+        </span>
+      </label>
 
       <StateBanner
         v-if="readinessLoading"

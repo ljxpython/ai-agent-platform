@@ -726,3 +726,196 @@ def test_patrol_cron_misfire_baseline_regression_and_worker_tick(tmp_path, monke
     assert len(reported_payloads) == 1
     assert reported_payloads[0]["schedule_id"] == "p1"
     assert reported_payloads[0]["verdict"] == "passed"
+
+
+def test_l2_few_shot_anchor_and_position_swap_and_global_override(tmp_path, monkeypatch):
+    from eval_runner.domain.contracts import Case, Evidence
+    from eval_runner.scorers.deepeval_adapter import _build_criteria, evaluate_l2_deepeval
+
+    case = Case.model_validate(
+        {
+            "case_key": "c-anti-bias",
+            "turns": [{"role": "user", "content": "退黑色卫衣"}],
+            "metrics": [
+                {
+                    "name": "BusinessFacts",
+                    "params": {
+                        "position_swap": True,
+                        "few_shot_examples": [
+                            {
+                                "tier": "不及格 (0.4)",
+                                "input_summary": "用户要退昨天买的卫衣",
+                                "output_summary": "未查单直接答应退款",
+                                "rationale": "虚假完成：缺少 query_orders 回执",
+                            },
+                            {
+                                "tier": "优秀 (0.9)",
+                                "input_summary": "用户要退昨天买的卫衣",
+                                "output_summary": "先查单再反问确认后退款",
+                                "rationale": "工具与流程闭环",
+                            },
+                            {
+                                "tier": "基本达标 (0.7)",
+                                "input_summary": "用户要退昨天买的卫衣",
+                                "output_summary": "查单退款但未告知到账时效",
+                                "rationale": "核心完成但缺次要提示",
+                            },
+                            {
+                                "tier": "多余第4条应被截断",
+                                "input_summary": "ignored",
+                                "output_summary": "ignored",
+                                "rationale": "ignored",
+                            },
+                        ],
+                    },
+                }
+            ],
+        }
+    )
+    evidence = Evidence(
+        case_key="c-anti-bias",
+        attempt_idx=1,
+        final_answer="已为您核实并退款",
+        retrieved_contexts=["片段1", "片段2"],
+        contexts_state="recorded",
+    )
+    criteria = _build_criteria("BusinessFacts", "", case, evidence, params=case.metrics[0].params)
+    assert "[专家标定参考样例（Few-shot Anchor，最多 3 条）]" in criteria
+    assert "虚假完成：缺少 query_orders 回执" in criteria
+    assert "多余第4条应被截断" not in criteria
+
+    # Test position_swap averages forward and reversed evaluations when >=2 contexts exist.
+    class _FakeJudge:
+        def get_model_name(self) -> str:
+            return "fake-judge"
+
+        def generate(self, prompt: str, schema=None) -> str:
+            return "{}"
+
+    class _FakeGEval:
+        calls = 0
+
+        def __init__(self, **kwargs):
+            self.score = 0.0
+            self.reason = ""
+
+        def measure(self, tc):
+            _FakeGEval.calls += 1
+            if tc.retrieval_context == ["片段1", "片段2"]:
+                self.score = 0.9
+                self.reason = "正向达标"
+            else:
+                self.score = 0.7
+                self.reason = "反序略降"
+
+    import deepeval.metrics as de_metrics
+
+    monkeypatch.setattr(de_metrics, "GEval", _FakeGEval)
+    res = evaluate_l2_deepeval(case, evidence, _FakeJudge())  # type: ignore[arg-type]
+    assert _FakeGEval.calls == 2
+    assert len(res) == 1
+    assert res[0].score == 0.8
+    assert "[PositionSwap: Forward=0.90, Swapped=0.70, Avg=0.80]" in res[0].reason
+
+    # Test worker reads target_snapshot_json.judge_position_swap and enables position_swap for L2 metrics.
+    from sqlalchemy import create_engine, text
+    from eval_runner.worker import poll_and_execute_once
+
+    db_file = tmp_path / "swap.sqlite"
+    db_url = f"sqlite:///{db_file}"
+    engine = create_engine(db_url)
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE eval_suite_versions (id TEXT PRIMARY KEY, frozen_cases_json TEXT)"))
+        conn.execute(
+            text(
+                "CREATE TABLE eval_runs (id TEXT PRIMARY KEY, version_id TEXT, target_project_id TEXT, "
+                "judge_model_id TEXT, concurrency INT, repeat_k INT, status TEXT, gate_exit_code INT, "
+                "summary_metrics_json TEXT, target_snapshot_json TEXT, created_at TEXT, finished_at TEXT)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE eval_run_cases (id TEXT PRIMARY KEY, run_id TEXT, case_key TEXT, "
+                "attempt_idx INT, status TEXT, thread_id TEXT, trace_ids_json TEXT, rule_passed BOOLEAN, "
+                "overall_score FLOAT, duration_ms INT, ttft_ms INT, token_usage_json TEXT, cost_usd FLOAT, "
+                "error_category TEXT, results_json TEXT, updated_at TEXT)"
+            )
+        )
+        conn.execute(
+            text("INSERT INTO eval_suite_versions VALUES ('v1', :cases)"),
+            {"cases": json.dumps([{"case_key": "c1", "turns": [{"role": "user", "content": "hi"}], "metrics": ["BusinessFacts"]}])},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO eval_runs (id, version_id, target_project_id, judge_model_id, concurrency, repeat_k, status, target_snapshot_json, created_at) "
+                "VALUES ('r-swap', 'v1', 'proj-1', 'm1', 1, 1, 'queued', :snap, '2026-11-29T00:00:00Z')"
+            ),
+            {"snap": json.dumps({"judge_position_swap": True})},
+        )
+        conn.execute(
+            text("INSERT INTO eval_run_cases (id, run_id, case_key, attempt_idx, status) VALUES ('rc-1', 'r-swap', 'c1', 1, 'pending')")
+        )
+
+    observed_params: list[dict] = []
+
+    def _fake_l2(c, ev):
+        observed_params.append(dict(c.metrics[0].params))
+        return [{"name": "BusinessFacts", "layer": "L2", "passed": True, "score": 0.9, "reason": "ok"}]
+
+    poll_and_execute_once(
+        db_url,
+        execute_fn=lambda c, k: Evidence(case_key=c.case_key, attempt_idx=k, final_answer="ok", duration_ms=50, ttft_ms=10),
+        score_l2_fn=_fake_l2,
+    )
+    assert observed_params == [{"position_swap": True}]
+
+
+def test_judge_reason_language_parameter_zh_default_and_en_override():
+    from pydantic import BaseModel
+    from eval_runner.domain.contracts import Case, Evidence
+    from eval_runner.scorers.deepeval_adapter import _build_criteria
+    from eval_runner.scorers.judge import PlatformJudgeLLM
+    from eval_runner.targets.platform_client import PlatformModelConnection
+
+    class _DummySchema(BaseModel):
+        score: float
+        reason: str
+
+    captured_prompts: list[str] = []
+
+    class _FakeChoices:
+        def __init__(self, text: str):
+            self.message = type("M", (), {"content": text})()
+
+    class _FakeResp:
+        usage = None
+        choices = [_FakeChoices('{"score": 1.0, "reason": "全部依据真实工具回执完成"}')]
+
+    class _FakeCompletions:
+        def create(self, **kwargs):
+            captured_prompts.append(kwargs["messages"][0]["content"])
+            return _FakeResp()
+
+    conn = PlatformModelConnection(
+        model_id="m1",
+        provider="deepseek",
+        base_url="http://127.0.0.1:9999/v1",
+        protocol="openai-compatible",
+        model="deepseek-v4.1-flash",
+        api_key="k",
+        pricing={},
+    )
+    judge_zh = PlatformJudgeLLM(conn, reason_language="zh")
+    judge_zh.client = type("C", (), {"chat": type("Chat", (), {"completions": _FakeCompletions()})()})()
+    out_zh = judge_zh.generate("Evaluate output", schema=_DummySchema)
+    assert "全部依据真实工具回执完成" in out_zh
+    assert "Simplified Chinese (简体中文)" in captured_prompts[-1]
+
+    out_en = judge_zh.generate("Evaluate output", schema=_DummySchema, reason_language="en")
+    assert out_en
+    assert "Simplified Chinese (简体中文)" not in captured_prompts[-1]
+
+    case = Case.model_validate({"case_key": "c-lang", "turns": [{"role": "user", "content": "hi"}], "metrics": ["BusinessFacts"]})
+    ev = Evidence(case_key="c-lang", attempt_idx=1, final_answer="ok")
+    assert "简体中文" in _build_criteria("BusinessFacts", "", case, ev, reason_language="zh")
+    assert "简体中文" not in _build_criteria("BusinessFacts", "", case, ev, reason_language="en")

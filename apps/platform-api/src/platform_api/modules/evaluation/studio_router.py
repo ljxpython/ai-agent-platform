@@ -34,6 +34,7 @@ from platform_api.modules.evaluation.studio_schemas import (
     MatrixCreate,
     PatrolCreate,
     PatrolUpdate,
+    PromoteFewShotRequest,
     PublishVersionRequest,
     ReadinessRequest,
     RunControlRequest,
@@ -396,6 +397,8 @@ async def _prepare_and_create_eval_run(
         body.target_project_id,
         targets.TargetRequest(agent_id=body.agent_id, model_id=body.model_id),
     )
+    snap["judge_position_swap"] = bool(getattr(body, "judge_position_swap", False))
+    snap["judge_reason_language"] = getattr(body, "judge_reason_language", "zh")
     return await run_in_threadpool(
         studio_service.create_run_record,
         request.app.state.db_session_factory,
@@ -451,6 +454,8 @@ async def create_matrix_runs(
             repeat_k=body.repeat_k,
             confirm_non_sandbox=body.confirm_non_sandbox,
             skip_incompatible=True,
+            judge_position_swap=body.judge_position_swap,
+            judge_reason_language=body.judge_reason_language,
             case_keys=body.case_keys,
         )
         snap = await targets.snapshot(
@@ -459,6 +464,8 @@ async def create_matrix_runs(
             body.target_project_id,
             targets.TargetRequest(agent_id=variant.agent_id, model_id=variant.model_id),
         )
+        snap["judge_position_swap"] = bool(body.judge_position_swap)
+        snap["judge_reason_language"] = body.judge_reason_language
         run = await run_in_threadpool(
             studio_service.create_run_record,
             request.app.state.db_session_factory,
@@ -581,6 +588,22 @@ def review_run_case(
         project_id=pid,
         run_case_id=str(run_case_id),
         actor_id=actor.user_id or "unknown",
+        body=body,
+    )
+
+
+@router.post("/studio/run-cases/{run_case_id}/promote-few-shot")
+def promote_run_case_few_shot(
+    request: Request,
+    run_case_id: UUID,
+    body: PromoteFewShotRequest,
+    actor: ActorContext = Depends(get_actor_context),
+) -> dict[str, Any]:
+    pid = _authorize_project(request, actor, PermissionCode.PROJECT_EVALUATION_MANAGE)
+    return studio_service.promote_few_shot_example(
+        request.app.state.db_session_factory,
+        project_id=pid,
+        run_case_id=str(run_case_id),
         body=body,
     )
 

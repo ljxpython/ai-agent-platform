@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 import BaseButton from "@/components/base/BaseButton.vue";
 import BaseInput from "@/components/base/BaseInput.vue";
+import BaseSelect from "@/components/base/BaseSelect.vue";
 import MetricCard from "@/components/platform/MetricCard.vue";
 import StatusPill from "@/components/platform/StatusPill.vue";
 import { buildMlflowTraceUrl } from "@/services/observability/langfuse-url";
@@ -22,6 +23,12 @@ const emit = defineEmits<{
     action: "pause" | "resume" | "retry_failed" | "rescore" | "cancel",
   ];
   review: [runCaseId: string, verdict: "pass" | "fail", reason: string];
+  promoteFewShot: [
+    runCaseId: string,
+    metricName: string,
+    tier: string,
+    rationale: string,
+  ];
   openDiagnosis: [runId: string, caseKey?: string];
   openLogs: [run: EvalRunItem];
 }>();
@@ -30,8 +37,33 @@ type CaseStatusFilter = "all" | "running" | "pending" | "completed" | "issue";
 
 const expandedCaseId = ref<string | null>(null);
 const reviewNotes = ref<Record<string, string>>({});
+const promoteMetricByCase = ref<Record<string, string>>({});
+const promoteTierByCase = ref<Record<string, string>>({});
 const caseFilter = ref<CaseStatusFilter>("all");
 const caseSearch = ref("");
+
+const promoteTierOptions = [
+  { label: "严重错误 (0.2)", value: "严重错误 (0.2)" },
+  { label: "不及格 (0.4)", value: "不及格 (0.4)" },
+  { label: "基本达标 (0.7)", value: "基本达标 (0.7)" },
+  { label: "优秀 (0.9)", value: "优秀 (0.9)" },
+];
+
+function caseL2MetricOptions(rc: EvalRunCaseItem) {
+  const l2 = caseMetrics(rc)
+    .filter((m) => m.layer === "L2" && m.name)
+    .map((m) => String(m.name));
+  const unique = l2.length ? Array.from(new Set(l2)) : ["BusinessFacts"];
+  return unique.map((name) => ({ label: `L2 · ${name}`, value: name }));
+}
+
+function selectedPromoteMetric(rc: EvalRunCaseItem): string {
+  return promoteMetricByCase.value[rc.id] || caseL2MetricOptions(rc)[0].value;
+}
+
+function selectedPromoteTier(rc: EvalRunCaseItem): string {
+  return promoteTierByCase.value[rc.id] || "不及格 (0.4)";
+}
 
 watch(
   () => props.runCases,
@@ -161,6 +193,16 @@ function barPct(count: number) {
         >
           {{ activeRun.target_model_name }}
         </span>
+        <StatusPill v-if="activeRun.judge_position_swap" tone="info">
+          PositionSwap 已开启
+        </StatusPill>
+        <StatusPill v-if="activeRun.judge_reason_language" tone="neutral">
+          {{
+            activeRun.judge_reason_language === "en"
+              ? "EN Reason"
+              : "简体中文理由"
+          }}
+        </StatusPill>
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <BaseButton
@@ -551,6 +593,43 @@ function barPct(count: number) {
               @click="emit('review', rc.id, 'fail', reviewNotes[rc.id] ?? '')"
             >
               标为失败
+            </BaseButton>
+          </div>
+          <div
+            class="flex flex-wrap items-center justify-end gap-2 text-[11px]"
+          >
+            <span class="text-gray-500">纠偏沉淀:</span>
+            <div class="w-40">
+              <BaseSelect
+                :model-value="selectedPromoteMetric(rc)"
+                :options="caseL2MetricOptions(rc)"
+                @update:model-value="(v) => (promoteMetricByCase[rc.id] = v)"
+              />
+            </div>
+            <div class="w-36">
+              <BaseSelect
+                :model-value="selectedPromoteTier(rc)"
+                :options="promoteTierOptions"
+                @update:model-value="(v) => (promoteTierByCase[rc.id] = v)"
+              />
+            </div>
+            <BaseButton
+              size="sm"
+              variant="secondary"
+              :disabled="!(reviewNotes[rc.id] ?? '').trim()"
+              title="请先在上方填写复核/判定理由，再沉淀为 L2 Few-shot 标尺"
+              data-testid="promote-few-shot-btn"
+              @click="
+                emit(
+                  'promoteFewShot',
+                  rc.id,
+                  selectedPromoteMetric(rc),
+                  selectedPromoteTier(rc),
+                  (reviewNotes[rc.id] ?? '').trim(),
+                )
+              "
+            >
+              📌 沉淀为 L2 标尺
             </BaseButton>
           </div>
         </div>

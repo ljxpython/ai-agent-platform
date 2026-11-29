@@ -359,6 +359,43 @@ def validate_case_draft(
         bad_metrics = [m for m in metric_names if m not in _KNOWN_METRICS]
         if bad_metrics:
             errors.append(f"unsupported_metrics:{','.join(bad_metrics)}")
+        for raw_m in metrics_raw:
+            if not isinstance(raw_m, dict):
+                continue
+            m_name = str(raw_m.get("name") or "").strip()
+            params = raw_m.get("params")
+            if params is None:
+                continue
+            if not isinstance(params, dict):
+                errors.append(f"metric_params_must_be_object:{m_name}")
+                continue
+            if "position_swap" in params and not isinstance(
+                params["position_swap"], bool
+            ):
+                errors.append(f"invalid_position_swap_type:{m_name}")
+            if "reason_language" in params and params["reason_language"] not in {
+                "zh",
+                "en",
+            }:
+                errors.append(f"invalid_reason_language:{m_name}")
+            if "few_shot_examples" in params:
+                examples = params["few_shot_examples"]
+                if not isinstance(examples, list):
+                    errors.append(f"invalid_few_shot_examples:{m_name}")
+                elif len(examples) > 3:
+                    errors.append(f"too_many_few_shot_examples:{m_name}:max_3")
+                else:
+                    for idx, ex in enumerate(examples):
+                        if not isinstance(ex, dict) or not all(
+                            str(ex.get(k) or "").strip()
+                            for k in (
+                                "tier",
+                                "input_summary",
+                                "output_summary",
+                                "rationale",
+                            )
+                        ):
+                            errors.append(f"incomplete_few_shot_example:{m_name}:{idx}")
 
     exp = data.get("expectations") if isinstance(data.get("expectations"), dict) else {}
     arts = exp.get("artifacts")

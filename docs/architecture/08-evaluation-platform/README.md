@@ -48,6 +48,7 @@ flowchart TB
 | **01** | [01-control-plane-and-isolation.md](01-control-plane-and-isolation.md) | 8 张 PostgreSQL 表完整 Schema、版本冻结哈希、Readiness 守卫、HMAC 内部桥真实报文、`eval_copilot` / `eval_diagnosis` 专家图 | 后端研发、架构师 |
 | **02** | [02-execution-simulation-and-evidence.md](02-execution-simulation-and-evidence.md) | `ConcurrentEvalRunner`、SSE 流式 TTFT 探针、中文动态多轮仿真、`__interrupt__` 三路协商、`tool_evidence`/`artifacts` 白盒取证、真跑排障复盘 | 引擎研发、Runtime 研发 |
 | **03** | [03-metrics-gates-and-usage-guide.md](03-metrics-gates-and-usage-guide.md) | 3 大形态 × 7 维指标公式、L1/L2/L3 裁决、4 维异常分层、CI 门禁、前端完整操作、4 套推荐选指标避坑矩阵、多轮改代码验证写法与 CLI | QA、算法工程师、业务出题人 |
+| **04** | [04-judge-calibration-plan-review-and-roadmap.md](04-judge-calibration-plan-review-and-roadmap.md) | 大模型裁判四道防偏见防线与 `Cohen's Kappa` 校准、`PlanReview` 打回重提源码机制与配置模板、RAG 边界及待优化演进清单 | 架构师、算法工程师、QA |
 
 ---
 

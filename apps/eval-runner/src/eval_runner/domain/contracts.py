@@ -68,6 +68,30 @@ class ToolConstraint(StrictModel):
     arg_subsets: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
+class FewShotExample(StrictModel):
+    tier: str = Field(min_length=1, max_length=64)
+    input_summary: str = Field(min_length=1, max_length=600)
+    output_summary: str = Field(min_length=1, max_length=600)
+    rationale: str = Field(min_length=1, max_length=600)
+
+
+def parse_few_shot_examples(raw: Any, *, limit: int = 3) -> list[FewShotExample]:
+    """Validate and cap Few-shot anchor examples to protect judge context budget."""
+    if not isinstance(raw, list):
+        return []
+    parsed: list[FewShotExample] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        try:
+            parsed.append(FewShotExample.model_validate(item))
+        except Exception:  # noqa: BLE001
+            continue
+        if len(parsed) >= limit:
+            break
+    return parsed
+
+
 class MetricSpec(StrictModel):
     name: str = Field(min_length=1, max_length=64)
     threshold: float = Field(default=0.6, ge=0.0, le=1.0)

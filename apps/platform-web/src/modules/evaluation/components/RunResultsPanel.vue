@@ -28,6 +28,12 @@ const emit = defineEmits<{
   ];
   compare: [baselineId: string, candidateId: string];
   review: [runCaseId: string, verdict: "pass" | "fail", reason: string];
+  promoteFewShot: [
+    runCaseId: string,
+    metricName: string,
+    tier: string,
+    rationale: string,
+  ];
   openDiagnosis: [runId: string, caseKey?: string];
   rerunSuite: [suiteId: string];
   toggleSandbox: [];
@@ -427,6 +433,10 @@ function statusTone(status: string) {
             @review="
               (rcId, verdict, reason) => emit('review', rcId, verdict, reason)
             "
+            @promote-few-shot="
+              (rcId, metricName, tier, rationale) =>
+                emit('promoteFewShot', rcId, metricName, tier, rationale)
+            "
             @open-diagnosis="(id, ck) => emit('openDiagnosis', id, ck)"
             @open-logs="(targetRun) => emit('openLogs', targetRun)"
           />
@@ -737,6 +747,10 @@ function statusTone(status: string) {
                 @review="
                   (rcId, verdict, reason) =>
                     emit('review', rcId, verdict, reason)
+                "
+                @promote-few-shot="
+                  (rcId, metricName, tier, rationale) =>
+                    emit('promoteFewShot', rcId, metricName, tier, rationale)
                 "
                 @open-diagnosis="(id, ck) => emit('openDiagnosis', id, ck)"
                 @open-logs="(targetRun) => emit('openLogs', targetRun)"

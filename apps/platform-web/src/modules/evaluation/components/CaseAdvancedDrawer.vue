@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import BaseButton from "@/components/base/BaseButton.vue";
 import BaseDrawer from "@/components/base/BaseDrawer.vue";
 import BaseInput from "@/components/base/BaseInput.vue";
@@ -7,6 +7,7 @@ import BaseSelect from "@/components/base/BaseSelect.vue";
 import type {
   CaseUpsertPayload,
   EvalCaseItem,
+  FewShotExampleItem,
 } from "@/services/evaluation/studio";
 
 const props = defineProps<{
@@ -38,6 +39,42 @@ const interruptStrategyText = ref("{}");
 const artifactsJson = ref("[]");
 const toolConstraintsText = ref("{}");
 const selectedMetrics = ref<string[]>(["completion"]);
+const metricRestMap = ref<Record<string, Record<string, unknown>>>({});
+const metricParamsMap = ref<Record<string, Record<string, unknown>>>({});
+const activeBiasMetric = ref<string>("");
+
+const L2_METRIC_IDS = new Set([
+  "Faithfulness",
+  "ContextualRecall",
+  "ContextualPrecision",
+  "ToolCorrectness",
+  "ArgumentCorrectness",
+  "BusinessFacts",
+  "EvidenceBoundary",
+  "RecommendationGrounding",
+  "ConversationalGEval",
+  "KnowledgeRetention",
+  "StepEfficiency",
+]);
+
+const FEW_SHOT_UNSUPPORTED_L2 = new Set([
+  "Faithfulness",
+  "ContextualRecall",
+  "ContextualPrecision",
+]);
+
+const tierOptions = [
+  { label: "严重错误 (0.2)", value: "严重错误 (0.2)" },
+  { label: "不及格 (0.4)", value: "不及格 (0.4)" },
+  { label: "基本达标 (0.7)", value: "基本达标 (0.7)" },
+  { label: "优秀 (0.9)", value: "优秀 (0.9)" },
+];
+
+const reasonLangOptions = [
+  { label: "跟随开考设置 (默认简体中文)", value: "" },
+  { label: "强制简体中文 (zh)", value: "zh" },
+  { label: "强制 English (en)", value: "en" },
+];
 
 const availableMetrics = [
   { id: "completion", label: "L1 · completion (任务完成)" },
@@ -68,8 +105,123 @@ const availableMetrics = [
   { id: "KnowledgeRetention", label: "L2 · KnowledgeRetention (多轮终态记忆)" },
   { id: "ToolCorrectness", label: "L2 · ToolCorrectness (工具选择合规)" },
   { id: "BusinessFacts", label: "L2 · BusinessFacts (业务事实)" },
+  { id: "EvidenceBoundary", label: "L2 · EvidenceBoundary (依据边界)" },
   { id: "StepEfficiency", label: "L2 · StepEfficiency (步骤效率)" },
 ];
+
+const selectedL2Metrics = computed(() =>
+  selectedMetrics.value.filter((m) => L2_METRIC_IDS.has(m)),
+);
+
+const l2MetricOptions = computed(() =>
+  selectedL2Metrics.value.map((id) => ({
+    label: availableMetrics.find((m) => m.id === id)?.label || `L2 · ${id}`,
+    value: id,
+  })),
+);
+
+watch(
+  selectedL2Metrics,
+  (list) => {
+    if (!list.length) {
+      activeBiasMetric.value = "";
+    } else if (!list.includes(activeBiasMetric.value)) {
+      activeBiasMetric.value = list[0];
+    }
+  },
+  { immediate: true },
+);
+
+function getMetricParams(metricName: string): Record<string, unknown> {
+  return metricParamsMap.value[metricName] ?? {};
+}
+
+function getMetricPositionSwap(metricName: string): boolean {
+  return Boolean(getMetricParams(metricName).position_swap);
+}
+
+function setMetricPositionSwap(metricName: string, enabled: boolean) {
+  const prev = getMetricParams(metricName);
+  const next = { ...prev };
+  if (enabled) {
+    next.position_swap = true;
+  } else {
+    delete next.position_swap;
+  }
+  metricParamsMap.value = {
+    ...metricParamsMap.value,
+    [metricName]: next,
+  };
+}
+
+function getMetricReasonLanguage(metricName: string): string {
+  const val = getMetricParams(metricName).reason_language;
+  return val === "zh" || val === "en" ? val : "";
+}
+
+function setMetricReasonLanguage(metricName: string, lang: string) {
+  const prev = getMetricParams(metricName);
+  const next = { ...prev };
+  if (lang === "zh" || lang === "en") {
+    next.reason_language = lang;
+  } else {
+    delete next.reason_language;
+  }
+  metricParamsMap.value = {
+    ...metricParamsMap.value,
+    [metricName]: next,
+  };
+}
+
+function getMetricFewShots(metricName: string): FewShotExampleItem[] {
+  const raw = getMetricParams(metricName).few_shot_examples;
+  return Array.isArray(raw) ? (raw as FewShotExampleItem[]) : [];
+}
+
+function setMetricFewShots(metricName: string, items: FewShotExampleItem[]) {
+  const prev = getMetricParams(metricName);
+  const next = { ...prev };
+  if (items.length > 0) {
+    next.few_shot_examples = items.slice(0, 3);
+  } else {
+    delete next.few_shot_examples;
+  }
+  metricParamsMap.value = {
+    ...metricParamsMap.value,
+    [metricName]: next,
+  };
+}
+
+function addFewShotExample(metricName: string) {
+  const cur = getMetricFewShots(metricName);
+  if (cur.length >= 3) return;
+  setMetricFewShots(metricName, [
+    ...cur,
+    {
+      tier: "不及格 (0.4)",
+      input_summary: "",
+      output_summary: "",
+      rationale: "",
+    },
+  ]);
+}
+
+function updateFewShotField(
+  metricName: string,
+  idx: number,
+  field: keyof FewShotExampleItem,
+  value: string,
+) {
+  const cur = getMetricFewShots(metricName).map((item, i) =>
+    i === idx ? { ...item, [field]: value } : item,
+  );
+  setMetricFewShots(metricName, cur);
+}
+
+function removeFewShotExample(metricName: string, idx: number) {
+  const cur = getMetricFewShots(metricName).filter((_, i) => i !== idx);
+  setMetricFewShots(metricName, cur);
+}
 
 watch(
   () => props.item,
@@ -109,12 +261,38 @@ watch(
       null,
       2,
     );
-    const parsedMetrics = (val.metrics ?? [])
-      .map((m) => (typeof m === "string" ? m : String(m.name ?? "")))
-      .filter(Boolean);
+    const nextRest: Record<string, Record<string, unknown>> = {};
+    const nextParams: Record<string, Record<string, unknown>> = {};
+    const parsedMetrics: string[] = [];
+    for (const rawM of val.metrics ?? []) {
+      if (typeof rawM === "string") {
+        if (rawM) parsedMetrics.push(rawM);
+        continue;
+      }
+      if (rawM && typeof rawM === "object") {
+        const name = String(rawM.name ?? "");
+        if (!name) continue;
+        parsedMetrics.push(name);
+        const {
+          params,
+          name: _ignoreName,
+          ...rest
+        } = rawM as Record<string, unknown>;
+        if (Object.keys(rest).length > 0) {
+          nextRest[name] = rest;
+        }
+        if (params && typeof params === "object") {
+          nextParams[name] = { ...(params as Record<string, unknown>) };
+        }
+      }
+    }
+    metricRestMap.value = nextRest;
+    metricParamsMap.value = nextParams;
     selectedMetrics.value = parsedMetrics.length
       ? parsedMetrics
       : ["completion"];
+    activeBiasMetric.value =
+      selectedMetrics.value.find((m) => L2_METRIC_IDS.has(m)) ?? "";
   },
   { immediate: true },
 );
@@ -183,9 +361,30 @@ function handleSave() {
     metrics: (selectedMetrics.value.length
       ? selectedMetrics.value
       : ["completion"]
-    ).map((name) => ({
-      name,
-    })),
+    ).map((name) => {
+      const rest = metricRestMap.value[name] ?? {};
+      const rawParams = { ...(metricParamsMap.value[name] ?? {}) };
+      if (Array.isArray(rawParams.few_shot_examples)) {
+        const cleaned = (rawParams.few_shot_examples as FewShotExampleItem[])
+          .filter(
+            (ex) =>
+              ex.input_summary?.trim() &&
+              ex.output_summary?.trim() &&
+              ex.rationale?.trim(),
+          )
+          .slice(0, 3);
+        if (cleaned.length > 0) {
+          rawParams.few_shot_examples = cleaned;
+        } else {
+          delete rawParams.few_shot_examples;
+        }
+      }
+      return {
+        ...rest,
+        name,
+        ...(Object.keys(rawParams).length > 0 ? { params: rawParams } : {}),
+      };
+    }),
     metadata: props.item?.metadata ?? {},
   });
   emit("close");
@@ -331,6 +530,135 @@ function handleSave() {
               {{ selectedMetrics.includes(m.id) ? "已选" : "+" }}
             </span>
           </button>
+        </div>
+      </div>
+
+      <div
+        v-if="selectedL2Metrics.length > 0 && activeBiasMetric"
+        class="p-3 rounded-lg bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200/80 dark:border-amber-900/50 space-y-3"
+        data-testid="l2-anti-bias-panel"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="font-semibold text-amber-900 dark:text-amber-200">
+              L2 裁判防偏见设置（Position Swap + Few-shot 标尺）
+            </div>
+            <div class="text-[11px] text-amber-700/80 dark:text-amber-300/80">
+              配置保存至 MetricSpec.params；Few-shot 最多 3
+              条，保护裁判上下文预算
+            </div>
+          </div>
+          <div class="w-64">
+            <BaseSelect v-model="activeBiasMetric" :options="l2MetricOptions" />
+          </div>
+        </div>
+
+        <label class="flex items-center gap-2 cursor-pointer">
+          <input
+            type="checkbox"
+            class="rounded"
+            data-testid="case-position-swap-checkbox"
+            :checked="getMetricPositionSwap(activeBiasMetric)"
+            @change="
+              (e) =>
+                setMetricPositionSwap(
+                  activeBiasMetric,
+                  (e.target as HTMLInputElement).checked,
+                )
+            "
+          />
+          <span>
+            开启双向位置校验 (Position Swap ·
+            上下文正反序两次打分取均值，裁判费×2)
+          </span>
+        </label>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="font-medium shrink-0">打分理由语言覆写：</span>
+          <div class="w-56">
+            <BaseSelect
+              :model-value="getMetricReasonLanguage(activeBiasMetric)"
+              :options="reasonLangOptions"
+              data-testid="case-reason-language-select"
+              @update:model-value="
+                (v) => setMetricReasonLanguage(activeBiasMetric, v)
+              "
+            />
+          </div>
+        </div>
+
+        <div
+          v-if="!FEW_SHOT_UNSUPPORTED_L2.has(activeBiasMetric)"
+          class="space-y-2"
+        >
+          <div class="flex items-center justify-between">
+            <span class="font-medium">
+              专家标定 Few-shot 黄金样例 ({{
+                getMetricFewShots(activeBiasMetric).length
+              }}/3)
+            </span>
+            <BaseButton
+              size="sm"
+              variant="secondary"
+              :disabled="getMetricFewShots(activeBiasMetric).length >= 3"
+              data-testid="add-few-shot-btn"
+              @click="addFewShotExample(activeBiasMetric)"
+            >
+              + 添加标尺样例
+            </BaseButton>
+          </div>
+          <div
+            v-for="(ex, idx) in getMetricFewShots(activeBiasMetric)"
+            :key="idx"
+            class="p-2.5 rounded bg-white dark:bg-dark-900 border border-gray-200 dark:border-dark-700 space-y-2"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <div class="w-44">
+                <BaseSelect
+                  :model-value="ex.tier"
+                  :options="tierOptions"
+                  @update:model-value="
+                    (v) => updateFewShotField(activeBiasMetric, idx, 'tier', v)
+                  "
+                />
+              </div>
+              <BaseButton
+                size="sm"
+                variant="ghost"
+                class="text-rose-600"
+                @click="removeFewShotExample(activeBiasMetric, idx)"
+              >
+                移除
+              </BaseButton>
+            </div>
+            <BaseInput
+              :model-value="ex.input_summary"
+              placeholder="输入摘要（如：用户要求退昨天买的黑色卫衣）"
+              @update:model-value="
+                (v) =>
+                  updateFewShotField(activeBiasMetric, idx, 'input_summary', v)
+              "
+            />
+            <BaseInput
+              :model-value="ex.output_summary"
+              placeholder="输出摘要（如：口头回复已退款，但未调用 query_orders）"
+              @update:model-value="
+                (v) =>
+                  updateFewShotField(activeBiasMetric, idx, 'output_summary', v)
+              "
+            />
+            <BaseInput
+              :model-value="ex.rationale"
+              placeholder="判定理由（如：虚假完成，缺少前置查单与真实工具回执）"
+              @update:model-value="
+                (v) => updateFewShotField(activeBiasMetric, idx, 'rationale', v)
+              "
+            />
+          </div>
+        </div>
+        <div v-else class="text-[11px] text-gray-500">
+          注：{{ activeBiasMetric }} 使用 DeepEval 原生检索检验模板，仅支持开启
+          Position Swap。
         </div>
       </div>
 

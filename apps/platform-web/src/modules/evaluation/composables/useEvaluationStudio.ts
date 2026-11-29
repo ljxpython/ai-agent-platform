@@ -20,6 +20,7 @@ import {
   listRuns,
   listSuites,
   previewPatrolCron,
+  promoteFewShotExample,
   publishSuiteVersion,
   setSandboxFlag,
   submitHumanReview,
@@ -163,7 +164,9 @@ export function useEvaluationStudio(projectId: Ref<string>) {
         (c) => c.case_key === saved.case_key,
       );
       if (idx >= 0) {
-        suiteCases.value[idx] = saved;
+        suiteCases.value = suiteCases.value.map((c) =>
+          c.case_key === saved.case_key ? saved : c,
+        );
       } else {
         suiteCases.value = [...suiteCases.value, saved];
       }
@@ -329,6 +332,31 @@ export function useEvaluationStudio(projectId: Ref<string>) {
     });
   }
 
+  async function promoteFewShot(
+    runCaseId: string,
+    metricName: string,
+    tier: string,
+    rationale: string,
+  ) {
+    return runSafely("沉淀为 L2 Few-shot 标尺", async () => {
+      const res = await promoteFewShotExample(projectId.value, runCaseId, {
+        metric_name: metricName,
+        tier,
+        rationale,
+      });
+      const idx = suiteCases.value.findIndex(
+        (c) => c.case_key === res.case.case_key,
+      );
+      if (idx >= 0) {
+        suiteCases.value = suiteCases.value.map((c) =>
+          c.case_key === res.case.case_key ? res.case : c,
+        );
+      }
+      notice.value = `已沉淀至「${res.case_key}」的 ${res.metric_name} 标尺（共 ${res.examples_count} 条，冻结发布新版本后生效）。`;
+      return res;
+    });
+  }
+
   async function addPatrol(payload: PatrolCreatePayload) {
     return runSafely("创建定时巡检", async () => {
       const created = await createPatrol(projectId.value, payload);
@@ -434,6 +462,7 @@ export function useEvaluationStudio(projectId: Ref<string>) {
     fetchRunLogs,
     loadComparison,
     reviewCase,
+    promoteFewShot,
     addPatrol,
     editPatrol,
     removePatrol,

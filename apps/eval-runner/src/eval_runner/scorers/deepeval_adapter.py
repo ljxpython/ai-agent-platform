@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from eval_runner.domain.contracts import Case, Evidence, MetricResult
+from eval_runner.domain.contracts import Case, Evidence, MetricResult, parse_few_shot_examples
 from eval_runner.scorers.judge import PlatformJudgeLLM
 
 DEEPEVAL_METRICS = {
@@ -68,7 +68,29 @@ def _format_tool_trace(evidence: Evidence) -> str:
     return json.dumps(compact, ensure_ascii=False)
 
 
-def _build_criteria(spec_name: str, base_criteria: str, case: Case, evidence: Evidence) -> str:
+def _format_few_shot_anchor(params: dict[str, Any] | None) -> str:
+    examples = parse_few_shot_examples((params or {}).get("few_shot_examples"), limit=3)
+    if not examples:
+        return ""
+    lines = ["[专家标定参考样例（Few-shot Anchor，最多 3 条）]"]
+    for idx, ex in enumerate(examples, 1):
+        lines.append(
+            f"样例 {idx}（标尺={ex.tier}）\n"
+            f"- 输入摘要：{ex.input_summary}\n"
+            f"- 输出摘要：{ex.output_summary}\n"
+            f"- 判定理由：{ex.rationale}"
+        )
+    return "\n".join(lines)
+
+
+def _build_criteria(
+    spec_name: str,
+    base_criteria: str,
+    case: Case,
+    evidence: Evidence,
+    params: dict[str, Any] | None = None,
+    reason_language: str = "zh",
+) -> str:
     parts = [base_criteria or f"Evaluate {spec_name} strictly based on observed facts."]
     if case.business_rules:
         parts.append("核心业务规则：\n- " + "\n- ".join(case.business_rules[:8]))
@@ -82,7 +104,14 @@ def _build_criteria(spec_name: str, base_criteria: str, case: Case, evidence: Ev
         tr = _format_transcript(evidence)
         if tr:
             parts.append(f"完整多轮对话与中断轨迹：\n{tr}")
+    few_shot_block = _format_few_shot_anchor(params)
+    if few_shot_block:
+        parts.append(few_shot_block)
     parts.append(_FOUR_TIER_ANCHOR)
+    if reason_language == "zh":
+        parts.append(
+            "语言要求：最终输出中的 reason 评判理由必须使用简体中文撰写（工具名、文件路径、参数名和指标名保留原文）。"
+        )
     return "\n\n".join(parts)
 
 
@@ -110,7 +139,12 @@ def evaluate_l2_deepeval(
 
         def __init__(self, inner: PlatformJudgeLLM):
             self._inner = inner
+            lang = str(getattr(inner, "reason_language", "zh") or "zh")
+            self._reason_language = lang if lang in {"zh", "en"} else "zh"
             super().__init__(model=inner.get_model_name())
+
+        def set_reason_language(self, lang: str) -> None:
+            self._reason_language = lang if lang in {"zh", "en"} else "zh"
 
         def load_model(self):
             return self._inner
@@ -119,13 +153,23 @@ def evaluate_l2_deepeval(
             return self._inner.get_model_name()
 
         def generate(self, prompt: str, schema: Any = None) -> Any:
-            raw = self._inner.generate(prompt, schema=schema)
+            try:
+                raw = self._inner.generate(
+                    prompt, schema=schema, reason_language=self._reason_language
+                )
+            except TypeError:
+                raw = self._inner.generate(prompt, schema=schema)
             if schema is not None and hasattr(schema, "model_validate_json"):
                 return schema.model_validate_json(raw)
             return raw
 
         async def a_generate(self, prompt: str, schema: Any = None) -> Any:
-            raw = await self._inner.a_generate(prompt, schema=schema)
+            try:
+                raw = await self._inner.a_generate(
+                    prompt, schema=schema, reason_language=self._reason_language
+                )
+            except TypeError:
+                raw = await self._inner.a_generate(prompt, schema=schema)
             if schema is not None and hasattr(schema, "model_validate_json"):
                 return schema.model_validate_json(raw)
             return raw
@@ -156,7 +200,12 @@ def evaluate_l2_deepeval(
         context=whitebox_context or None,
     )
 
+    base_reason_lang = str(getattr(judge, "reason_language", "zh") or "zh")
     for spec in requested:
+        spec_lang = str(spec.params.get("reason_language") or base_reason_lang)
+        if spec_lang not in {"zh", "en"}:
+            spec_lang = "zh"
+        judge_model.set_reason_language(spec_lang)
         if spec.name in {"Faithfulness", "ContextualRecall", "ContextualPrecision"} and (
             evidence.contexts_state != "recorded" or not evidence.retrieved_contexts
         ):
@@ -178,7 +227,14 @@ def evaluate_l2_deepeval(
         elif spec.name == "ContextualPrecision":
             metric = ContextualPrecisionMetric(threshold=spec.threshold, model=judge_model)
         else:
-            criteria = _build_criteria(spec.name, spec.criteria, case, evidence)
+            criteria = _build_criteria(
+                spec.name,
+                spec.criteria,
+                case,
+                evidence,
+                params=spec.params,
+                reason_language=spec_lang,
+            )
             eval_params = [
                 LLMTestCaseParams.INPUT,
                 LLMTestCaseParams.ACTUAL_OUTPUT,
@@ -196,20 +252,25 @@ def evaluate_l2_deepeval(
             )
 
         metric.measure(test_case)
-        score = float(getattr(metric, "score", 0.0) or 0.0)
+        score_forward = float(getattr(metric, "score", 0.0) or 0.0)
+        score = score_forward
         reason = str(getattr(metric, "reason", "") or "")
-        if spec.params.get("position_swap") and whitebox_context and len(whitebox_context) > 1:
+        can_swap = len(whitebox_context) > 1 or len(evidence.retrieved_contexts) > 1
+        if bool(spec.params.get("position_swap")) and can_swap:
             swapped_case = LLMTestCase(
                 input=user_input,
                 actual_output=evidence.final_answer,
                 expected_output=expected_output or None,
                 retrieval_context=list(reversed(evidence.retrieved_contexts)) or None,
-                context=list(reversed(whitebox_context)),
+                context=list(reversed(whitebox_context)) or None,
             )
             metric.measure(swapped_case)
             score_swapped = float(getattr(metric, "score", 0.0) or 0.0)
-            score = round((score + score_swapped) / 2.0, 4)
-            reason = f"{reason} [PositionSwap={score_swapped:.2f}]"
+            score = round((score_forward + score_swapped) / 2.0, 4)
+            reason = (
+                f"{reason} [PositionSwap: Forward={score_forward:.2f}, "
+                f"Swapped={score_swapped:.2f}, Avg={score:.2f}]"
+            ).strip()
         passed = bool(score >= spec.threshold)
         results.append(
             MetricResult(

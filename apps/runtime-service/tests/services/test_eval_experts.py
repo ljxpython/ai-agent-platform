@@ -109,3 +109,59 @@ def test_copilot_skills_and_upload_path_guard():
     assert graph_capabilities("eval_copilot")["files"] is True
     assert "read_file" in graph_tools("eval_copilot")
     assert "write_file" in graph_tools("eval_copilot")
+    assert "position_swap" in read_skill_content("case-v3-schema")
+    assert "few_shot_examples" in read_skill_content("metrics-and-anti-pitfalls")
+
+
+def test_copilot_validates_l2_anti_bias_metric_params():
+    ok = validate_case_draft(
+        {
+            "case_key": "COP-BIAS-OK",
+            "turns": [{"role": "user", "content": "核实订单"}],
+            "metrics": [
+                {"name": "completion"},
+                {
+                    "name": "BusinessFacts",
+                    "params": {
+                        "position_swap": True,
+                        "few_shot_examples": [
+                            {
+                                "tier": "不及格 (0.4)",
+                                "input_summary": "核实订单",
+                                "output_summary": "未查单直接回复",
+                                "rationale": "缺少查单证据",
+                            }
+                        ],
+                    },
+                },
+            ],
+        }
+    )
+    assert ok["valid"] is True
+
+    too_many = validate_case_draft(
+        {
+            "case_key": "COP-BIAS-BAD",
+            "turns": [{"role": "user", "content": "核实订单"}],
+            "metrics": [
+                {
+                    "name": "BusinessFacts",
+                    "params": {
+                        "position_swap": "yes",
+                        "few_shot_examples": [
+                            {
+                                "tier": "t",
+                                "input_summary": "i",
+                                "output_summary": "o",
+                                "rationale": f"r{n}",
+                            }
+                            for n in range(4)
+                        ],
+                    },
+                }
+            ],
+        }
+    )
+    assert too_many["valid"] is False
+    assert "invalid_position_swap_type:BusinessFacts" in too_many["errors"]
+    assert "too_many_few_shot_examples:BusinessFacts:max_3" in too_many["errors"]

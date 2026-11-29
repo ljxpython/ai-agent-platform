@@ -1,6 +1,6 @@
 # 独立评测中台迁移与平台原生化改造方案
 
-> 启动日期：2026-11-28｜当前状态：**部分完成（partial：专题 01–11 核心能力均已交付并通过本地全栈 `/browser` 验收，其中专题 11 AI 诊断分析师升级与真实链路清洗方案已全栈落地；`Task 6.5` 剩余 7 题 `v3-golden` 与远端沙箱待续）**
+> 启动日期：2026-11-28｜当前状态：**部分完成（partial：专题 01–11 核心能力均已交付并通过本地全栈 `/browser` 验收，其中专题 11 AI 诊断分析师升级与真实链路清洗方案已全栈落地；远端 Docker 沙箱已跑通，RAG 实景评测明确归属 RAG 知识库侧，当前剩余 `PlanReview` 实景补跑及白皮书对齐缺口如 CI 门禁 / L3 Kappa 聚合 / `holdout` 隔离等，详见[专题 06 第 6 节](06-metric-reliability-and-migration-gap-audit.md#6-对照白皮书的裁判防偏见机制与后续演进缺口2026-11-29-盘点)）**
 > 文档模式：多专题方案（按业务架构、代码迁移、并发引擎、指标体系、前端与验证、二阶段审计、三阶段出题专家、四阶段指定用例打擂、五阶段任务大厅优化、六阶段定时巡检及七阶段 AI 诊断分析师升级拆分为 11 篇专题，不另建全局 `plan.md` / `tasks.md` / `verification.md`）。
 
 ## 1. 业务背景与要解决的问题
@@ -53,6 +53,7 @@
 | **09** | [打擂任务大厅深度优化（结果删除、同评测集历史对比与实时进度日志）](09-task-hall-optimization.md) | 评测结果安全删除、同评测集历史多维指标趋势与对照矩阵、进行中任务队列/Case 状态看板与终端级实时日志流（Task 9.1–9.5） | **已完成（done：数据库迁移 `20261128_0017`、控制面删除/日志增量接口、`eval-runner` 实时进度与日志发射、前端三端改造及真实 `/browser` 全链路验收通过，未部署生产）** | `platform-web`、`platform-api`、`apps/eval-runner` |
 | **10** | [定时巡检调度、退化基线门禁与平台告警闭环](10-scheduled-patrol-and-alerting.md) | `eval_patrol_schedules` 模型补齐、`eval-runner` 轻量 Cron 调度与 `Forbid` 防重入、绝对/相对退化判定、复用 `notifications` 站内信与飞书卡片、前端「定时巡检」Tab（Task 10.1–10.4） | **已完成（done：数据库迁移 `20261128_0018`、控制面 CRUD/trigger/cron-preview 与 HMAC 调度告警桥、`eval-runner` 周期领锁与基线对比、前端「定时巡检」Tab 及两轮 `/browser` 实测与 9 张截图留存全部通过，未部署生产）** | `platform-api`、`apps/eval-runner`、`platform-web` |
 | **11** | [AI 诊断分析师能力升级、真实链路日志清洗与优化指导方案](11-eval-diagnosis-skills-and-trace-analysis.md) | 为 `eval_diagnosis` 补齐 6 篇优化知识 Skills、后端 `TraceLogCleaner` 真实 MLflow Span/Loki 日志脱敏清洗与瀑布流引擎、全局聚类/PK对比/只读核对 11 项工具及前端多入口协同讨论（Task 11.1–11.6） | **已完成（done：三端编码、单测/类型/构建及三轮 `/browser` 全链路真实问答复验与 5 张关键步骤截图全部通过，未部署生产）** | `platform-api`、`runtime-service`、`platform-web` |
+| **12** | [L2 裁判防偏见配置化（Position Swap + Few-shot 标尺闭环）](12-l2-anti-bias-configuration.md) | 零迁移复用 `MetricSpec.params` 与 `target_snapshot_json`，落地单题/全局 `Position Swap`、轻量 `Few-shot` 标尺注入与 L3 一键沉淀闭环（Task 12.1–12.4） | **已完成（done：三端编码、单测/类型/构建及 `/browser` 真机全链路实测与 5 张关键截图全部通过，未部署生产）** | `apps/eval-runner`、`platform-api`、`platform-web` |
 
 ---
 
@@ -71,4 +72,4 @@
 7. **前端工程载体与规范**：直接在 `apps/platform-web` 以 Vue 3 + ECharts 6 原生重构（放弃 iframe 与旧 MLflow 壳层），功能交互对齐 LightRAG 并融合 Agent 特性，视觉组件严格遵循 `platform-web` 控制面与视觉基线规范。
 8. **指定用例局部评测机制**：支持在考题列表通过复选框勾选指定用例集合（`case_keys`），发起单配置开考或多模型矩阵打擂。未勾选时自动回退为全量考题执行；已选考题自动与所选冻结题库求交集；Readiness 预检针对性豁免未选用例的能力冲突。
 
-> **当前阶段事实说明**：一阶段与二阶段 `Task 6.1–6.4` 代码已合推 `main`（`62063827`），架构深潜文档已沉淀于 [docs/architecture/08-evaluation-platform/](../../architecture/08-evaluation-platform/README.md)；**三阶段 [专题 07（Task 7.1–7.5）](07-eval-copilot-skills-and-authoring-agent.md) 已完成全部开发、单测与真实全栈 `/browser` E2E 闭环验证（未提交 Git）**。剩余 `v3-golden` 7 题（RAG/PlanReview）与定时巡检 Cron 待后续窗口补完。
+> **当前阶段事实说明**：一阶段与二阶段 `Task 6.1–6.4` 代码已合推 `main`（`62063827`），架构深潜文档已沉淀于 [docs/architecture/08-evaluation-platform/](../../architecture/08-evaluation-platform/README.md)（含 [08-04 裁判防偏见校准、PlanReview 实操与演进路线图](../../architecture/08-evaluation-platform/04-judge-calibration-plan-review-and-roadmap.md)）；专题 07–11 均已完成开发与本地 `/browser` 全链路验收（专题 09–11 待择机部署生产）。远端 Docker 沙箱已跑通，RAG 实景评测归属知识库侧；剩余 `PlanReview` 实景补跑、局部重跑汇总修复与白皮书工程缺口清单见 [专题 06 第 6 节](06-metric-reliability-and-migration-gap-audit.md#6-对照白皮书的裁判防偏见机制与后续演进缺口2026-11-29-盘点)。

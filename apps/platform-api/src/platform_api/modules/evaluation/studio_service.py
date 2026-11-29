@@ -123,6 +123,16 @@ def _serialize_run(row: EvalRun) -> dict[str, Any]:
         "mode": row.mode,
         "concurrency": row.concurrency,
         "repeat_k": row.repeat_k,
+        "judge_position_swap": bool(
+            isinstance(row.target_snapshot_json, dict)
+            and row.target_snapshot_json.get("judge_position_swap")
+        ),
+        "judge_reason_language": (
+            "en"
+            if isinstance(row.target_snapshot_json, dict)
+            and row.target_snapshot_json.get("judge_reason_language") == "en"
+            else "zh"
+        ),
         "status": row.status,
         "gate_exit_code": row.gate_exit_code,
         "summary_metrics": row.summary_metrics_json,
@@ -964,6 +974,118 @@ def submit_human_review(
         }
 
 
+def promote_few_shot_example(
+    factory, *, project_id: str, run_case_id: str, body
+) -> dict[str, Any]:
+    """Append a human-calibrated Few-shot anchor example to the draft EvalCase metric."""
+    with session_scope(factory) as session:
+        rc = session.get(EvalRunCase, run_case_id)
+        if rc is None:
+            raise NotFoundError(
+                code="eval_run_case_not_found", message="运行用例不存在。"
+            )
+        run = session.get(EvalRun, rc.run_id)
+        if run is None or run.owner_project_id != project_id:
+            raise NotFoundError(
+                code="eval_run_case_not_found", message="运行用例不存在。"
+            )
+        case_row = session.scalars(
+            select(EvalCase).where(
+                EvalCase.suite_id == run.suite_id,
+                EvalCase.case_key == rc.case_key,
+            )
+        ).first()
+        if case_row is None:
+            raise NotFoundError(
+                code="eval_case_not_found", message="草稿用例不存在或已被删除。"
+            )
+
+        res_dict = rc.results_json if isinstance(rc.results_json, dict) else {}
+        transcript = (
+            res_dict.get("transcript")
+            if isinstance(res_dict.get("transcript"), list)
+            else []
+        )
+        first_user_msg = ""
+        for t in transcript:
+            if isinstance(t, dict) and t.get("role") == "user":
+                first_user_msg = str(t.get("content") or "").strip()
+                if first_user_msg:
+                    break
+        if (
+            not first_user_msg
+            and isinstance(case_row.turns_json, list)
+            and case_row.turns_json
+        ):
+            first_turn = case_row.turns_json[0]
+            if isinstance(first_turn, dict):
+                first_user_msg = str(first_turn.get("content") or "").strip()
+        if not first_user_msg and isinstance(case_row.simulation_json, dict):
+            first_user_msg = str(case_row.simulation_json.get("goal") or "").strip()
+
+        input_summary = (body.input_summary or first_user_msg or rc.case_key).strip()[
+            :500
+        ]
+        output_summary = (
+            body.output_summary
+            or str(res_dict.get("final_answer") or "")
+            or "(无正文输出)"
+        ).strip()[:500]
+        new_example = {
+            "tier": body.tier.strip()[:64],
+            "input_summary": input_summary,
+            "output_summary": output_summary,
+            "rationale": body.rationale.strip()[:500],
+        }
+
+        updated_metrics: list[dict[str, Any]] = []
+        matched = False
+        existing_examples: list[dict[str, Any]] = []
+        for raw_m in list(case_row.metrics_json or []):
+            if isinstance(raw_m, str):
+                item: dict[str, Any] = {"name": raw_m}
+            elif isinstance(raw_m, dict):
+                item = dict(raw_m)
+            else:
+                continue
+            if item.get("name") == body.metric_name and not matched:
+                matched = True
+                params = dict(item.get("params") or {})
+                cur_list = [
+                    dict(x)
+                    for x in (params.get("few_shot_examples") or [])
+                    if isinstance(x, dict)
+                ]
+                deduped = [
+                    x
+                    for x in cur_list
+                    if x.get("rationale") != new_example["rationale"]
+                ]
+                deduped.append(new_example)
+                existing_examples = deduped[-3:]
+                params["few_shot_examples"] = existing_examples
+                item["params"] = params
+            updated_metrics.append(item)
+
+        if not matched:
+            existing_examples = [new_example]
+            updated_metrics.append(
+                {
+                    "name": body.metric_name,
+                    "params": {"few_shot_examples": existing_examples},
+                }
+            )
+
+        case_row.metrics_json = updated_metrics
+        session.flush()
+        return {
+            "case_key": case_row.case_key,
+            "metric_name": body.metric_name,
+            "examples_count": len(existing_examples),
+            "case": _serialize_case(case_row),
+        }
+
+
 def set_sandbox_flag(
     factory, *, project_id: str, actor_id: str, is_sandbox: bool
 ) -> dict[str, Any]:
@@ -993,6 +1115,8 @@ def create_patrol(factory, *, project_id: str, actor_id: str, body) -> dict[str,
     return patrol_service.create_patrol(
         factory, project_id=project_id, actor_id=actor_id, body=body
     )
+
+
 def _paginate_diagnosis_payload(
     ref: str, payload: Any, *, offset: int = 0, limit: int = 14000
 ) -> dict[str, Any]:
@@ -1485,6 +1609,43 @@ def validate_copilot_case_draft(
         unknown_metrics = [m for m in metric_names if m not in COPILOT_KNOWN_METRICS]
         if unknown_metrics:
             errors.append(f"unsupported_metrics:{','.join(unknown_metrics)}")
+        for raw_m in metrics_raw:
+            if not isinstance(raw_m, dict):
+                continue
+            m_name = str(raw_m.get("name") or "").strip()
+            params = raw_m.get("params")
+            if params is None:
+                continue
+            if not isinstance(params, dict):
+                errors.append(f"metric_params_must_be_object:{m_name}")
+                continue
+            if "position_swap" in params and not isinstance(
+                params["position_swap"], bool
+            ):
+                errors.append(f"invalid_position_swap_type:{m_name}")
+            if "reason_language" in params and params["reason_language"] not in {
+                "zh",
+                "en",
+            }:
+                errors.append(f"invalid_reason_language:{m_name}")
+            if "few_shot_examples" in params:
+                examples = params["few_shot_examples"]
+                if not isinstance(examples, list):
+                    errors.append(f"invalid_few_shot_examples:{m_name}")
+                elif len(examples) > 3:
+                    errors.append(f"too_many_few_shot_examples:{m_name}:max_3")
+                else:
+                    for idx, ex in enumerate(examples):
+                        if not isinstance(ex, dict) or not all(
+                            str(ex.get(k) or "").strip()
+                            for k in (
+                                "tier",
+                                "input_summary",
+                                "output_summary",
+                                "rationale",
+                            )
+                        ):
+                            errors.append(f"incomplete_few_shot_example:{m_name}:{idx}")
 
     exp = data.get("expectations") if isinstance(data.get("expectations"), dict) else {}
     arts = exp.get("artifacts")
@@ -1715,11 +1876,13 @@ def copilot_save_cases(
         if suite is None or suite.owner_project_id != project_id:
             raise NotFoundError(code="eval_suite_not_found", message="评测集不存在。")
         graph_id = suite.default_graph_id
-        existing_keys = set(
-            session.scalars(
-                select(EvalCase.case_key).where(EvalCase.suite_id == suite_id)
-            ).all()
-        )
+        existing_cases = session.scalars(
+            select(EvalCase).where(EvalCase.suite_id == suite_id)
+        ).all()
+        existing_keys = {row.case_key for row in existing_cases}
+        existing_metrics_by_key = {
+            row.case_key: list(row.metrics_json or []) for row in existing_cases
+        }
 
     normalized_bodies: list[CaseUpsert] = []
     validation_errors: list[str] = []
@@ -1764,6 +1927,26 @@ def copilot_save_cases(
     for body in normalized_bodies:
         if body.case_key in existing_keys:
             updated.append(body.case_key)
+            existing_map: dict[str, dict[str, Any]] = {}
+            for em in existing_metrics_by_key.get(body.case_key, []):
+                if isinstance(em, dict) and em.get("name"):
+                    existing_map[str(em["name"])] = dict(em)
+            merged_metrics: list[dict[str, Any] | str] = []
+            for inc in body.metrics:
+                if isinstance(inc, str):
+                    merged_metrics.append(existing_map.get(inc, inc))
+                elif isinstance(inc, dict):
+                    m_name = str(inc.get("name") or "")
+                    prev = existing_map.get(m_name)
+                    if prev:
+                        merged_item = dict(prev)
+                        merged_item.update(inc)
+                        if "params" not in inc and "params" in prev:
+                            merged_item["params"] = dict(prev["params"])
+                        merged_metrics.append(merged_item)
+                    else:
+                        merged_metrics.append(inc)
+            body = body.model_copy(update={"metrics": merged_metrics})
         else:
             created.append(body.case_key)
         saved_items.append(

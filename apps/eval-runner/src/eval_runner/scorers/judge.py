@@ -76,10 +76,12 @@ class PlatformJudgeLLM:
         budget: JudgeBudget | None = None,
         disable_thinking: bool = True,
         timeout: float = 60.0,
+        reason_language: str = "zh",
     ):
         self.connection = connection
         self.model_name = connection.model
         self.budget = budget or JudgeBudget()
+        self.reason_language = reason_language if reason_language in {"zh", "en"} else "zh"
         self.client = OpenAI(
             base_url=connection.base_url,
             api_key=connection.api_key,
@@ -98,13 +100,29 @@ class PlatformJudgeLLM:
     def load_model(self) -> OpenAI:
         return self.client
 
-    def generate(self, prompt: str, schema: Any = None) -> str:
+    def generate(
+        self,
+        prompt: str,
+        schema: Any = None,
+        reason_language: str | None = None,
+    ) -> str:
         self.budget.reserve()
         full_prompt = prompt
+        lang = (
+            reason_language
+            if reason_language in {"zh", "en"}
+            else self.reason_language
+        )
         if schema is not None and hasattr(schema, "model_json_schema"):
             full_prompt += "\nReturn valid JSON matching schema:\n" + json.dumps(
                 schema.model_json_schema(), ensure_ascii=False
             )
+            if lang == "zh":
+                full_prompt += (
+                    "\nLanguage requirement: Write all natural-language 'reason', 'steps', "
+                    "'verdicts', or explanation string values in Simplified Chinese (简体中文), "
+                    "while keeping exact tool names, file paths, parameter names, and metric identifiers verbatim."
+                )
         last_exc: Exception | None = None
         for attempt in range(3):
             try:
@@ -133,5 +151,10 @@ class PlatformJudgeLLM:
                     time.sleep((0.5 * (2**attempt)) + random.uniform(0.0, 0.25))
         raise RuntimeError(f"judge_call_failed:{last_exc}") from last_exc
 
-    async def a_generate(self, prompt: str, schema: Any = None) -> str:
-        return self.generate(prompt, schema=schema)
+    async def a_generate(
+        self,
+        prompt: str,
+        schema: Any = None,
+        reason_language: str | None = None,
+    ) -> str:
+        return self.generate(prompt, schema=schema, reason_language=reason_language)

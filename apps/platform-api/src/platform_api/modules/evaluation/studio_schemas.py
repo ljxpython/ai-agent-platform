@@ -72,6 +72,8 @@ class RunCreate(StrictBody):
     repeat_k: int = Field(default=1, ge=1, le=5)
     confirm_non_sandbox: bool = False
     skip_incompatible: bool = False
+    judge_position_swap: bool = False
+    judge_reason_language: Literal["zh", "en"] = "zh"
     case_keys: list[str] | None = Field(default=None, max_length=500)
 
 
@@ -90,6 +92,8 @@ class MatrixCreate(StrictBody):
     concurrency: int = Field(default=3, ge=1, le=5)
     repeat_k: int = Field(default=1, ge=1, le=5)
     confirm_non_sandbox: bool = False
+    judge_position_swap: bool = False
+    judge_reason_language: Literal["zh", "en"] = "zh"
     variants: list[MatrixVariant] = Field(min_length=1, max_length=8)
     case_keys: list[str] | None = Field(default=None, max_length=500)
 
@@ -101,6 +105,14 @@ class RunControlRequest(StrictBody):
 class HumanReviewCreate(StrictBody):
     human_verdict: Literal["pass", "fail"]
     reason: str = Field(default="", max_length=2000)
+
+
+class PromoteFewShotRequest(StrictBody):
+    metric_name: str = Field(min_length=1, max_length=64)
+    tier: str = Field(default="不及格 (0.4)", min_length=1, max_length=64)
+    rationale: str = Field(min_length=1, max_length=600)
+    input_summary: str | None = Field(default=None, max_length=600)
+    output_summary: str | None = Field(default=None, max_length=600)
 
 
 class PatrolGateConfig(StrictBody):

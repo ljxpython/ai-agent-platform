@@ -780,6 +780,57 @@ def test_studio_lifecycle_readiness_non_sandbox_warning_and_internal_bridges(
     assert upsert_ok.status_code == 200
     assert upsert_ok.json()["updated"] == ["COP-NEW-01"]
 
+    # Verify copilot upsert preserves existing L2 anti-bias params when passing bare metric names
+    client.put(
+        f"/api/evaluation/studio/suites/{cop_suite_id}/cases",
+        headers=headers,
+        json={
+            "case_key": "COP-NEW-01",
+            "turns": [{"role": "user", "content": "updated content"}],
+            "metrics": [
+                {"name": "completion"},
+                {
+                    "name": "BusinessFacts",
+                    "params": {
+                        "position_swap": True,
+                        "few_shot_examples": [
+                            {
+                                "tier": "不及格 (0.4)",
+                                "input_summary": "in",
+                                "output_summary": "out",
+                                "rationale": "保留原标尺",
+                            }
+                        ],
+                    },
+                },
+            ],
+        },
+    )
+    preserve_ok = _signed_post(
+        "copilot-save-cases",
+        {
+            "project_id": project_id,
+            "suite_id": cop_suite_id,
+            "mode": "upsert",
+            "items": [
+                {
+                    "case_key": "COP-NEW-01",
+                    "turns": [{"role": "user", "content": "copilot tweaked prompt"}],
+                    "metrics": ["completion", "BusinessFacts"],
+                }
+            ],
+        },
+    )
+    assert preserve_ok.status_code == 200
+    preserved_metrics = preserve_ok.json()["items"][0]["metrics"]
+    bf_item = next(
+        m
+        for m in preserved_metrics
+        if isinstance(m, dict) and m.get("name") == "BusinessFacts"
+    )
+    assert bf_item["params"]["position_swap"] is True
+    assert bf_item["params"]["few_shot_examples"][0]["rationale"] == "保留原标尺"
+
     status_res = _signed_post(
         "copilot-run-status", {"project_id": project_id, "run_id": run_id}
     )
@@ -1319,3 +1370,169 @@ def test_patrol_schedule_crud_trigger_overlap_and_alert_recovery(monkeypatch):
     with factory() as session:
         assert session.query(EvalPatrolSchedule).count() == 0
         assert session.get(EvalRun, run["id"]).patrol_schedule_id is None
+
+
+def test_l2_position_swap_and_promote_few_shot(monkeypatch):
+    from platform_api.modules.evaluation.models import EvalRun, EvalRunCase
+
+    app, factory, project_id, target_project_id, agent_id, model_id, judge_model_id = (
+        _make_app()
+    )
+    client = TestClient(app)
+    headers = {"x-project-id": project_id}
+
+    monkeypatch.setattr(
+        targets,
+        "snapshot",
+        AsyncMock(
+            side_effect=lambda *args, **kwargs: {
+                "schema": "evaluation-target/v1",
+                "spec": {"agent_id": str(agent_id), "model_id": str(model_id)},
+                "agent": {"id": str(agent_id), "graph_id": "dearflow_agent"},
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        targets,
+        "check_readiness",
+        AsyncMock(
+            return_value={
+                "ready": True,
+                "is_sandbox": True,
+                "sandbox_warning": None,
+                "missing_models": [],
+                "incompatible_cases": [],
+                "graph_features": {},
+            }
+        ),
+    )
+
+    suite_id = client.post(
+        "/api/evaluation/studio/suites",
+        headers=headers,
+        json={"name": "Anti-Bias Suite", "default_graph_id": "dearflow_agent"},
+    ).json()["id"]
+
+    c_res = client.put(
+        f"/api/evaluation/studio/suites/{suite_id}/cases",
+        headers=headers,
+        json={
+            "case_key": "bias_01",
+            "split": "dev",
+            "turns": [{"role": "user", "content": "退昨天买的黑色卫衣"}],
+            "expectations": {"expected_answer": "先查单后确认"},
+            "metrics": [
+                {
+                    "name": "BusinessFacts",
+                    "params": {"position_swap": False},
+                }
+            ],
+        },
+    )
+    assert c_res.status_code == 200
+    version_id = client.post(
+        f"/api/evaluation/studio/suites/{suite_id}/publish",
+        headers=headers,
+        json={"note": "v1"},
+    ).json()["id"]
+
+    # 1. Single run with judge_position_swap=True
+    run_res = client.post(
+        "/api/evaluation/studio/runs",
+        headers=headers,
+        json={
+            "suite_id": suite_id,
+            "version_id": version_id,
+            "target_project_id": target_project_id,
+            "agent_id": str(agent_id),
+            "model_id": str(model_id),
+            "judge_model_id": str(judge_model_id),
+            "judge_position_swap": True,
+        },
+    )
+    assert run_res.status_code == 201
+    run_data = run_res.json()
+    assert run_data["judge_position_swap"] is True
+    assert run_data["judge_reason_language"] == "zh"
+    with factory() as session:
+        run_row = session.get(EvalRun, run_data["id"])
+        assert run_row.target_snapshot_json.get("judge_position_swap") is True
+        assert run_row.target_snapshot_json.get("judge_reason_language") == "zh"
+        rc = (
+            session.query(EvalRunCase)
+            .filter(EvalRunCase.run_id == run_data["id"])
+            .first()
+        )
+        rc.results_json = {
+            "final_answer": "直接口头回复已退款，未调用查单工具",
+            "transcript": [{"role": "user", "content": "退昨天买的黑色卫衣"}],
+        }
+        session.commit()
+        run_case_id = rc.id
+
+    # 2. Matrix run with judge_position_swap=True
+    m_res = client.post(
+        "/api/evaluation/studio/runs/matrix",
+        headers=headers,
+        json={
+            "suite_id": suite_id,
+            "version_id": version_id,
+            "target_project_id": target_project_id,
+            "judge_model_id": str(judge_model_id),
+            "judge_position_swap": True,
+            "judge_reason_language": "en",
+            "variants": [{"agent_id": str(agent_id), "model_id": str(model_id)}],
+        },
+    )
+    assert m_res.status_code == 201
+    assert m_res.json()["runs"][0]["judge_position_swap"] is True
+    assert m_res.json()["runs"][0]["judge_reason_language"] == "en"
+
+    # 3. Promote Few-shot examples (cap at 3 + auto summary fallback + dedup)
+    for idx in range(1, 5):
+        p_res = client.post(
+            f"/api/evaluation/studio/run-cases/{run_case_id}/promote-few-shot",
+            headers=headers,
+            json={
+                "metric_name": "BusinessFacts",
+                "tier": "不及格 (0.4)",
+                "rationale": f"虚假完成理由-{idx}",
+            },
+        )
+        assert p_res.status_code == 200
+        body = p_res.json()
+        assert body["examples_count"] == min(idx, 3)
+
+    detail = client.get(
+        f"/api/evaluation/studio/suites/{suite_id}", headers=headers
+    ).json()
+    m_item = detail["cases"][0]["metrics"][0]
+    examples = m_item["params"]["few_shot_examples"]
+    assert len(examples) == 3
+    assert [e["rationale"] for e in examples] == [
+        "虚假完成理由-2",
+        "虚假完成理由-3",
+        "虚假完成理由-4",
+    ]
+    assert examples[0]["input_summary"] == "退昨天买的黑色卫衣"
+    assert "直接口头回复已退款" in examples[0]["output_summary"]
+
+    # 4. Member without manage permission is forbidden
+    orig_override = app.dependency_overrides[get_actor_context]
+    app.dependency_overrides[get_actor_context] = lambda: ActorContext(
+        user_id="member-u",
+        project_roles={project_id: ("project_member",)},
+    )
+    assert (
+        client.post(
+            f"/api/evaluation/studio/run-cases/{run_case_id}/promote-few-shot",
+            headers=headers,
+            json={
+                "metric_name": "BusinessFacts",
+                "tier": "不及格 (0.4)",
+                "rationale": "blocked",
+            },
+        ).status_code
+        == 403
+    )
+    app.dependency_overrides[get_actor_context] = orig_override

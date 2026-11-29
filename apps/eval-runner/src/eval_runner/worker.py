@@ -68,6 +68,7 @@ def build_platform_executors(
     run_id: str,
     target_project_id: str,
     judge_model_id: str | None = None,
+    judge_reason_language: str = "zh",
     emit_log: Callable[[str, str | None, str], None] | None = None,
 ):
     """Build real SSE turn executor with simulation/interrupts/whitebox extraction and L2 scorer."""
@@ -476,7 +477,9 @@ def build_platform_executors(
             return []
         budget = JudgeBudget()
         conn = resolver.resolve(project_id=target_project_id, model_id=judge_model_id)
-        judge = PlatformJudgeLLM(conn, budget=budget)
+        judge = PlatformJudgeLLM(
+            conn, budget=budget, reason_language=judge_reason_language
+        )
         t0 = time.monotonic()
         res = [m.model_dump() for m in evaluate_l2_deepeval(case, evidence, judge)]
         evidence.judge_duration_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
@@ -511,11 +514,15 @@ def poll_and_execute_once(
     insp = inspect(engine)
     run_cols = {c["name"] for c in insp.get_columns("eval_runs")}
     has_patrol_col = "patrol_schedule_id" in run_cols
+    has_snapshot_col = "target_snapshot_json" in run_cols
     skip_locked_clause = " FOR UPDATE SKIP LOCKED" if engine.dialect.name == "postgresql" else ""
-    select_cols = (
-        "id, version_id, target_project_id, judge_model_id, concurrency, repeat_k, patrol_schedule_id"
-        if has_patrol_col
-        else "id, version_id, target_project_id, judge_model_id, concurrency, repeat_k"
+    extra_cols = []
+    if has_patrol_col:
+        extra_cols.append("patrol_schedule_id")
+    if has_snapshot_col:
+        extra_cols.append("target_snapshot_json")
+    select_cols = "id, version_id, target_project_id, judge_model_id, concurrency, repeat_k" + (
+        ", " + ", ".join(extra_cols) if extra_cols else ""
     )
     with engine.begin() as conn:
         run_row = conn.execute(
@@ -528,6 +535,18 @@ def poll_and_execute_once(
             return None
         run_id = run_row["id"]
         patrol_schedule_id = run_row["patrol_schedule_id"] if has_patrol_col else None
+        snapshot_payload = (
+            _parse_json_field(run_row["target_snapshot_json"], {}) if has_snapshot_col else {}
+        )
+        judge_position_swap = bool(
+            isinstance(snapshot_payload, dict) and snapshot_payload.get("judge_position_swap")
+        )
+        judge_reason_language = (
+            "en"
+            if isinstance(snapshot_payload, dict)
+            and snapshot_payload.get("judge_reason_language") == "en"
+            else "zh"
+        )
         conn.execute(
             text("UPDATE eval_runs SET status = 'running' WHERE id = :id"),
             {"id": run_id},
@@ -667,6 +686,12 @@ def poll_and_execute_once(
             )
             for c in raw_cases
         }
+        if judge_position_swap:
+            for case_obj in case_map.values():
+                for metric in case_obj.metrics:
+                    if metric.name in DEEPEVAL_METRICS:
+                        metric.params = {**metric.params, "position_swap": True}
+            _emit_log("INFO", None, "[批次] 已开启全局 L2 Position Swap 双向位置防偏见校验")
         row_id_by_key = {(r["case_key"], r["attempt_idx"]): r["id"] for r in pending_rows}
         batch = [
             (case_map[r["case_key"]], int(r["attempt_idx"]))
@@ -738,6 +763,7 @@ def poll_and_execute_once(
                 run_id=str(run_id),
                 target_project_id=str(run_row["target_project_id"]),
                 judge_model_id=str(run_row["judge_model_id"]) if run_row["judge_model_id"] else None,
+                judge_reason_language=judge_reason_language,
                 emit_log=_emit_log,
             )
             if score_l2_fn is None:

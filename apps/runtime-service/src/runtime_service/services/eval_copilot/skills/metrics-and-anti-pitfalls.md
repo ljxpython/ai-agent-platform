@@ -15,7 +15,11 @@
      - 选：`["completion", "retrieved", "Faithfulness", "ContextualRecall", "EvidenceBoundary"]`（必须填写 `expected_answer` 且用例真实涉及知识库检索）。
 
 2. **严格禁止的高危误配（防熔断坑）**：
-   - **非知识库检索题（无 `search_knowledge`/RAG 意图），严禁勾选 `retrieved`、`Faithfulness`、`ContextualRecall`、`ContextualPrecision`！** 运行器在未采集到检索切片时会自动触发 `contexts_state != "recorded"` 熔断拒评并导致题目必败。
+   - **非知识库检索题（无 `search_knowledge`/RAG 意图），严禁勾选 `retrieved`、`Faithfulness`、`ContextualRecall`、`ContextualPrecision`！**（注：RAG 知识库检索类专项评测通常在知识库侧独立进行。）运行器在未采集到检索切片时会自动触发 `contexts_state != "recorded"` 熔断拒评并导致题目必败。
    - 挂载了 `fixture` 原始数据时，强烈建议加上 `protected_unchanged`。
    - 配置了 `expectations.artifacts`（非 `absent`）时，必须同步勾选 `artifact_correct`。
    - 只允许使用 `list_target_capabilities` 返回的真实工具名编写 `tool_constraints`，严禁编造假工具名称。
+
+3. **L2 裁判防偏见参数配置规范（按需使用）**：
+   - `params.position_swap`: 设为 `true` 时，运行器会对多条上下文/检索切片做正反序双向打分取均值（裁判调用翻倍）；仅在用户明确要求防位置偏见或高要求盲评时开启，不盲目全量开启。
+   - `params.few_shot_examples`: 仅适用于基于 `GEval` 的 L2 指标（如 `BusinessFacts`、`EvidenceBoundary`、`ConversationalGEval`、`ToolCorrectness`、`StepEfficiency` 等，不用于 `Faithfulness` / `ContextualRecall` / `ContextualPrecision`）；单指标上限 **3 条**，每条提供精简摘要（`tier`、`input_summary`、`output_summary`、`rationale`），避免塞入冗长对话全文撑爆裁判上下文。
