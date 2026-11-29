@@ -147,6 +147,9 @@ class Evidence(StrictModel):
     loop_signals: int = 0
     checks: dict[str, Any] = Field(default_factory=dict)
     ttft_ms: int | None = None
+    first_token_ms: int | None = None
+    first_thinking_ms: int | None = None
+    first_tool_call_ms: int | None = None
     duration_ms: int = 0
     judge_duration_ms: int = 0
     timing_breakdown: dict[str, int | None] = Field(default_factory=dict)

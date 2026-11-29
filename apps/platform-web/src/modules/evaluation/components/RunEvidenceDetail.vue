@@ -234,6 +234,29 @@ function snapshotMetricSpecText(m: Record<string, unknown> | string): string {
   return parts.join(" · ");
 }
 
+function caseTimingBreakdown(
+  rc: EvalRunCaseItem,
+): Record<string, number | null> {
+  const tb = (rc.results as Record<string, unknown> | undefined)
+    ?.timing_breakdown;
+  return tb && typeof tb === "object"
+    ? (tb as Record<string, number | null>)
+    : {};
+}
+
+function caseTimingHint(rc: EvalRunCaseItem): string {
+  const tb = caseTimingBreakdown(rc);
+  const parts: string[] = [];
+  if (tb.first_token_ms != null)
+    parts.push(`模型首Token: ${tb.first_token_ms} ms`);
+  if (tb.first_thinking_ms != null)
+    parts.push(`首次思考: ${tb.first_thinking_ms} ms`);
+  if (tb.first_tool_call_ms != null)
+    parts.push(`首次工具: ${tb.first_tool_call_ms} ms`);
+  if (rc.ttft_ms != null) parts.push(`首个正文(TTFT): ${rc.ttft_ms} ms`);
+  return parts.join(" | ");
+}
+
 function barPct(count: number) {
   if (!caseCounts.value.total) return "0%";
   return `${Math.round((count / caseCounts.value.total) * 1000) / 10}%`;
@@ -370,7 +393,11 @@ function barPct(count: number) {
         :value="
           summary.ttft_ms?.p50 != null ? `${summary.ttft_ms.p50} ms` : '-'
         "
-        :hint="`P95: ${summary.ttft_ms?.p95 ?? '-'} ms`"
+        :hint="
+          summary.timing_breakdown?.first_token_ms?.p50 != null
+            ? `P95: ${summary.ttft_ms?.p95 ?? '-'} ms · 模型首Token P50: ${summary.timing_breakdown.first_token_ms.p50} ms`
+            : `P95: ${summary.ttft_ms?.p95 ?? '-'} ms`
+        "
         icon="activity"
         tone="primary"
       />
@@ -486,8 +513,19 @@ function barPct(count: number) {
               <span v-if="rc.overall_score != null" class="font-semibold">
                 得分 {{ Math.round(rc.overall_score * 100) }}%
               </span>
-              <span v-if="rc.ttft_ms != null" class="text-gray-500">
-                TTFT {{ rc.ttft_ms }} ms
+              <span
+                v-if="caseTimingBreakdown(rc).first_token_ms != null"
+                class="text-sky-600 dark:text-sky-400 font-medium"
+                :title="caseTimingHint(rc)"
+              >
+                首Token {{ caseTimingBreakdown(rc).first_token_ms }} ms
+              </span>
+              <span
+                v-if="rc.ttft_ms != null"
+                class="text-gray-500"
+                :title="caseTimingHint(rc)"
+              >
+                正文TTFT {{ rc.ttft_ms }} ms
               </span>
               <span v-if="rc.duration_ms != null" class="text-gray-500">
                 耗时 {{ rc.duration_ms }} ms
@@ -533,9 +571,10 @@ function barPct(count: number) {
             <BaseButton
               size="sm"
               variant="secondary"
+              title="呼出 AI 诊断专家，针对当前单题分析 Trace、日志并给出调优方案"
               @click="emit('openDiagnosis', activeRun.id, rc.case_key)"
             >
-              🔬 深挖 Trace 诊断
+              🔬 AI 诊断此题
             </BaseButton>
             <BaseButton
               v-if="rc.thread_id || rc.trace_ids?.length"
@@ -642,6 +681,39 @@ function barPct(count: number) {
                 {{ errorCategoryLabel(rc.error_category).hint }}
               </div>
             </div>
+          </div>
+
+          <div
+            v-if="
+              caseTimingBreakdown(rc).first_token_ms != null ||
+              caseTimingBreakdown(rc).first_thinking_ms != null ||
+              caseTimingBreakdown(rc).first_tool_call_ms != null
+            "
+            class="flex flex-wrap items-center gap-2 px-2.5 py-2 rounded-lg bg-sky-50/50 dark:bg-sky-950/20 border border-sky-200/70 dark:border-sky-900/40 text-[11px]"
+          >
+            <span class="font-semibold text-sky-900 dark:text-sky-200">
+              首字延迟分层对比：
+            </span>
+            <span class="font-mono text-sky-700 dark:text-sky-300">
+              模型首Token={{ caseTimingBreakdown(rc).first_token_ms ?? "-" }} ms
+            </span>
+            <span class="text-gray-300 dark:text-dark-600">|</span>
+            <span class="font-mono text-gray-700 dark:text-dark-200">
+              首次思考={{ caseTimingBreakdown(rc).first_thinking_ms ?? "-" }} ms
+            </span>
+            <span class="text-gray-300 dark:text-dark-600">|</span>
+            <span class="font-mono text-gray-700 dark:text-dark-200">
+              首次工具={{ caseTimingBreakdown(rc).first_tool_call_ms ?? "-" }}
+              ms
+            </span>
+            <span class="text-gray-300 dark:text-dark-600">|</span>
+            <span class="font-mono text-gray-700 dark:text-dark-200">
+              首个正文(TTFT)={{ rc.ttft_ms ?? "-" }} ms
+            </span>
+            <span class="text-gray-300 dark:text-dark-600">|</span>
+            <span class="font-mono text-gray-500">
+              总耗时={{ rc.duration_ms ?? "-" }} ms
+            </span>
           </div>
 
           <div class="grid gap-3 md:grid-cols-2">

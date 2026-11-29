@@ -170,7 +170,12 @@ describe("EvaluationStudioPage", () => {
           BaseButton: {
             template: "<button @click=\"$emit('click')\"><slot /></button>",
           },
-          BaseInput: { template: "<input />" },
+          BaseInput: {
+            props: ["modelValue", "disabled", "placeholder"],
+            emits: ["update:modelValue"],
+            template:
+              "<input data-testid='expert-prompt-input' :value='modelValue' :disabled='disabled' :placeholder='placeholder' @input=\"$emit('update:modelValue', $event.target.value)\" />",
+          },
           SurfaceCard: { template: "<div><slot /></div>" },
           StatusPill: { template: "<span><slot /></span>", props: ["tone"] },
           StateBanner: {
@@ -282,7 +287,12 @@ describe("EvaluationStudioPage", () => {
           BaseButton: {
             template: "<button @click=\"$emit('click')\"><slot /></button>",
           },
-          BaseInput: { template: "<input />" },
+          BaseInput: {
+            props: ["modelValue", "disabled", "placeholder"],
+            emits: ["update:modelValue"],
+            template:
+              "<input data-testid='expert-prompt-input' :value='modelValue' :disabled='disabled' :placeholder='placeholder' @input=\"$emit('update:modelValue', $event.target.value)\" />",
+          },
           MarkdownContent: { template: "<div />", props: ["content"] },
           StateBanner: { template: "<div />" },
           StatusPill: { template: "<span />" },
@@ -362,7 +372,12 @@ describe("EvaluationStudioPage", () => {
           BaseButton: {
             template: "<button @click=\"$emit('click')\"><slot /></button>",
           },
-          BaseInput: { template: "<input />" },
+          BaseInput: {
+            props: ["modelValue", "disabled", "placeholder"],
+            emits: ["update:modelValue"],
+            template:
+              "<input data-testid='expert-prompt-input' :value='modelValue' :disabled='disabled' :placeholder='placeholder' @input=\"$emit('update:modelValue', $event.target.value)\" />",
+          },
           MarkdownContent: {
             template: "<div>{{ content }}</div>",
             props: ["content"],
@@ -389,5 +404,76 @@ describe("EvaluationStudioPage", () => {
     ).toBe(true);
     expect(wrapper.text()).toContain("消除 read_file 死循环");
     expect(wrapper.text()).toContain("一键复制改造方案");
+  });
+
+  it("injects case_key and baseline_run_id into manual diagnosis prompt wire content", async () => {
+    const studioMod = await import("@/services/evaluation/studio");
+    const streamSpy = vi
+      .spyOn(studioMod, "streamExpertTurn")
+      .mockResolvedValue("诊断完成");
+    const createSpy = vi
+      .spyOn(studioMod, "createExpertThread")
+      .mockResolvedValue({ thread_id: "t-case-1", created: true });
+
+    const { default: EvaluationExpertDrawer } =
+      await import("@/modules/evaluation/components/EvaluationExpertDrawer.vue");
+    const wrapper = mount(EvaluationExpertDrawer, {
+      props: {
+        show: true,
+        projectId: "proj-1",
+        kind: "eval_diagnosis",
+        refId: "run-cand-1234",
+        caseKey: "gaia-val-8f80e01c",
+        baselineRunId: "run-base-5678",
+        defaultModelId: "model-1",
+      },
+      global: {
+        stubs: {
+          BaseDrawer: {
+            template:
+              "<div><slot name='title' /><slot name='header-actions' /><slot /></div>",
+            props: ["show", "title", "resizable", "customWidth", "minWidth"],
+          },
+          BaseIcon: { template: "<span />", props: ["name", "size"] },
+          BaseButton: {
+            template: "<button @click=\"$emit('click')\"><slot /></button>",
+          },
+          BaseInput: {
+            props: ["modelValue", "disabled", "placeholder"],
+            emits: ["update:modelValue"],
+            template:
+              "<input data-testid='expert-prompt-input' :value='modelValue' :disabled='disabled' :placeholder='placeholder' @input=\"$emit('update:modelValue', $event.target.value)\" />",
+          },
+          MarkdownContent: {
+            template: "<div>{{ content }}</div>",
+            props: ["content"],
+          },
+          StateBanner: { template: "<div />" },
+          StatusPill: { template: "<span />" },
+          RouterLink: { template: "<a><slot /></a>", props: ["to"] },
+        },
+      },
+    });
+    const promptInput = wrapper.find('[data-testid="expert-prompt-input"]');
+    await promptInput.setValue("为什么这道题答错了？");
+    const sendBtn = wrapper
+      .findAll("button")
+      .find((b) => b.text().trim() === "发送")!;
+    await sendBtn.trigger("click");
+    await new Promise((resolve) => setTimeout(resolve, 15));
+
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+    const payload = streamSpy.mock.calls[0][2];
+    expect(payload.content).toContain("[上下文关联ID: run-cand-1234]");
+    expect(payload.content).toContain(
+      "[当前聚焦用例 case_key: gaia-val-8f80e01c]",
+    );
+    expect(payload.content).toContain(
+      "[对比基线 baseline_run_id: run-base-5678]",
+    );
+    expect(payload.content).toContain("为什么这道题答错了？");
+
+    streamSpy.mockRestore();
+    createSpy.mockRestore();
   });
 });

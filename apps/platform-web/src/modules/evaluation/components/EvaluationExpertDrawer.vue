@@ -252,9 +252,11 @@ watch(
 );
 
 watch(
-  () => [props.kind, props.refId],
-  () => {
-    chat.reset(props.refId, { preserveLastThread: true });
+  () => [props.kind, props.refId, props.caseKey || ""],
+  ([newKind, newRef, newCase], [oldKind, oldRef, oldCase]) => {
+    const sameCaseContext =
+      newKind === oldKind && newRef === oldRef && newCase === oldCase;
+    chat.reset(props.refId, { preserveLastThread: sameCaseContext });
     activeView.value = "chat";
     if (props.show) {
       void chat.initForContext(props.refId);
@@ -308,7 +310,10 @@ async function submitPrompt(text?: string) {
   const payload = (text ?? inputDraft.value).trim();
   if (!payload) return;
   if (!text) inputDraft.value = "";
-  await chat.send(payload, props.refId);
+  await chat.send(payload, props.refId, {
+    caseKey: props.caseKey,
+    baselineRunId: props.baselineRunId,
+  });
 }
 
 const trialIsRunning = computed(() =>

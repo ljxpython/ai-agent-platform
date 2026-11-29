@@ -99,6 +99,9 @@ def build_platform_executors(
         approval_snapshots: list[dict[str, Any]] = []
         turn_snapshots: list[dict[str, Any]] = []
         ttft_ms: int | None = None
+        first_token_ms: int | None = None
+        first_thinking_ms: int | None = None
+        first_tool_call_ms: int | None = None
         total_duration = 0
         final_answer = ""
         terminal_status = "success"
@@ -178,6 +181,12 @@ def build_platform_executors(
                 trace_ids.append(probe.run_id)
             if ttft_ms is None and probe.ttft_ms is not None:
                 ttft_ms = probe.ttft_ms
+            if first_token_ms is None and probe.first_token_ms is not None:
+                first_token_ms = probe.first_token_ms
+            if first_thinking_ms is None and probe.first_thinking_ms is not None:
+                first_thinking_ms = probe.first_thinking_ms
+            if first_tool_call_ms is None and probe.first_tool_call_ms is not None:
+                first_tool_call_ms = probe.first_tool_call_ms
             total_duration += probe.duration_ms
             turn_answer = probe.final_text
             log_fn(
@@ -462,6 +471,9 @@ def build_platform_executors(
             loop_signals=loop_signals,
             checks=checks_payload,
             ttft_ms=ttft_ms,
+            first_token_ms=first_token_ms,
+            first_thinking_ms=first_thinking_ms,
+            first_tool_call_ms=first_tool_call_ms,
             duration_ms=total_duration,
             usage=usage_summary,
             cost_usd=agent_cost_usd,
@@ -550,6 +562,13 @@ def poll_and_execute_once(
         conn.execute(
             text("UPDATE eval_runs SET status = 'running' WHERE id = :id"),
             {"id": run_id},
+        )
+        conn.execute(
+            text(
+                "UPDATE eval_run_cases SET status = 'pending', error_category = NULL "
+                "WHERE run_id = :rid AND status = 'running'"
+            ),
+            {"rid": run_id},
         )
         ver_row = conn.execute(
             text("SELECT frozen_cases_json FROM eval_suite_versions WHERE id = :vid"),
@@ -832,33 +851,58 @@ def poll_and_execute_once(
             except Exception:  # noqa: BLE001
                 logger.exception("Failed reporting patrol error for run %s", run_id)
         raise
-    with engine.begin() as conn:
-        cur = conn.execute(
-            text("SELECT status FROM eval_runs WHERE id = :id"), {"id": run_id}
-        ).scalar_one_or_none()
-        final_status = (
-            cur
-            if cur in {"paused", "cancelled"}
-            else ("completed" if out["gate"]["exit_code"] == 0 else "failed")
-        )
+    from eval_runner.domain.metrics_summary import summarize_run_cases
+    from eval_runner.engine.gates import evaluate_gate
+
+    with db_lock:
+        with engine.begin() as conn:
+            full_rows = conn.execute(
+                text(
+                    "SELECT case_key, attempt_idx, status, rule_passed, overall_score, "
+                    "duration_ms, ttft_ms, token_usage_json, cost_usd, error_category, results_json "
+                    "FROM eval_run_cases WHERE run_id = :rid ORDER BY case_key, attempt_idx"
+                ),
+                {"rid": run_id},
+            ).mappings().all()
+            full_records = [
+                {
+                    "case_key": r["case_key"],
+                    "attempt_idx": int(r["attempt_idx"] or 1),
+                    "status": r["status"],
+                    "rule_passed": bool(r["rule_passed"]) if r["rule_passed"] is not None else None,
+                    "overall_score": float(r["overall_score"]) if r["overall_score"] is not None else None,
+                    "duration_ms": int(r["duration_ms"]) if r["duration_ms"] is not None else None,
+                    "ttft_ms": int(r["ttft_ms"]) if r["ttft_ms"] is not None else None,
+                    "token_usage": _parse_json_field(r["token_usage_json"], {}),
+                    "cost_usd": float(r["cost_usd"] or 0.0),
+                    "error_category": r["error_category"] or "none",
+                    "results": _parse_json_field(r["results_json"], {}),
+                }
+                for r in full_rows
+            ]
+            final_summary = summarize_run_cases(full_records)
+            full_gate = evaluate_gate(final_summary, full_records, limits=limits)
+            cur_run_status = conn.execute(
+                text("SELECT status FROM eval_runs WHERE id = :id"), {"id": run_id}
+            ).scalar_one_or_none()
+            final_status = (
+                cur_run_status
+                if cur_run_status in {"paused", "cancelled"}
+                else ("completed" if full_gate["exit_code"] == 0 else "failed")
+            )
+            final_summary["progress"] = compute_progress_summary([dict(r) for r in full_rows])
     _emit_log(
         "INFO" if final_status == "completed" else "WARN",
         None,
         (
             f"[批次] 执行收口 · 终态={final_status} · "
-            f"TSR={round((out['summary'].get('tsr_pass_at_1') or 0) * 100)}% · "
-            f"综合分={round((out['summary'].get('overall_score') or 0) * 100)}% · "
-            f"门禁退出码={out['gate']['exit_code']}"
+            f"TSR={round((final_summary.get('tsr_pass_at_1') or 0) * 100)}% · "
+            f"综合分={round((final_summary.get('overall_score') or 0) * 100)}% · "
+            f"门禁退出码={full_gate['exit_code']}"
         ),
     )
     with db_lock:
         with engine.begin() as conn:
-            all_rows = conn.execute(
-                text("SELECT status FROM eval_run_cases WHERE run_id = :rid"),
-                {"rid": run_id},
-            ).mappings().all()
-            final_summary = dict(out["summary"])
-            final_summary["progress"] = compute_progress_summary([dict(r) for r in all_rows])
             final_summary["recent_logs"] = list(recent_logs)
             conn.execute(
                 text(
@@ -868,7 +912,7 @@ def poll_and_execute_once(
                 {
                     "id": run_id,
                     "status": final_status,
-                    "code": out["gate"]["exit_code"],
+                    "code": full_gate["exit_code"],
                     "summary": json.dumps(final_summary, ensure_ascii=False),
                     "finished_at": datetime.now(UTC) if final_status in {"completed", "failed", "cancelled"} else None,
                 },

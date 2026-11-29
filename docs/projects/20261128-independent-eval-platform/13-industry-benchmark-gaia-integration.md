@@ -139,3 +139,17 @@ GAIA 单题可直接映射为平台现有 `Case` v3 契约，无需修改 PG 数
   2. 在 `apps/platform-api/src/platform_api/modules/evaluation/studio_service.py` 的 `get_run_detail` 为每个 `run_case` 附加 `case_snapshot`（含单轮/多轮/仿真模式、题干摘要、完整 `turns`、`expected_answer`、指标 `metrics` 与附件预览/下载数据）。
   3. 前端新增共用组件 `FixturePreviewList.vue` 并集成至 `CaseEditorPanel.vue`、`CaseAdvancedDrawer.vue` 与 `RunEvidenceDetail.vue`：支持 `.png`/`.jpg` 缩略图与大图预览、文本源码展开/下载、文档一键下载，同时在打擂大厅直接展示题目摘要、标准答案、判定指标及 `fail`（业务未达标）与 `runtime_error`（执行中断）的明确区分提示。
 - **验证结果**：`eval-runner` `21 passed`、`platform-api` `6 passed`、`platform-web` `vue-tsc` + `vite build` + `14 passed`（3 套件），`platform-api` 与 `eval-runner` 已重启就绪。
+
+### 2026-11-29 · TTFT 首帧延迟分层统计（Thinking / Tool Call / 正文对比）
+- **改动说明**：在 `apps/eval-runner/src/eval_runner/targets/sse_probe.py`（`SseProbeResult`）、`contracts.py`、`worker.py`、`concurrent_runner.py` 与 `metrics_summary.py` 新增 `first_token_ms`（模型最早有效首帧：思考/工具/正文取最小）、`first_thinking_ms`（首次思考/Reasoning 帧）及 `first_tool_call_ms`（首次工具调用帧）采集与 P50/P95 汇总，保留原 `ttft_ms`（首个正文到达时间）向后兼容；并在前端 `RunEvidenceDetail.vue` 批次卡片 hint、单题行与白盒详情中并排展示延迟分层对比。
+- **验证结果**：`eval-runner` `22 passed`、`platform-web` `vue-tsc` + `vite build` + `14 passed`（3 套件），`eval-runner` 已重启就绪（本地未另行触发新跑批）。
+
+### 2026-11-29 · 局部重跑汇总清零与僵尸 `running` 恢复修复
+- **根因定位**：`worker.py` 在断点续跑/局部重跑收口时直接将局部 `out["summary"]` 覆盖写入 `eval_runs.summary_metrics_json`，且未恢复异常中断残留的 `status='running'` 用例，导致 `#040c171a` 二次触发 0 题时覆盖清零了已有 28 题成绩（显示 `TSR=0%`、`TTFT=-`）。
+- **修复内容**：
+  1. `apps/eval-runner/src/eval_runner/worker.py`：领取 `queued` 批次时自动将残留 `running` 用例复位为 `pending`；收口时从数据库查询该批次全部 `eval_run_cases` 重新调用 `summarize_run_cases` 与 `evaluate_gate` 聚合全批指标。
+  2. `apps/platform-api/src/platform_api/modules/evaluation/studio_service.py`：`resume` 控制动作同步恢复残留 `running` 用例。
+  3. `apps/platform-web/src/modules/evaluation/components/RunEvidenceDetail.vue`：将单题卡片上的 `🔬 深挖 Trace 诊断` 文案优化为更直观的 `🔬 AI 诊断此题`。
+- **验证结果**：`eval-runner` `23 passed`（含新增 `test_worker_retry_or_resume_aggregates_full_run_cases_and_recovers_running`）、`platform-api` `6 passed`、`platform-web` `vue-tsc` + `vite build` + `14 passed`（3 套件）；`platform-api` 与 `eval-runner` 已重启，并已通过 `/browser`（会话 `3251c7ca-61ee-49c3-ac07-50b5ce96f20f`）完成 `#040c171a` 真实收口复验：
+  - `#040c171a` 已 `38/38` 全量收口（`29` 通过 / `9` 未通过或异常，`TSR 76%`、综合分 `84%`、`TTFT P50 15407 ms` / `P95 98304 ms`、`模型首Token P50 17464 ms`、`7 错 / 2 故障`、`死循环率 0%`）；原卡在审批上限的 PDF 用例 `gaia-val-e9a2c537...` 重跑后直接通过（`100%`，`模型首Token=18115 ms | 首次思考=28489 ms | 首次工具=18115 ms | 首个正文=18115 ms`）。
+  - `.png` 识图题白盒详情与考题表格 `📎 1 附件` 弹窗缩略图、放大预览、下载及 `🔬 AI 诊断此题` 抽屉交互正常，`Console errors = 0`、失败 HTTP 请求数为 `0`；随后已同步修复单题诊断手动提问未自动携带 `case_key` 与 `baseline_run_id` 上下文的问题（`EvaluationExpertDrawer.vue` + `useEvalExpertChat.ts`，切换单题同步隔离会话，并补充单测通过）。

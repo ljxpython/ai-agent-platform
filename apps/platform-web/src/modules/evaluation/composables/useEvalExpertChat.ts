@@ -418,7 +418,11 @@ export function useEvalExpertChat(
     }
   }
 
-  async function send(content: string, refId?: string) {
+  async function send(
+    content: string,
+    refId?: string,
+    opts?: { caseKey?: string; baselineRunId?: string },
+  ) {
     const trimmed = content.trim();
     if (!trimmed || !projectId.value || streaming.value) return;
     if (pendingInterrupts.value.length > 0) {
@@ -448,8 +452,9 @@ export function useEvalExpertChat(
 
     try {
       if (!threadId.value) {
+        const prefix = opts?.caseKey ? `[${opts.caseKey}] ` : "";
         const autoTitle =
-          trimmed.replace(/\s+/g, " ").slice(0, 32) ||
+          `${prefix}${trimmed.replace(/\s+/g, " ").slice(0, 32)}`.trim() ||
           `${kind.value} ${refId || ""}`.trim();
         const created = await createExpertThread(
           projectId.value,
@@ -482,7 +487,16 @@ export function useEvalExpertChat(
       }
 
       const sections: string[] = [];
-      if (refId) sections.push(`[上下文关联ID: ${refId}]`);
+      if (refId) {
+        const ctxParts = [`[上下文关联ID: ${refId}]`];
+        if (opts?.caseKey) {
+          ctxParts.push(`[当前聚焦用例 case_key: ${opts.caseKey}]`);
+        }
+        if (opts?.baselineRunId) {
+          ctxParts.push(`[对比基线 baseline_run_id: ${opts.baselineRunId}]`);
+        }
+        sections.push(ctxParts.join(" "));
+      }
       if (newlyUploaded.length > 0) {
         const lines = newlyUploaded.map(
           (item) => `- ${item.fileName} -> ${item.path}`,

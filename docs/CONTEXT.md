@@ -18,7 +18,7 @@ Task23当前批准的双机迁移、单并发连续容量及合并后联合读�
 
 用户于2026-11-21批准沉淀OOM经验：Runtime内部CHAIN采集去重写入本仓经验库；有界取证、软内存阈值与Loki标签治理写入关联EvalFlow经验库，索引已更新。该知识提交仅文档；随后Task22的正式加载与生产验收单独留证。
 
-> **最后更新：** 2026-11-29（完成独立评测中台[专题 13](projects/20261128-independent-eval-platform/13-industry-benchmark-gaia-integration.md) GAIA 第一批接入、38 题打擂 `#040c171a` 复盘修复与前端白盒展示增强：审批恢复上限放宽至 `20`、`get_run_detail` 返回 `case_snapshot`、新增 `FixturePreviewList.vue` 支持考题/抽屉/打擂大厅直接预览图片附件与查看题目/标准答案/判定标准及 `fail` vs `runtime_error` 说明；`eval-runner` 21 passed、`platform-api` 6 passed、`platform-web` `vue-tsc`+`vite build`+14 passed，本地全栈已重启就绪，未部署生产）。
+> **最后更新：** 2026-11-29（完成独立评测中台[专题 13](projects/20261128-independent-eval-platform/13-industry-benchmark-gaia-integration.md) GAIA 第一批接入、38 题打擂 `#040c171a` 复盘与 `/browser` 全链路复测恢复（`38/38`、`TSR 76%`、`综合分 84%`、`TTFT P50 15407 ms`、`模型首Token P50 17464 ms`）、TTFT 分层首帧对比、`worker.py` 局部重跑全批汇总/僵尸 `running` 自动恢复、「AI 诊断此题」与单题手输 `case_key`/`baseline_run_id` 自动注入修复：`eval-runner` 23 passed、`platform-api` 6 passed、`platform-web` `vue-tsc`+`vite build`+15 passed，未部署生产）。
 > **AI 读取规则：** 每次新会话开始前主动读此文件；改动完成后更新对应行。
 > **维护规则（渐进式快照）：**
 > - 「最近改动」只保留最新一条完整描述；新条目写入时将上一条折叠进「本月归并」

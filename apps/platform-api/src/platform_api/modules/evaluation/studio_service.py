@@ -829,7 +829,7 @@ def control_run(
                     message="当前状态不支持继续未完成任务。",
                 )
             for c in cases:
-                if c.status in {"paused", "cancelled"}:
+                if c.status in {"paused", "cancelled", "running"}:
                     c.status = "pending"
             run.status = "queued"
             run.finished_at = None

@@ -1013,3 +1013,118 @@ def test_gaia_batch_classify_and_case_conversion() -> None:
         "Annotator Metadata": {"Tools": "1. Audio"},
     }
     assert classify_gaia_batch(row_audio)[0] == "batch3_unsupported_media"
+
+
+def test_sse_probe_tracks_thinking_and_tool_call_first_tokens() -> None:
+    ticks = iter([0.05, 0.45, 1.20, 4.50, 4.90, 5.00])
+    lines = [
+        "event: metadata",
+        'data: {"run_id": "run-think-1"}',
+        "",
+        "event: messages/partial",
+        'data: [{"role": "assistant", "content": "", "additional_kwargs": {"reasoning_content": "先分析条件"}}]',
+        "",
+        "event: messages/partial",
+        'data: [{"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "name": "execute", "args": {}}]}]',
+        "",
+        "event: messages/partial",
+        'data: [{"role": "assistant", "content": "FINAL ANSWER: 42"}]',
+        "",
+        "event: values",
+        'data: {"messages": [{"role": "assistant", "content": "FINAL ANSWER: 42"}]}',
+        "",
+    ]
+    res = probe_sse_stream(lines, started_monotonic=0.0, clock=lambda: next(ticks))
+    assert res.first_token_ms == 450
+    assert res.first_thinking_ms == 450
+    assert res.first_tool_call_ms == 1200
+    assert res.ttft_ms == 4500
+    assert res.duration_ms == 5000
+
+
+def test_worker_retry_or_resume_aggregates_full_run_cases_and_recovers_running(tmp_path) -> None:
+    import json
+    from sqlalchemy import create_engine, text
+    from eval_runner.domain.contracts import Case, Evidence
+    from eval_runner.worker import poll_and_execute_once
+
+    db_url = f"sqlite:///{tmp_path / 'worker_resume.db'}"
+    engine = create_engine(db_url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE eval_suite_versions (id TEXT PRIMARY KEY, frozen_cases_json TEXT)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE eval_runs (id TEXT PRIMARY KEY, version_id TEXT, target_project_id TEXT, "
+                "judge_model_id TEXT, concurrency INTEGER, repeat_k INTEGER, status TEXT, gate_exit_code INTEGER, "
+                "summary_metrics_json TEXT, finished_at TEXT, created_at TEXT, target_snapshot_json TEXT)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE eval_run_cases (id TEXT PRIMARY KEY, run_id TEXT, case_key TEXT, "
+                "attempt_idx INTEGER, status TEXT, thread_id TEXT, trace_ids_json TEXT, "
+                "rule_passed BOOLEAN, overall_score REAL, duration_ms INTEGER, ttft_ms INTEGER, "
+                "token_usage_json TEXT, cost_usd REAL, error_category TEXT, results_json TEXT, updated_at TEXT)"
+            )
+        )
+        frozen = [
+            {"case_key": "c1", "turns": [{"role": "user", "content": "q1"}], "metrics": ["completion"]},
+            {"case_key": "c2", "turns": [{"role": "user", "content": "q2"}], "metrics": ["completion"]},
+            {"case_key": "c3", "turns": [{"role": "user", "content": "q3"}], "metrics": ["completion"]},
+        ]
+        conn.execute(
+            text("INSERT INTO eval_suite_versions (id, frozen_cases_json) VALUES ('v1', :f)"),
+            {"f": json.dumps(frozen)},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO eval_runs (id, version_id, target_project_id, concurrency, status, created_at) "
+                "VALUES ('r1', 'v1', 'p1', 2, 'queued', '2026-11-29T00:00:00Z')"
+            )
+        )
+        # c1 already completed; c2 stuck in zombie 'running'; c3 pending
+        conn.execute(
+            text(
+                "INSERT INTO eval_run_cases (id, run_id, case_key, attempt_idx, status, rule_passed, "
+                "overall_score, duration_ms, ttft_ms, token_usage_json, cost_usd, error_category, results_json) "
+                "VALUES ('rc1', 'r1', 'c1', 1, 'completed', 1, 1.0, 2000, 1000, '{\"total_tokens\": 100}', 0.001, 'none', '{}')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO eval_run_cases (id, run_id, case_key, attempt_idx, status) "
+                "VALUES ('rc2', 'r1', 'c2', 1, 'running')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO eval_run_cases (id, run_id, case_key, attempt_idx, status) "
+                "VALUES ('rc3', 'r1', 'c3', 1, 'pending')"
+            )
+        )
+
+    def _exec(case: Case, attempt_idx: int) -> Evidence:
+        return Evidence(
+            case_key=case.case_key,
+            attempt_idx=attempt_idx,
+            final_answer="done",
+            ttft_ms=500,
+            duration_ms=1000,
+        )
+
+    res = poll_and_execute_once(db_url, execute_fn=_exec)
+    assert res is not None
+    assert res["status"] == "completed"
+    with engine.connect() as conn:
+        row = conn.execute(text("SELECT status, summary_metrics_json FROM eval_runs WHERE id = 'r1'")).mappings().first()
+        summary = json.loads(row["summary_metrics_json"])
+        assert row["status"] == "completed"
+        assert summary["total_cases"] == 3
+        assert summary["tsr_pass_at_1"] == 1.0
+        assert summary["ttft_ms"]["p50"] == 500
+        assert summary["ttft_ms"]["p95"] == 1000
+        assert summary["progress"]["completed"] == 3

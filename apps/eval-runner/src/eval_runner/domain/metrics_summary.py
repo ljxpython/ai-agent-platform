@@ -136,6 +136,24 @@ def summarize_run_cases(cases: list[dict[str, Any]]) -> dict[str, Any]:
             "p95": percentile(vals, 95),
         }
 
+    first_token_vals = [
+        float(tb["first_token_ms"])
+        for c in active
+        for tb in [(c.get("results") or {}).get("timing_breakdown") or {}]
+        if isinstance(tb.get("first_token_ms"), (int, float))
+    ]
+    first_thinking_vals = [
+        float(tb["first_thinking_ms"])
+        for c in active
+        for tb in [(c.get("results") or {}).get("timing_breakdown") or {}]
+        if isinstance(tb.get("first_thinking_ms"), (int, float))
+    ]
+    first_tool_vals = [
+        float(tb["first_tool_call_ms"])
+        for c in active
+        for tb in [(c.get("results") or {}).get("timing_breakdown") or {}]
+        if isinstance(tb.get("first_tool_call_ms"), (int, float))
+    ]
     gen_vals = [
         float(tb["generation_ms"])
         for c in active
@@ -212,6 +230,9 @@ def summarize_run_cases(cases: list[dict[str, Any]]) -> dict[str, Any]:
             "p99": percentile(durations, 99),
         },
         "timing_breakdown": {
+            "first_token_ms": _timing_stats(first_token_vals),
+            "first_thinking_ms": _timing_stats(first_thinking_vals),
+            "first_tool_call_ms": _timing_stats(first_tool_vals),
             "ttft_ms": _timing_stats(ttfts),
             "generation_ms": _timing_stats(gen_vals),
             "agent_duration_ms": _timing_stats(durations),

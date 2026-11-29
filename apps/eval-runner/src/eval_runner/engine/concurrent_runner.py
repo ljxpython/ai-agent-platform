@@ -107,6 +107,9 @@ class ConcurrentEvalRunner:
                     else None
                 )
                 timing_breakdown = {
+                    "first_token_ms": evidence.first_token_ms,
+                    "first_thinking_ms": evidence.first_thinking_ms,
+                    "first_tool_call_ms": evidence.first_tool_call_ms,
                     "ttft_ms": evidence.ttft_ms,
                     "generation_ms": generation_ms,
                     "agent_duration_ms": evidence.duration_ms,

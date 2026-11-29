@@ -402,7 +402,16 @@ describe("L2 Anti-Bias Configuration UI", () => {
       cost_usd: 0,
       error_category: "runtime_error",
       evidence_path: null,
-      results: { final_answer: "", metrics: [] },
+      results: {
+        final_answer: "",
+        metrics: [],
+        timing_breakdown: {
+          first_token_ms: 320,
+          first_thinking_ms: 320,
+          first_tool_call_ms: 780,
+          ttft_ms: 400,
+        },
+      },
       case_snapshot: {
         mode: "single_turn",
         prompt_summary: "What is the area of the polygon?",
@@ -433,6 +442,9 @@ describe("L2 Anti-Bias Configuration UI", () => {
 
     expect(wrapper.text()).toContain("原题干与输入附件");
     expect(wrapper.text()).toContain("判定标准与黄金答案");
+    expect(wrapper.text()).toContain("首Token 320 ms");
+    expect(wrapper.text()).toContain("首次思考=320 ms");
+    expect(wrapper.text()).toContain("首次工具=780 ms");
     expect(wrapper.find('img[alt="poly.png"]').exists()).toBe(true);
   });
 });

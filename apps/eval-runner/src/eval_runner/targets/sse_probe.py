@@ -19,6 +19,9 @@ class SseProbeResult:
     error_category: str = "none"
     run_id: str | None = None
     interrupts: list[dict[str, Any]] | None = None
+    first_token_ms: int | None = None
+    first_thinking_ms: int | None = None
+    first_tool_call_ms: int | None = None
 
 
 def normalize_interrupts(raw: Any) -> list[dict[str, Any]]:
@@ -48,6 +51,86 @@ def _text_from_content(content: Any) -> str:
             if isinstance(b, dict) and b.get("type") == "text"
         )
     return ""
+
+
+def _has_nonempty_thinking_in_msg(item: dict[str, Any]) -> bool:
+    ak = item.get("additional_kwargs")
+    if isinstance(ak, dict):
+        for k in ("reasoning_content", "reasoning"):
+            if isinstance(ak.get(k), str) and ak[k].strip():
+                return True
+    for k in ("reasoning_content", "reasoning", "thinking"):
+        if isinstance(item.get(k), str) and item[k].strip():
+            return True
+    content = item.get("content")
+    if isinstance(content, list):
+        for b in content:
+            if isinstance(b, dict) and b.get("type") in {
+                "thinking",
+                "reasoning",
+                "reasoning_content",
+            }:
+                for val_k in ("thinking", "reasoning", "text"):
+                    if isinstance(b.get(val_k), str) and b[val_k].strip():
+                        return True
+    return False
+
+
+def _has_tool_call_in_msg(item: dict[str, Any]) -> bool:
+    for k in ("tool_calls", "tool_call_chunks"):
+        val = item.get(k)
+        if isinstance(val, list) and any(
+            isinstance(tc, dict) and (tc.get("name") or tc.get("id") or tc.get("args"))
+            for tc in val
+        ):
+            return True
+    content = item.get("content")
+    if isinstance(content, list):
+        for b in content:
+            if isinstance(b, dict) and b.get("type") in {
+                "tool_use",
+                "tool_call",
+                "server_tool_use",
+            }:
+                return True
+    return False
+
+
+def _detect_assistant_signals(payload: Any) -> tuple[bool, bool]:
+    """Detect (has_thinking, has_tool_call) in SSE message payload."""
+    has_thinking = False
+    has_tool_call = False
+    items = payload if isinstance(payload, list) else ([payload] if isinstance(payload, dict) else [])
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role", item.get("type"))
+        if role not in {"assistant", "ai", None}:
+            continue
+        if role is None and item.get("event") in {"message-start"}:
+            continue
+        if _has_nonempty_thinking_in_msg(item):
+            has_thinking = True
+        if _has_tool_call_in_msg(item):
+            has_tool_call = True
+        delta = item.get("delta")
+        if isinstance(delta, dict):
+            d_type = str(delta.get("type") or "")
+            if d_type in {"thinking", "reasoning", "reasoning_content"}:
+                for val_k in ("thinking", "reasoning", "text"):
+                    if isinstance(delta.get(val_k), str) and delta[val_k].strip():
+                        has_thinking = True
+            for k in ("reasoning_content", "reasoning", "thinking"):
+                if isinstance(delta.get(k), str) and delta[k].strip():
+                    has_thinking = True
+            if d_type in {"tool_use", "tool_call", "tool_call_chunk", "tool-call-begin"}:
+                has_tool_call = True
+        ev_type = str(item.get("event") or "")
+        if ev_type in {"reasoning-delta", "thinking-delta", "reasoning"}:
+            has_thinking = True
+        elif ev_type in {"tool-call", "tool-call-begin", "tool-call-delta"}:
+            has_tool_call = True
+    return has_thinking, has_tool_call
 
 
 def _extract_assistant_text(payload: Any) -> str:
@@ -113,11 +196,19 @@ def probe_sse_stream(
     """Parse platform SSE lines and compute real TTFT on first non-empty assistant text."""
     event_name = ""
     ttft_ms: int | None = None
+    first_token_ms: int | None = None
+    first_thinking_ms: int | None = None
+    first_tool_call_ms: int | None = None
     first_event_ms: int | None = None
     final_text = ""
     terminal_status = "success"
     run_id: str | None = None
     interrupts: list[dict[str, Any]] | None = None
+
+    def _record_first_token(ms: int) -> None:
+        nonlocal first_token_ms
+        if first_token_ms is None or ms < first_token_ms:
+            first_token_ms = ms
 
     for raw in lines:
         line = raw.rstrip("\r\n")
@@ -160,10 +251,18 @@ def probe_sse_stream(
                 interrupts = normalized
                 terminal_status = "interrupted"
         if method in {"messages/partial", "messages/metadata", "messages"}:
+            has_thinking, has_tool_call = _detect_assistant_signals(payload)
+            if has_thinking and first_thinking_ms is None:
+                first_thinking_ms = max(0, now_ms)
+                _record_first_token(first_thinking_ms)
+            if has_tool_call and first_tool_call_ms is None:
+                first_tool_call_ms = max(0, now_ms)
+                _record_first_token(first_tool_call_ms)
             text = _extract_assistant_text(payload)
             if text:
                 if ttft_ms is None and text.strip():
                     ttft_ms = max(0, now_ms)
+                    _record_first_token(ttft_ms)
                 final_text = text if method == "messages/partial" else final_text + text
         elif method in {"values", "updates"} and isinstance(payload, dict):
             if payload.get("__interrupt__"):
@@ -173,10 +272,28 @@ def probe_sse_stream(
                     terminal_status = "interrupted"
             msgs = payload.get("messages")
             if isinstance(msgs, list):
+                last_ai = next(
+                    (
+                        m
+                        for m in reversed(msgs)
+                        if isinstance(m, dict)
+                        and m.get("role", m.get("type")) in {"assistant", "ai"}
+                    ),
+                    None,
+                )
+                if last_ai is not None:
+                    has_thinking, has_tool_call = _detect_assistant_signals(last_ai)
+                    if has_thinking and first_thinking_ms is None:
+                        first_thinking_ms = max(0, now_ms)
+                        _record_first_token(first_thinking_ms)
+                    if has_tool_call and first_tool_call_ms is None:
+                        first_tool_call_ms = max(0, now_ms)
+                        _record_first_token(first_tool_call_ms)
                 text = _extract_assistant_text(msgs)
                 if text.strip():
                     if ttft_ms is None:
                         ttft_ms = max(0, now_ms)
+                        _record_first_token(ttft_ms)
                     final_text = text
 
     duration_ms = max(0, int(round((clock() - started_monotonic) * 1000)))
@@ -188,4 +305,7 @@ def probe_sse_stream(
         terminal_status=terminal_status,
         run_id=run_id,
         interrupts=interrupts,
+        first_token_ms=first_token_ms,
+        first_thinking_ms=first_thinking_ms,
+        first_tool_call_ms=first_tool_call_ms,
     )
