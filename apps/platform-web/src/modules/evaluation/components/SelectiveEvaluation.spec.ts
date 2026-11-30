@@ -85,6 +85,10 @@ describe("Selective Evaluation Components", () => {
             BaseButton: {
               template: "<button @click=\"$emit('click')\"><slot /></button>",
             },
+            BaseDialog: {
+              template: "<div v-if='show'><div>{{ title }}</div><slot /></div>",
+              props: ["show", "title", "width"],
+            },
             BaseInput: { template: "<input />" },
             BaseSelect: { template: "<div />" },
             SurfaceCard: { template: "<div><slot /></div>" },
@@ -104,6 +108,14 @@ describe("Selective Evaluation Components", () => {
       expect(wrapper.emitted("update:selectedCaseKeys")![0]).toEqual([
         ["case_001"],
       ]);
+
+      // 点击问题单元格弹出详情弹窗
+      await wrapper
+        .find('[data-testid="case-question-trigger"]')
+        .trigger("click");
+      expect(wrapper.text()).toContain("考题内容详情 · case_001");
+      expect(wrapper.text()).toContain("提问问题 / 仿真目标");
+      expect(wrapper.text()).toContain("标准黄金答案 (Ground Truth)");
     });
 
     it("handles select all, invert and clear selection", async () => {
@@ -119,6 +131,10 @@ describe("Selective Evaluation Components", () => {
           stubs: {
             BaseButton: {
               template: "<button @click=\"$emit('click')\"><slot /></button>",
+            },
+            BaseDialog: {
+              template: "<div v-if='show'><div>{{ title }}</div><slot /></div>",
+              props: ["show", "title", "width"],
             },
             BaseInput: { template: "<input />" },
             BaseSelect: { template: "<div />" },

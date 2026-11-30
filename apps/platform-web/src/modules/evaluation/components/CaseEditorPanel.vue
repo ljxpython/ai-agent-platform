@@ -72,6 +72,37 @@ const showSendSessionsModal = ref(false);
 const pickedSessionIds = ref<string[]>([]);
 const pickedSourceProjectId = ref("");
 const previewCaseRow = ref<EditableRow | null>(null);
+const detailDialogRow = ref<EditableRow | null>(null);
+const detailDialogFocus = ref<"question" | "ground_truth">("question");
+const detailDraftQuestion = ref("");
+const detailDraftGroundTruth = ref("");
+
+function openDetailDialog(
+  row: EditableRow,
+  focus: "question" | "ground_truth",
+) {
+  detailDialogRow.value = row;
+  detailDialogFocus.value = focus;
+  detailDraftQuestion.value = row.question;
+  detailDraftGroundTruth.value = row.ground_truth;
+}
+
+function applyDetailDialog(saveImmediately = false) {
+  const row = detailDialogRow.value;
+  if (!row) return;
+  const changed =
+    detailDraftQuestion.value !== row.question ||
+    detailDraftGroundTruth.value !== row.ground_truth;
+  row.question = detailDraftQuestion.value;
+  row.ground_truth = detailDraftGroundTruth.value;
+  if (changed) {
+    row.dirty = true;
+  }
+  detailDialogRow.value = null;
+  if (saveImmediately && canManageSuite.value && row.case_key.trim()) {
+    emit("saveBatch", [rowToPayload(row)]);
+  }
+}
 
 function handleEditorSessionsSelected(ids: string[], sourcePid?: string) {
   showPickSessionsModal.value = false;
@@ -564,23 +595,51 @@ function removeRow(row: EditableRow) {
                   </button>
                 </div>
               </td>
-              <td class="py-2.5 px-3">
-                <textarea
-                  v-model="row.question"
-                  rows="2"
-                  placeholder="输入提问指令或仿真任务目标..."
-                  class="pw-input w-full text-xs leading-relaxed resize-y"
-                  @input="row.dirty = true"
-                />
+              <td class="py-2.5 px-3 align-top">
+                <button
+                  type="button"
+                  data-testid="case-question-trigger"
+                  class="w-full text-left rounded-lg border border-gray-200 dark:border-dark-700 bg-white dark:bg-dark-900 px-2.5 py-2 text-xs leading-relaxed text-gray-800 dark:text-dark-100 hover:border-primary-400 dark:hover:border-primary-600 hover:bg-primary-50/30 dark:hover:bg-primary-950/20 transition cursor-pointer group"
+                  @click="openDetailDialog(row, 'question')"
+                >
+                  <p
+                    v-if="row.question"
+                    class="line-clamp-3 whitespace-pre-wrap break-words"
+                  >
+                    {{ row.question }}
+                  </p>
+                  <p v-else class="text-gray-400 dark:text-dark-500">
+                    输入提问指令或仿真任务目标...
+                  </p>
+                  <span
+                    class="mt-1 inline-block text-[10px] text-primary-600 dark:text-primary-400 opacity-75 group-hover:opacity-100"
+                  >
+                    点击弹出详情框查看 / 编辑 ↗
+                  </span>
+                </button>
               </td>
-              <td class="py-2.5 px-3">
-                <textarea
-                  v-model="row.ground_truth"
-                  rows="2"
-                  placeholder="输入黄金标准答案摘要..."
-                  class="pw-input w-full text-xs font-mono leading-relaxed resize-y text-emerald-700 dark:text-emerald-300"
-                  @input="row.dirty = true"
-                />
+              <td class="py-2.5 px-3 align-top">
+                <button
+                  type="button"
+                  data-testid="case-ground-truth-trigger"
+                  class="w-full text-left rounded-lg border border-gray-200 dark:border-dark-700 bg-white dark:bg-dark-900 px-2.5 py-2 text-xs font-mono leading-relaxed text-emerald-700 dark:text-emerald-300 hover:border-primary-400 dark:hover:border-primary-600 hover:bg-primary-50/30 dark:hover:bg-primary-950/20 transition cursor-pointer group"
+                  @click="openDetailDialog(row, 'ground_truth')"
+                >
+                  <p
+                    v-if="row.ground_truth"
+                    class="line-clamp-3 whitespace-pre-wrap break-words"
+                  >
+                    {{ row.ground_truth }}
+                  </p>
+                  <p v-else class="text-gray-400 dark:text-dark-500">
+                    输入黄金标准答案摘要...
+                  </p>
+                  <span
+                    class="mt-1 inline-block font-sans text-[10px] text-primary-600 dark:text-primary-400 opacity-75 group-hover:opacity-100"
+                  >
+                    点击弹出详情框查看 / 编辑 ↗
+                  </span>
+                </button>
               </td>
               <td class="py-3 px-3 space-y-1.5">
                 <div class="flex flex-wrap gap-1">
@@ -649,6 +708,104 @@ function removeRow(row: EditableRow) {
           以下附件已打包保存在评测集夹具（<code>metadata.fixture</code>）中，开考时会自动解码注入目标线程工作区。
         </p>
         <FixturePreviewList :raw-fixtures="rowFixtureMap(previewCaseRow)" />
+      </div>
+    </BaseDialog>
+
+    <BaseDialog
+      :show="Boolean(detailDialogRow)"
+      :title="`考题内容详情 · ${detailDialogRow?.case_key ?? ''}`"
+      width="wide"
+      @close="detailDialogRow = null"
+    >
+      <div v-if="detailDialogRow" class="space-y-4 text-xs">
+        <div class="flex flex-wrap items-center gap-2 text-gray-500">
+          <StatusPill tone="neutral">{{ detailDialogRow.split }}</StatusPill>
+          <StatusPill
+            :tone="detailDialogRow.raw.simulation ? 'info' : 'neutral'"
+          >
+            {{ rowModeLabel(detailDialogRow) }}
+          </StatusPill>
+          <span v-if="!canManageSuite" class="text-amber-600">
+            只读模式（仅题库归属项目成员可保存修改）
+          </span>
+        </div>
+
+        <div
+          class="space-y-1.5 rounded-xl p-3 border"
+          :class="
+            detailDialogFocus === 'question'
+              ? 'border-primary-300 dark:border-primary-700 bg-primary-50/20 dark:bg-primary-950/10'
+              : 'border-gray-200 dark:border-dark-700'
+          "
+        >
+          <div class="flex items-center justify-between">
+            <label class="font-semibold text-gray-800 dark:text-dark-100">
+              提问问题 / 仿真目标
+            </label>
+            <span class="text-[11px] text-gray-400">
+              {{ detailDraftQuestion.length }} 字
+            </span>
+          </div>
+          <textarea
+            v-model="detailDraftQuestion"
+            rows="6"
+            :readonly="!canManageSuite"
+            placeholder="输入提问指令或仿真任务目标..."
+            class="pw-input w-full text-xs leading-relaxed resize-y"
+          />
+        </div>
+
+        <div
+          class="space-y-1.5 rounded-xl p-3 border"
+          :class="
+            detailDialogFocus === 'ground_truth'
+              ? 'border-primary-300 dark:border-primary-700 bg-primary-50/20 dark:bg-primary-950/10'
+              : 'border-gray-200 dark:border-dark-700'
+          "
+        >
+          <div class="flex items-center justify-between">
+            <label class="font-semibold text-gray-800 dark:text-dark-100">
+              标准黄金答案 (Ground Truth)
+            </label>
+            <span class="text-[11px] text-gray-400">
+              {{ detailDraftGroundTruth.length }} 字
+            </span>
+          </div>
+          <textarea
+            v-model="detailDraftGroundTruth"
+            rows="9"
+            :readonly="!canManageSuite"
+            placeholder="输入黄金标准答案摘要..."
+            class="pw-input w-full text-xs font-mono leading-relaxed resize-y text-emerald-700 dark:text-emerald-300"
+          />
+        </div>
+
+        <div class="flex justify-end gap-2 pt-2">
+          <BaseButton
+            size="sm"
+            variant="secondary"
+            @click="detailDialogRow = null"
+          >
+            关闭
+          </BaseButton>
+          <template v-if="canManageSuite">
+            <BaseButton
+              size="sm"
+              variant="secondary"
+              @click="applyDetailDialog(false)"
+            >
+              暂存到表格
+            </BaseButton>
+            <BaseButton
+              size="sm"
+              variant="primary"
+              :disabled="busy"
+              @click="applyDetailDialog(true)"
+            >
+              保存本题
+            </BaseButton>
+          </template>
+        </div>
       </div>
     </BaseDialog>
 

@@ -776,7 +776,7 @@ const trialFinished = computed(() =>
 
               <div
                 v-if="msg.content"
-                class="rounded-2xl rounded-tl-xs px-4 py-3 text-xs leading-relaxed bg-white dark:bg-dark-900 border border-gray-200/90 dark:border-dark-800 text-gray-800 dark:text-dark-100 shadow-2xs break-words overflow-x-auto"
+                class="expert-compact-markdown rounded-2xl rounded-tl-xs px-3.5 py-2.5 text-xs leading-relaxed bg-white dark:bg-dark-900 border border-gray-200/90 dark:border-dark-800 text-gray-800 dark:text-dark-100 shadow-2xs break-words overflow-x-auto"
               >
                 <MarkdownContent :content="msg.content" />
               </div>
@@ -1048,3 +1048,62 @@ const trialFinished = computed(() =>
     </div>
   </BaseDrawer>
 </template>
+
+<style scoped>
+.expert-compact-markdown :deep(.pw-markdown) {
+  font-size: 0.75rem;
+  line-height: 1.625;
+}
+.expert-compact-markdown :deep(.pw-markdown h1) {
+  font-size: 0.9375rem;
+  line-height: 1.4;
+  margin-top: 0.75rem;
+  margin-bottom: 0.5rem;
+}
+.expert-compact-markdown :deep(.pw-markdown h2) {
+  font-size: 0.875rem;
+  line-height: 1.4;
+  margin-top: 0.75rem;
+  margin-bottom: 0.375rem;
+}
+.expert-compact-markdown :deep(.pw-markdown h3) {
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  margin-top: 0.625rem;
+  margin-bottom: 0.375rem;
+}
+.expert-compact-markdown :deep(.pw-markdown h4) {
+  font-size: 0.75rem;
+  line-height: 1.4;
+  margin-top: 0.5rem;
+  margin-bottom: 0.25rem;
+}
+.expert-compact-markdown :deep(.pw-markdown p) {
+  margin-top: 0.4rem;
+  margin-bottom: 0.4rem;
+  line-height: 1.625;
+}
+.expert-compact-markdown :deep(.pw-markdown ul),
+.expert-compact-markdown :deep(.pw-markdown ol) {
+  margin-top: 0.375rem;
+  margin-bottom: 0.375rem;
+  padding-left: 1.15rem;
+}
+.expert-compact-markdown :deep(.pw-markdown li) {
+  margin-top: 0.15rem;
+  margin-bottom: 0.15rem;
+}
+.expert-compact-markdown :deep(.pw-markdown blockquote) {
+  margin-top: 0.5rem;
+  margin-bottom: 0.5rem;
+  padding: 0.375rem 0.75rem;
+  font-size: 0.75rem;
+}
+.expert-compact-markdown :deep(.pw-markdown table) {
+  font-size: 0.75rem;
+}
+.expert-compact-markdown :deep(.pw-markdown th),
+.expert-compact-markdown :deep(.pw-markdown td) {
+  padding: 0.375rem 0.5rem;
+}
+</style>
