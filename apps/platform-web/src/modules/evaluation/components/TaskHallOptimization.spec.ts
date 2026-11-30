@@ -470,7 +470,8 @@ describe("Task Hall Optimization Components", () => {
     await traceBtn!.trigger("click");
     await flushPromises();
 
-    expect(openSpy).toHaveBeenCalledWith("about:blank", "_blank", "noopener");
+    expect(openSpy).toHaveBeenCalledWith("about:blank", "_blank");
+    expect(popupMock.opener).toBeNull();
     expect(popupMock.location.href).toContain(
       "#/experiments/23/traces/tr-real-999",
     );

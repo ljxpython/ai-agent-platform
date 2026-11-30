@@ -30,6 +30,7 @@ const emit = defineEmits<{
   openSuite: [suiteId: string];
   launchSuite: [suite: EvalSuiteItem];
   deleteSuite: [suiteId: string];
+  toggleVisibility: [suite: EvalSuiteItem];
   createSuite: [
     payload: {
       name: string;
@@ -388,9 +389,23 @@ function submitImportJsonl() {
                 {{ suite.name }}
               </h3>
               <StatusPill tone="info">{{ suite.suite_type }}</StatusPill>
+              <StatusPill
+                :tone="suite.visibility === 'shared' ? 'success' : 'neutral'"
+              >
+                {{ suite.visibility === "shared" ? "租户共用" : "项目私有" }}
+              </StatusPill>
               <StatusPill tone="neutral"
                 >{{ suite.case_count ?? 0 }} 道考题</StatusPill
               >
+              <StatusPill
+                v-if="suite.owner_project_id !== projectId"
+                tone="warning"
+              >
+                所属项目:
+                {{
+                  suite.owner_project_name || suite.owner_project_id.slice(0, 8)
+                }}
+              </StatusPill>
               <StatusPill v-if="suite.source_project_name" tone="success">
                 来源: {{ suite.source_project_name }}
               </StatusPill>
@@ -429,6 +444,15 @@ function submitImportJsonl() {
 
           <div class="flex items-center gap-2 shrink-0">
             <BaseButton
+              v-if="suite.can_manage ?? suite.owner_project_id === projectId"
+              size="sm"
+              variant="secondary"
+              @click="emit('toggleVisibility', suite)"
+            >
+              {{ suite.visibility === "shared" ? "设为私有" : "设为共用" }}
+            </BaseButton>
+            <BaseButton
+              v-if="suite.can_manage ?? suite.owner_project_id === projectId"
               size="sm"
               variant="danger"
               @click="emit('deleteSuite', suite.id)"

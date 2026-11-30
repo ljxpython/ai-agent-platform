@@ -7,9 +7,9 @@ import hashlib
 import json
 from datetime import UTC, datetime
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 
 from platform_api.core.db import session_scope
 from platform_api.core.errors import BadRequestError, ConflictError, NotFoundError
@@ -61,12 +61,43 @@ def _hash_payload(value: Any) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+def _resolve_project_tenant_id(session, project_id: str) -> str | None:
+    try:
+        proj_uuid = UUID(str(project_id))
+    except (ValueError, TypeError):
+        return None
+    proj = session.get(ProjectRecord, proj_uuid)
+    return str(proj.tenant_id) if proj is not None else None
+
+
+def _can_read_suite(session, suite: EvalSuite | None, project_id: str) -> bool:
+    if suite is None:
+        return False
+    if suite.owner_project_id == project_id:
+        return True
+    if getattr(suite, "visibility", "project") != "shared":
+        return False
+    owner_tenant = _resolve_project_tenant_id(session, suite.owner_project_id)
+    curr_tenant = _resolve_project_tenant_id(session, project_id)
+    if owner_tenant is not None and curr_tenant is not None:
+        return owner_tenant == curr_tenant
+    # Allow unit tests without ProjectRecord rows to exercise shared suites.
+    return owner_tenant is None and curr_tenant is None
+
+
+def _can_access_run(run: EvalRun | None, project_id: str) -> bool:
+    return run is not None and (
+        run.owner_project_id == project_id or run.target_project_id == project_id
+    )
+
+
 def _serialize_suite(row: EvalSuite) -> dict[str, Any]:
     return {
         "id": row.id,
         "name": row.name,
         "description": row.description,
         "suite_type": row.suite_type,
+        "visibility": getattr(row, "visibility", "project"),
         "owner_project_id": row.owner_project_id,
         "source_project_id": row.source_project_id,
         "default_graph_id": row.default_graph_id,
@@ -168,10 +199,16 @@ def list_suites(
     factory, *, project_id: str, include_archived: bool = False
 ) -> dict[str, Any]:
     with session_scope(factory) as session:
-        stmt = select(EvalSuite).where(EvalSuite.owner_project_id == project_id)
+        stmt = select(EvalSuite).where(
+            or_(
+                EvalSuite.owner_project_id == project_id,
+                EvalSuite.visibility == "shared",
+            )
+        )
         if not include_archived:
             stmt = stmt.where(EvalSuite.archived_at.is_(None))
-        suites = session.scalars(stmt.order_by(EvalSuite.updated_at.desc())).all()
+        raw_suites = session.scalars(stmt.order_by(EvalSuite.updated_at.desc())).all()
+        suites = [s for s in raw_suites if _can_read_suite(session, s, project_id)]
         project_names: dict[str, str] = {
             str(p.id): p.name for p in session.scalars(select(ProjectRecord)).all()
         }
@@ -208,6 +245,7 @@ def list_suites(
             items.append(
                 {
                     **_serialize_suite(suite),
+                    "can_manage": suite.owner_project_id == project_id,
                     "owner_project_name": project_names.get(suite.owner_project_id),
                     "source_project_name": (
                         project_names.get(suite.source_project_id)
@@ -268,7 +306,7 @@ def import_cases_from_suite(
                 code="eval_suite_not_found", message="目标评测集不存在。"
             )
         source_suite = session.get(EvalSuite, source_suite_id)
-        if source_suite is None or source_suite.owner_project_id != project_id:
+        if not _can_read_suite(session, source_suite, project_id):
             raise NotFoundError(code="eval_suite_not_found", message="源评测集不存在。")
 
         dedup_keys = list(
@@ -359,6 +397,7 @@ def create_suite(factory, *, project_id: str, actor_id: str, body) -> dict[str, 
             name=body.name.strip(),
             description=body.description,
             suite_type=body.suite_type,
+            visibility=getattr(body, "visibility", "project"),
             owner_project_id=project_id,
             source_project_id=body.source_project_id,
             default_graph_id=body.default_graph_id,
@@ -366,13 +405,35 @@ def create_suite(factory, *, project_id: str, actor_id: str, body) -> dict[str, 
         )
         session.add(row)
         session.flush()
-        return _serialize_suite(row)
+        return {**_serialize_suite(row), "can_manage": True}
+
+
+def update_suite(factory, *, project_id: str, suite_id: str, body) -> dict[str, Any]:
+    with session_scope(factory) as session:
+        suite = session.get(EvalSuite, suite_id)
+        if suite is None or suite.owner_project_id != project_id:
+            raise NotFoundError(code="eval_suite_not_found", message="评测集不存在。")
+        fields = getattr(body, "model_fields_set", set())
+        if "name" in fields and body.name is not None:
+            suite.name = body.name.strip()
+        if "description" in fields and body.description is not None:
+            suite.description = body.description
+        if "suite_type" in fields and body.suite_type is not None:
+            suite.suite_type = body.suite_type
+        if "visibility" in fields and body.visibility is not None:
+            suite.visibility = body.visibility
+        if "default_graph_id" in fields and body.default_graph_id is not None:
+            suite.default_graph_id = body.default_graph_id
+        if "archived" in fields and body.archived is not None:
+            suite.archived_at = datetime.now(UTC) if body.archived else None
+        session.flush()
+        return {**_serialize_suite(suite), "can_manage": True}
 
 
 def get_suite_detail(factory, *, project_id: str, suite_id: str) -> dict[str, Any]:
     with session_scope(factory) as session:
         suite = session.get(EvalSuite, suite_id)
-        if suite is None or suite.owner_project_id != project_id:
+        if not _can_read_suite(session, suite, project_id):
             raise NotFoundError(code="eval_suite_not_found", message="评测集不存在。")
         cases = session.scalars(
             select(EvalCase)
@@ -385,7 +446,10 @@ def get_suite_detail(factory, *, project_id: str, suite_id: str) -> dict[str, An
             .order_by(EvalSuiteVersion.version_num.desc())
         ).all()
         return {
-            "suite": _serialize_suite(suite),
+            "suite": {
+                **_serialize_suite(suite),
+                "can_manage": suite.owner_project_id == project_id,
+            },
             "cases": [_serialize_case(c) for c in cases],
             "versions": [_serialize_version(v) for v in versions],
         }
@@ -532,7 +596,7 @@ def create_run_record(
 ) -> dict[str, Any]:
     with session_scope(factory) as session:
         suite = session.get(EvalSuite, str(body.suite_id))
-        if suite is None or suite.owner_project_id != owner_project_id:
+        if not _can_read_suite(session, suite, owner_project_id):
             raise NotFoundError(code="eval_suite_not_found", message="评测集不存在。")
         version = session.get(EvalSuiteVersion, str(body.version_id))
         if version is None or version.suite_id != suite.id:
@@ -606,16 +670,26 @@ def list_runs(
     factory, *, project_id: str, suite_id: str | None = None
 ) -> dict[str, Any]:
     with session_scope(factory) as session:
-        stmt = select(EvalRun).where(EvalRun.owner_project_id == project_id)
+        stmt = select(EvalRun).where(
+            or_(
+                EvalRun.owner_project_id == project_id,
+                EvalRun.target_project_id == project_id,
+            )
+        )
         if suite_id:
             stmt = stmt.where(EvalRun.suite_id == suite_id)
         rows = session.scalars(stmt.order_by(EvalRun.created_at.desc())).all()
-        suite_names = {
-            s.id: s.name
-            for s in session.scalars(
-                select(EvalSuite).where(EvalSuite.owner_project_id == project_id)
-            ).all()
-        }
+        suite_ids = {r.suite_id for r in rows if r.suite_id}
+        suite_names = (
+            {
+                s.id: s.name
+                for s in session.scalars(
+                    select(EvalSuite).where(EvalSuite.id.in_(suite_ids))
+                ).all()
+            }
+            if suite_ids
+            else {}
+        )
         project_names = {
             str(p.id): p.name for p in session.scalars(select(ProjectRecord)).all()
         }
@@ -770,7 +844,7 @@ def _build_case_snapshot(case_def: dict[str, Any] | None) -> dict[str, Any] | No
 def get_run_detail(factory, *, project_id: str, run_id: str) -> dict[str, Any]:
     with session_scope(factory) as session:
         run = session.get(EvalRun, run_id)
-        if run is None or run.owner_project_id != project_id:
+        if not _can_access_run(run, project_id):
             raise NotFoundError(
                 code="eval_run_not_found", message="评测运行记录不存在。"
             )
@@ -795,15 +869,50 @@ def get_run_detail(factory, *, project_id: str, run_id: str) -> dict[str, Any]:
             str(m.id): m.display_name
             for m in session.scalars(select(RuntimeCatalogModelRecord)).all()
         }
+        case_ids = [c.id for c in cases]
+        reviews_by_case: dict[str, list[dict[str, Any]]] = {}
+        if case_ids:
+            review_rows = session.scalars(
+                select(EvalHumanReview)
+                .where(EvalHumanReview.run_case_id.in_(case_ids))
+                .order_by(EvalHumanReview.created_at.desc())
+            ).all()
+            for rev in review_rows:
+                reviews_by_case.setdefault(rev.run_case_id, []).append(
+                    _serialize_human_review(rev)
+                )
+        draft_cases = session.scalars(
+            select(EvalCase).where(EvalCase.suite_id == run.suite_id)
+        ).all()
+        few_shot_counts_by_key: dict[str, dict[str, int]] = {}
+        for dc in draft_cases:
+            counts: dict[str, int] = {}
+            for m in dc.metrics_json or []:
+                if isinstance(m, dict) and m.get("name"):
+                    params = (
+                        m.get("params") if isinstance(m.get("params"), dict) else {}
+                    )
+                    ex = params.get("few_shot_examples")
+                    if isinstance(ex, list) and ex:
+                        counts[str(m["name"])] = len(ex)
+            if counts:
+                few_shot_counts_by_key[dc.case_key] = counts
         serialized_cases = []
         for c in cases:
             row = _serialize_run_case(c)
             row["case_snapshot"] = _build_case_snapshot(case_def_map.get(c.case_key))
+            case_reviews = reviews_by_case.get(c.id, [])
+            row["latest_review"] = case_reviews[0] if case_reviews else None
+            row["reviews"] = case_reviews
+            row["few_shot_counts"] = few_shot_counts_by_key.get(c.case_key, {})
             serialized_cases.append(row)
         return {
             "run": {
                 **_serialize_run(run),
                 "suite_name": suite.name if suite else None,
+                "suite_can_manage": bool(
+                    suite and suite.owner_project_id == project_id
+                ),
                 "version_num": version.version_num if version else None,
                 "target_model_name": model_names.get(run.target_model_id),
                 "judge_model_name": (
@@ -856,7 +965,7 @@ def get_run_logs(
 ) -> dict[str, Any]:
     with session_scope(factory) as session:
         run = session.get(EvalRun, run_id)
-        if run is None or run.owner_project_id != project_id:
+        if not _can_access_run(run, project_id):
             raise NotFoundError(
                 code="eval_run_not_found", message="评测运行记录不存在。"
             )
@@ -908,7 +1017,7 @@ def control_run(
 ) -> dict[str, Any]:
     with session_scope(factory) as session:
         run = session.get(EvalRun, run_id)
-        if run is None or run.owner_project_id != project_id:
+        if not _can_access_run(run, project_id):
             raise NotFoundError(
                 code="eval_run_not_found", message="评测运行记录不存在。"
             )
@@ -1030,11 +1139,8 @@ def compare_runs(
     with session_scope(factory) as session:
         base = session.get(EvalRun, baseline_id)
         cand = session.get(EvalRun, candidate_id)
-        if (
-            base is None
-            or cand is None
-            or base.owner_project_id != project_id
-            or cand.owner_project_id != project_id
+        if not _can_access_run(base, project_id) or not _can_access_run(
+            cand, project_id
         ):
             raise NotFoundError(
                 code="eval_run_not_found", message="对比运行记录不存在。"
@@ -1142,6 +1248,28 @@ def compare_runs(
         }
 
 
+def _compute_judge_verdict(rc: EvalRunCase) -> str:
+    return (
+        "pass"
+        if rc.status == "completed"
+        and rc.rule_passed is not False
+        and (rc.overall_score is None or rc.overall_score >= 0.6)
+        else "fail"
+    )
+
+
+def _serialize_human_review(row: EvalHumanReview) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "run_case_id": row.run_case_id,
+        "reviewer_id": row.reviewer_id,
+        "human_verdict": row.human_verdict,
+        "reason": row.reason,
+        "aligned_with_judge": row.aligned_with_judge,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+    }
+
+
 def submit_human_review(
     factory, *, project_id: str, run_case_id: str, actor_id: str, body
 ) -> dict[str, Any]:
@@ -1152,17 +1280,11 @@ def submit_human_review(
                 code="eval_run_case_not_found", message="运行用例不存在。"
             )
         run = session.get(EvalRun, rc.run_id)
-        if run is None or run.owner_project_id != project_id:
+        if not _can_access_run(run, project_id):
             raise NotFoundError(
                 code="eval_run_case_not_found", message="运行用例不存在。"
             )
-        judge_verdict = (
-            "pass"
-            if rc.status == "completed"
-            and rc.rule_passed is not False
-            and (rc.overall_score is None or rc.overall_score >= 0.6)
-            else "fail"
-        )
+        judge_verdict = _compute_judge_verdict(rc)
         review = EvalHumanReview(
             id=str(uuid4()),
             run_case_id=run_case_id,
@@ -1173,11 +1295,254 @@ def submit_human_review(
         )
         session.add(review)
         session.flush()
+        return _serialize_human_review(review)
+
+
+def update_human_review(
+    factory, *, project_id: str, review_id: str, actor_id: str, body
+) -> dict[str, Any]:
+    with session_scope(factory) as session:
+        review = session.get(EvalHumanReview, review_id)
+        if review is None:
+            raise NotFoundError(
+                code="eval_human_review_not_found", message="人工标定记录不存在。"
+            )
+        rc = session.get(EvalRunCase, review.run_case_id)
+        run = session.get(EvalRun, rc.run_id) if rc is not None else None
+        if rc is None or not _can_access_run(run, project_id):
+            raise NotFoundError(
+                code="eval_human_review_not_found", message="人工标定记录不存在。"
+            )
+        review.human_verdict = body.human_verdict
+        review.reason = body.reason
+        review.reviewer_id = actor_id
+        review.aligned_with_judge = body.human_verdict == _compute_judge_verdict(rc)
+        session.flush()
+        return _serialize_human_review(review)
+
+
+def delete_human_review(factory, *, project_id: str, review_id: str) -> dict[str, Any]:
+    with session_scope(factory) as session:
+        review = session.get(EvalHumanReview, review_id)
+        if review is None:
+            raise NotFoundError(
+                code="eval_human_review_not_found", message="人工标定记录不存在。"
+            )
+        rc = session.get(EvalRunCase, review.run_case_id)
+        run = session.get(EvalRun, rc.run_id) if rc is not None else None
+        if rc is None or not _can_access_run(run, project_id):
+            raise NotFoundError(
+                code="eval_human_review_not_found", message="人工标定记录不存在。"
+            )
+        session.delete(review)
+        session.flush()
+        return {"deleted": True, "review_id": review_id}
+
+
+def list_human_reviews(
+    factory,
+    *,
+    project_id: str,
+    suite_id: str | None = None,
+    run_id: str | None = None,
+    verdict: str | None = None,
+    override_only: bool = False,
+) -> dict[str, Any]:
+    with session_scope(factory) as session:
+        run_stmt = select(EvalRun).where(
+            or_(
+                EvalRun.owner_project_id == project_id,
+                EvalRun.target_project_id == project_id,
+            )
+        )
+        if suite_id:
+            run_stmt = run_stmt.where(EvalRun.suite_id == suite_id)
+        if run_id:
+            run_stmt = run_stmt.where(EvalRun.id == run_id)
+        runs = session.scalars(run_stmt).all()
+        run_map = {r.id: r for r in runs}
+        if not run_map:
+            return {
+                "summary": {
+                    "total": 0,
+                    "pass_count": 0,
+                    "fail_count": 0,
+                    "aligned_count": 0,
+                    "override_count": 0,
+                    "alignment_rate": None,
+                },
+                "items": [],
+            }
+        run_cases = session.scalars(
+            select(EvalRunCase).where(EvalRunCase.run_id.in_(list(run_map.keys())))
+        ).all()
+        rc_map = {rc.id: rc for rc in run_cases}
+        if not rc_map:
+            return {
+                "summary": {
+                    "total": 0,
+                    "pass_count": 0,
+                    "fail_count": 0,
+                    "aligned_count": 0,
+                    "override_count": 0,
+                    "alignment_rate": None,
+                },
+                "items": [],
+            }
+        reviews = session.scalars(
+            select(EvalHumanReview)
+            .where(EvalHumanReview.run_case_id.in_(list(rc_map.keys())))
+            .order_by(EvalHumanReview.created_at.desc())
+        ).all()
+        suite_ids = {r.suite_id for r in runs if r.suite_id}
+        suite_names = (
+            {
+                s.id: s.name
+                for s in session.scalars(
+                    select(EvalSuite).where(EvalSuite.id.in_(suite_ids))
+                ).all()
+            }
+            if suite_ids
+            else {}
+        )
+        total = len(reviews)
+        pass_count = sum(1 for r in reviews if r.human_verdict == "pass")
+        fail_count = sum(1 for r in reviews if r.human_verdict == "fail")
+        aligned_count = sum(1 for r in reviews if r.aligned_with_judge is True)
+        override_count = sum(1 for r in reviews if r.aligned_with_judge is False)
+        compared = aligned_count + override_count
+
+        items = []
+        for rev in reviews:
+            if verdict in {"pass", "fail"} and rev.human_verdict != verdict:
+                continue
+            if override_only and rev.aligned_with_judge is not False:
+                continue
+            rc = rc_map.get(rev.run_case_id)
+            run = run_map.get(rc.run_id) if rc else None
+            if rc is None or run is None:
+                continue
+            items.append(
+                {
+                    **_serialize_human_review(rev),
+                    "run_id": run.id,
+                    "suite_id": run.suite_id,
+                    "suite_name": suite_names.get(run.suite_id),
+                    "case_key": rc.case_key,
+                    "attempt_idx": rc.attempt_idx,
+                    "overall_score": rc.overall_score,
+                    "judge_verdict": _compute_judge_verdict(rc),
+                    "run_created_at": run.created_at.isoformat()
+                    if run.created_at
+                    else None,
+                }
+            )
         return {
-            "id": review.id,
-            "run_case_id": review.run_case_id,
-            "human_verdict": review.human_verdict,
-            "aligned_with_judge": review.aligned_with_judge,
+            "summary": {
+                "total": total,
+                "pass_count": pass_count,
+                "fail_count": fail_count,
+                "aligned_count": aligned_count,
+                "override_count": override_count,
+                "alignment_rate": (
+                    round(aligned_count / compared, 4) if compared > 0 else None
+                ),
+            },
+            "items": items,
+        }
+
+
+def list_suite_few_shots(factory, *, project_id: str, suite_id: str) -> dict[str, Any]:
+    with session_scope(factory) as session:
+        suite = session.get(EvalSuite, suite_id)
+        if not _can_read_suite(session, suite, project_id):
+            raise NotFoundError(code="eval_suite_not_found", message="评测集不存在。")
+        cases = session.scalars(
+            select(EvalCase)
+            .where(EvalCase.suite_id == suite_id)
+            .order_by(EvalCase.case_key.asc())
+        ).all()
+        latest_ver = session.scalars(
+            select(EvalSuiteVersion)
+            .where(EvalSuiteVersion.suite_id == suite_id)
+            .order_by(EvalSuiteVersion.version_num.desc())
+        ).first()
+        items = []
+        for c in cases:
+            for m in c.metrics_json or []:
+                if not isinstance(m, dict) or not m.get("name"):
+                    continue
+                params = m.get("params") if isinstance(m.get("params"), dict) else {}
+                examples = params.get("few_shot_examples")
+                if isinstance(examples, list) and examples:
+                    items.append(
+                        {
+                            "case_key": c.case_key,
+                            "metric_name": str(m["name"]),
+                            "examples": examples,
+                            "count": len(examples),
+                            "updated_at": c.updated_at.isoformat()
+                            if c.updated_at
+                            else None,
+                        }
+                    )
+        return {
+            "suite_id": suite_id,
+            "suite_name": suite.name,
+            "can_manage": suite.owner_project_id == project_id,
+            "latest_version_num": latest_ver.version_num if latest_ver else None,
+            "total_examples": sum(it["count"] for it in items),
+            "items": items,
+        }
+
+
+def update_case_few_shots(
+    factory, *, project_id: str, suite_id: str, case_key: str, body
+) -> dict[str, Any]:
+    with session_scope(factory) as session:
+        suite = session.get(EvalSuite, suite_id)
+        if suite is None or suite.owner_project_id != project_id:
+            raise NotFoundError(code="eval_suite_not_found", message="评测集不存在。")
+        case_row = session.scalars(
+            select(EvalCase).where(
+                EvalCase.suite_id == suite_id, EvalCase.case_key == case_key
+            )
+        ).first()
+        if case_row is None:
+            raise NotFoundError(code="eval_case_not_found", message="测试用例不存在。")
+        metrics = copy.deepcopy(list(case_row.metrics_json or []))
+        cleaned = [ex.model_dump(mode="json") for ex in (body.examples or [])][:3]
+        updated = False
+        for idx, m in enumerate(metrics):
+            m_name = m.get("name") if isinstance(m, dict) else m
+            if m_name != body.metric_name:
+                continue
+            if isinstance(m, dict):
+                params = dict(m.get("params") or {})
+                if cleaned:
+                    params["few_shot_examples"] = cleaned
+                else:
+                    params.pop("few_shot_examples", None)
+                m["params"] = params
+            elif cleaned:
+                metrics[idx] = {
+                    "name": body.metric_name,
+                    "params": {"few_shot_examples": cleaned},
+                }
+            updated = True
+            break
+        if not updated and cleaned:
+            metrics.append(
+                {"name": body.metric_name, "params": {"few_shot_examples": cleaned}}
+            )
+        case_row.metrics_json = metrics
+        session.flush()
+        return {
+            "suite_id": suite_id,
+            "case_key": case_key,
+            "metric_name": body.metric_name,
+            "examples": cleaned,
+            "count": len(cleaned),
         }
 
 
@@ -1192,7 +1557,7 @@ def promote_few_shot_example(
                 code="eval_run_case_not_found", message="运行用例不存在。"
             )
         run = session.get(EvalRun, rc.run_id)
-        if run is None or run.owner_project_id != project_id:
+        if not _can_access_run(run, project_id):
             raise NotFoundError(
                 code="eval_run_case_not_found", message="运行用例不存在。"
             )

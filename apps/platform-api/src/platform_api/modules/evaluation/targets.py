@@ -315,9 +315,21 @@ async def check_readiness(
                     "missing_capabilities": missing_caps,
                 }
             )
-    ready = len(missing_models) == 0 and len(incompatible_cases) == 0
+    contract_ok = (
+        runtime.get("schema") == "evaluation-runtime/v1"
+        and runtime.get("available") is True
+        and STARTUP_MANIFEST["package_sha256"] != "unavailable"
+    )
+    contract_warning = (
+        None
+        if contract_ok
+        else "执行环境缺少可用的评测版本与证据契约（请确认 Runtime 已启用 RUNTIME_EVALUATION_EVIDENCE_ENABLED=1 并已重启）。"
+    )
+    ready = contract_ok and len(missing_models) == 0 and len(incompatible_cases) == 0
     return {
         "ready": ready,
+        "contract_ok": contract_ok,
+        "contract_warning": contract_warning,
         "target_project_id": target_project_id,
         "graph_id": agent["graph_id"],
         "graph_features": graph_features,

@@ -16,6 +16,7 @@ class SuiteCreate(StrictBody):
     name: str = Field(min_length=1, max_length=128)
     description: str = Field(default="", max_length=4000)
     suite_type: Literal["golden", "regression", "curated", "benchmark"] = "curated"
+    visibility: Literal["project", "shared"] = "project"
     source_project_id: str | None = Field(default=None, max_length=64)
     default_graph_id: Literal[
         "dearflow_agent", "showcase_demo", "reference_agent", "workflow_demo"
@@ -26,6 +27,7 @@ class SuiteUpdate(StrictBody):
     name: str | None = Field(default=None, min_length=1, max_length=128)
     description: str | None = Field(default=None, max_length=4000)
     suite_type: Literal["golden", "regression", "curated", "benchmark"] | None = None
+    visibility: Literal["project", "shared"] | None = None
     default_graph_id: (
         Literal["dearflow_agent", "showcase_demo", "reference_agent", "workflow_demo"]
         | None
@@ -113,6 +115,18 @@ class PromoteFewShotRequest(StrictBody):
     rationale: str = Field(min_length=1, max_length=600)
     input_summary: str | None = Field(default=None, max_length=600)
     output_summary: str | None = Field(default=None, max_length=600)
+
+
+class FewShotExampleItem(StrictBody):
+    tier: str = Field(min_length=1, max_length=64)
+    rationale: str = Field(min_length=1, max_length=600)
+    input_summary: str = Field(default="", max_length=600)
+    output_summary: str = Field(default="", max_length=600)
+
+
+class FewShotExamplesUpdate(StrictBody):
+    metric_name: str = Field(min_length=1, max_length=64)
+    examples: list[FewShotExampleItem] = Field(default_factory=list, max_length=3)
 
 
 class PatrolGateConfig(StrictBody):

@@ -53,6 +53,24 @@ def _format_transcript(evidence: Evidence) -> str:
     return "\n".join(lines)
 
 
+def _format_actual_output(evidence: Evidence) -> str:
+    """Include all assistant turns for multi-turn/simulation cases instead of only the last turn."""
+    turns = (evidence.checks or {}).get("transcript") or []
+    assistant_turns = [
+        str(t.get("content") or "").strip()
+        for t in turns
+        if isinstance(t, dict)
+        and t.get("role") == "assistant"
+        and str(t.get("content") or "").strip()
+    ]
+    if len(assistant_turns) > 1:
+        return "\n\n".join(
+            f"[第 {idx} 轮助手回复]\n{content}"
+            for idx, content in enumerate(assistant_turns, 1)
+        )
+    return evidence.final_answer
+
+
 def _format_tool_trace(evidence: Evidence) -> str:
     if not evidence.tool_events:
         return "无工具调用事件。"
@@ -192,9 +210,10 @@ def evaluate_l2_deepeval(
         summary_arts = {k: v[:600] for k, v in list(evidence.artifacts.items())[:8]}
         whitebox_context.append(f"[工作区产物]\n{json.dumps(summary_arts, ensure_ascii=False)}")
 
+    actual_output = _format_actual_output(evidence)
     test_case = LLMTestCase(
         input=user_input,
-        actual_output=evidence.final_answer,
+        actual_output=actual_output,
         expected_output=expected_output or None,
         retrieval_context=evidence.retrieved_contexts or None,
         context=whitebox_context or None,
@@ -259,7 +278,7 @@ def evaluate_l2_deepeval(
         if bool(spec.params.get("position_swap")) and can_swap:
             swapped_case = LLMTestCase(
                 input=user_input,
-                actual_output=evidence.final_answer,
+                actual_output=actual_output,
                 expected_output=expected_output or None,
                 retrieval_context=list(reversed(evidence.retrieved_contexts)) or None,
                 context=list(reversed(whitebox_context)) or None,

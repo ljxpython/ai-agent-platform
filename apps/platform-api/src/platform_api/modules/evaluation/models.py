@@ -70,6 +70,9 @@ class EvalSuite(Base):
     owner_project_id: Mapped[str] = mapped_column(
         String(64), nullable=False, index=True
     )
+    visibility: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="project", index=True
+    )
     source_project_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     default_graph_id: Mapped[str] = mapped_column(
         String(64), nullable=False, default="dearflow_agent"

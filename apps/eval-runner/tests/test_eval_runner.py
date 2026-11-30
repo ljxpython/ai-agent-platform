@@ -1128,3 +1128,29 @@ def test_worker_retry_or_resume_aggregates_full_run_cases_and_recovers_running(t
         assert summary["ttft_ms"]["p50"] == 500
         assert summary["ttft_ms"]["p95"] == 1000
         assert summary["progress"]["completed"] == 3
+
+
+def test_format_actual_output_aggregates_multi_turn_assistant_replies():
+    from eval_runner.scorers.deepeval_adapter import _format_actual_output
+
+    single = Evidence(case_key="c1", final_answer="仅单轮回答", checks={"transcript": [{"role": "assistant", "content": "仅单轮回答"}]})
+    assert _format_actual_output(single) == "仅单轮回答"
+
+    multi = Evidence(
+        case_key="c2",
+        final_answer="最后一轮：撒哈拉 920 万平方公里",
+        checks={
+            "transcript": [
+                {"role": "user", "content": "星星有多少"},
+                {"role": "assistant", "content": "全天约 5000-9000 颗"},
+                {"role": "user", "content": "沙子有多少"},
+                {"role": "assistant", "content": "地球约 7.5e18 颗"},
+                {"role": "user", "content": "撒哈拉多大"},
+                {"role": "assistant", "content": "最后一轮：撒哈拉 920 万平方公里"},
+            ]
+        },
+    )
+    out = _format_actual_output(multi)
+    assert "[第 1 轮助手回复]\n全天约 5000-9000 颗" in out
+    assert "[第 2 轮助手回复]\n地球约 7.5e18 颗" in out
+    assert "[第 3 轮助手回复]\n最后一轮：撒哈拉 920 万平方公里" in out

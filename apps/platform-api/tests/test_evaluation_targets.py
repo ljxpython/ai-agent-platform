@@ -159,3 +159,38 @@ def test_resume_preserves_original_gateway_configuration(target):
     body = targets.EvaluationRun(target=value, run=run)
     asyncio.run(targets.create_run(gateway, None, project, "thread", body, "key"))
     assert gateway.create_thread_run.call_args.kwargs["payload"] == run
+
+
+def test_check_readiness_flags_unavailable_runtime_contract(monkeypatch):
+    from uuid import UUID
+
+    project, agent, model = (str(uuid4()) for _ in range(3))
+    monkeypatch.setattr(
+        targets,
+        "configured_target",
+        lambda *_args, **_kwargs: ({"id": agent, "graph_id": "dearflow_agent"}, {}),
+    )
+    gateway = NS(
+        evaluation_capabilities=AsyncMock(
+            return_value={
+                "schema": "evaluation-runtime/v1",
+                "available": False,
+                "graph_features": {"workspace_files": True},
+            }
+        )
+    )
+    factory = MagicMock()
+    factory.return_value.__enter__.return_value.get.return_value = None
+    res = asyncio.run(
+        targets.check_readiness(
+            gateway,
+            factory,
+            actor=NS(user_id="u1"),
+            target_project_id=project,
+            agent_id=UUID(agent),
+            model_id=UUID(model),
+        )
+    )
+    assert res["ready"] is False
+    assert res["contract_ok"] is False
+    assert "RUNTIME_EVALUATION_EVIDENCE_ENABLED=1" in (res["contract_warning"] or "")

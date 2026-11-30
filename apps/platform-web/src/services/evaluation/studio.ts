@@ -39,6 +39,8 @@ export interface EvalSuiteItem {
   name: string;
   description: string;
   suite_type: "golden" | "regression" | "curated" | "benchmark";
+  visibility?: "project" | "shared";
+  can_manage?: boolean;
   owner_project_id: string;
   owner_project_name?: string | null;
   source_project_id: string | null;
@@ -159,6 +161,16 @@ export interface EvalRunCaseSnapshot {
   fixtures: EvalCaseFixturePreview[];
 }
 
+export interface EvalHumanReviewItem {
+  id: string;
+  run_case_id: string;
+  reviewer_id: string;
+  human_verdict: "pass" | "fail";
+  reason: string;
+  aligned_with_judge: boolean | null;
+  created_at: string | null;
+}
+
 export interface EvalRunCaseItem {
   id: string;
   run_id: string;
@@ -177,10 +189,15 @@ export interface EvalRunCaseItem {
   evidence_path: string | null;
   results: Record<string, unknown>;
   case_snapshot?: EvalRunCaseSnapshot | null;
+  latest_review?: EvalHumanReviewItem | null;
+  reviews?: EvalHumanReviewItem[];
+  few_shot_counts?: Record<string, number>;
 }
 
 export interface ReadinessResult {
   ready: boolean;
+  contract_ok?: boolean;
+  contract_warning?: string | null;
   target_project_id: string;
   graph_id: string;
   graph_features: Record<string, boolean>;
@@ -409,11 +426,32 @@ export async function createSuite(
     name: string;
     description: string;
     suite_type: EvalSuiteItem["suite_type"];
+    visibility?: "project" | "shared";
     default_graph_id: EvalSuiteItem["default_graph_id"];
   },
 ): Promise<EvalSuiteItem> {
   const { data } = await platformHttpClient.post<EvalSuiteItem>(
     "/api/evaluation/studio/suites",
+    payload,
+    { headers: projectHeaders(projectId) },
+  );
+  return data;
+}
+
+export async function updateSuite(
+  projectId: string,
+  suiteId: string,
+  payload: {
+    name?: string;
+    description?: string;
+    suite_type?: EvalSuiteItem["suite_type"];
+    visibility?: "project" | "shared";
+    default_graph_id?: EvalSuiteItem["default_graph_id"];
+    archived?: boolean;
+  },
+): Promise<EvalSuiteItem> {
+  const { data } = await platformHttpClient.patch<EvalSuiteItem>(
+    `/api/evaluation/studio/suites/${suiteId}`,
     payload,
     { headers: projectHeaders(projectId) },
   );
@@ -837,12 +875,136 @@ export async function submitHumanReview(
   projectId: string,
   runCaseId: string,
   payload: { human_verdict: "pass" | "fail"; reason: string },
-): Promise<void> {
-  await platformHttpClient.post(
+): Promise<EvalHumanReviewItem> {
+  const { data } = await platformHttpClient.post<EvalHumanReviewItem>(
     `/api/evaluation/studio/run-cases/${runCaseId}/review`,
     payload,
     { headers: projectHeaders(projectId) },
   );
+  return data;
+}
+
+export async function updateHumanReview(
+  projectId: string,
+  reviewId: string,
+  payload: { human_verdict: "pass" | "fail"; reason: string },
+): Promise<EvalHumanReviewItem> {
+  const { data } = await platformHttpClient.patch<EvalHumanReviewItem>(
+    `/api/evaluation/studio/reviews/${reviewId}`,
+    payload,
+    { headers: projectHeaders(projectId) },
+  );
+  return data;
+}
+
+export async function deleteHumanReview(
+  projectId: string,
+  reviewId: string,
+): Promise<{ deleted: boolean; review_id: string }> {
+  const { data } = await platformHttpClient.delete<{
+    deleted: boolean;
+    review_id: string;
+  }>(`/api/evaluation/studio/reviews/${reviewId}`, {
+    headers: projectHeaders(projectId),
+  });
+  return data;
+}
+
+export interface HumanReviewLedgerItem extends EvalHumanReviewItem {
+  run_id: string;
+  suite_id: string;
+  suite_name?: string | null;
+  case_key: string;
+  attempt_idx: number;
+  overall_score: number | null;
+  judge_verdict: "pass" | "fail";
+  run_created_at: string | null;
+}
+
+export interface HumanReviewLedgerResponse {
+  summary: {
+    total: number;
+    pass_count: number;
+    fail_count: number;
+    aligned_count: number;
+    override_count: number;
+    alignment_rate: number | null;
+  };
+  items: HumanReviewLedgerItem[];
+}
+
+export interface SuiteFewShotEntry {
+  tier: string;
+  rationale: string;
+  input_summary: string;
+  output_summary: string;
+}
+
+export interface SuiteFewShotLedgerItem {
+  case_key: string;
+  metric_name: string;
+  examples: SuiteFewShotEntry[];
+  count: number;
+  updated_at: string | null;
+}
+
+export interface SuiteFewShotLedgerResponse {
+  suite_id: string;
+  suite_name: string;
+  can_manage: boolean;
+  latest_version_num: number | null;
+  total_examples: number;
+  items: SuiteFewShotLedgerItem[];
+}
+
+export async function listHumanReviews(
+  projectId: string,
+  params?: {
+    suite_id?: string;
+    run_id?: string;
+    verdict?: "pass" | "fail";
+    override_only?: boolean;
+  },
+): Promise<HumanReviewLedgerResponse> {
+  const { data } = await platformHttpClient.get<HumanReviewLedgerResponse>(
+    "/api/evaluation/studio/reviews",
+    {
+      headers: projectHeaders(projectId),
+      params,
+    },
+  );
+  return data;
+}
+
+export async function listSuiteFewShots(
+  projectId: string,
+  suiteId: string,
+): Promise<SuiteFewShotLedgerResponse> {
+  const { data } = await platformHttpClient.get<SuiteFewShotLedgerResponse>(
+    `/api/evaluation/studio/suites/${suiteId}/few-shots`,
+    { headers: projectHeaders(projectId) },
+  );
+  return data;
+}
+
+export async function updateCaseFewShots(
+  projectId: string,
+  suiteId: string,
+  caseKey: string,
+  payload: { metric_name: string; examples: SuiteFewShotEntry[] },
+): Promise<{
+  suite_id: string;
+  case_key: string;
+  metric_name: string;
+  examples: SuiteFewShotEntry[];
+  count: number;
+}> {
+  const { data } = await platformHttpClient.patch(
+    `/api/evaluation/studio/suites/${suiteId}/cases/${encodeURIComponent(caseKey)}/few-shots`,
+    payload,
+    { headers: projectHeaders(projectId) },
+  );
+  return data;
 }
 
 export async function promoteFewShotExample(

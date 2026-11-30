@@ -7,6 +7,7 @@ import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
 import PageHeader from "@/components/layout/PageHeader.vue";
 import StateBanner from "@/components/platform/StateBanner.vue";
 import { useAuthorization } from "@/composables/useAuthorization";
+import CalibrationLedgerDialog from "@/modules/evaluation/components/CalibrationLedgerDialog.vue";
 import CaseEditorPanel from "@/modules/evaluation/components/CaseEditorPanel.vue";
 import ComparisonPkDialog from "@/modules/evaluation/components/ComparisonPkDialog.vue";
 import DatasetPanoramaPanel from "@/modules/evaluation/components/DatasetPanoramaPanel.vue";
@@ -75,6 +76,7 @@ const deleteConfirmPatrol = ref<PatrolScheduleItem | null>(null);
 const showHistoryDialog = ref(false);
 const historySuiteName = ref("");
 const historySuiteRuns = ref<EvalRunItem[]>([]);
+const showCalibrationLedger = ref(false);
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -205,7 +207,7 @@ onMounted(async () => {
   }
 });
 
-function switchTab(tab: EvalTab) {
+function switchTab(tab: EvalTab, query?: Record<string, string>) {
   activeTab.value = tab;
   const routeNames: Record<EvalTab, string> = {
     panorama: "workspace-evaluation",
@@ -216,6 +218,7 @@ function switchTab(tab: EvalTab) {
   void router?.push?.({
     name: routeNames[tab],
     params: { projectId: projectId.value },
+    ...(query ? { query } : {}),
   });
 }
 
@@ -345,7 +348,7 @@ async function confirmDeletePatrol() {
 
 async function handleViewPatrolRun(runId: string) {
   await studio.openRun(runId);
-  switchTab("runs");
+  switchTab("runs", { runId });
 }
 
 function handleExpertDrawer(
@@ -452,6 +455,14 @@ function openMlflowDashboard() {
           <BaseButton
             size="sm"
             variant="secondary"
+            data-testid="open-calibration-ledger-btn"
+            @click="showCalibrationLedger = true"
+          >
+            L3 标定与标尺台账
+          </BaseButton>
+          <BaseButton
+            size="sm"
+            variant="secondary"
             @click="openMlflowDashboard"
           >
             MLflow 大屏 ↗
@@ -491,6 +502,7 @@ function openMlflowDashboard() {
       @open-suite="handleOpenSuite"
       @launch-suite="handleLaunchModal"
       @delete-suite="studio.removeSuite"
+      @toggle-visibility="studio.toggleSuiteVisibility"
       @create-suite="studio.addSuite"
       @sessions-converted="handleSessionsConverted"
       @import-jsonl-suite="handleImportJsonlSuite"
@@ -538,6 +550,7 @@ function openMlflowDashboard() {
       @trigger-now="handleTriggerPatrol"
       @delete="(item) => (deleteConfirmPatrol = item)"
       @view-run="handleViewPatrolRun"
+      @compare="handleCompare"
     />
 
     <RunResultsPanel
@@ -550,6 +563,8 @@ function openMlflowDashboard() {
       @control="studio.sendRunControl"
       @compare="handleCompare"
       @review="studio.reviewCase"
+      @update-review="studio.editReviewCase"
+      @delete-review="studio.removeReviewCase"
       @promote-few-shot="studio.promoteFewShot"
       @rerun-suite="handleRerunBySuiteId"
       @toggle-sandbox="() => studio.toggleSandbox(true)"
@@ -619,6 +634,33 @@ function openMlflowDashboard() {
       :runs="historySuiteRuns"
       @close="showHistoryDialog = false"
       @compare-two="handleCompare"
+    />
+
+    <CalibrationLedgerDialog
+      :show="showCalibrationLedger"
+      :project-id="projectId"
+      :suites="studio.suites.value"
+      :default-suite-id="studio.activeSuite.value?.id"
+      @close="showCalibrationLedger = false"
+      @open-run="
+        (runId) => {
+          showCalibrationLedger = false;
+          handleViewPatrolRun(runId);
+        }
+      "
+      @go-publish="
+        (suiteId) => {
+          showCalibrationLedger = false;
+          handleOpenSuite(suiteId);
+        }
+      "
+      @changed="
+        () => {
+          if (studio.activeRun.value) studio.openRun(studio.activeRun.value.id);
+          if (studio.activeSuite.value)
+            studio.openSuite(studio.activeSuite.value.id);
+        }
+      "
     />
 
     <LaunchRunModal

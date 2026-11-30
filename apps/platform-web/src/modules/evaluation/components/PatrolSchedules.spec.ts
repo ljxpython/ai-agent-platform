@@ -9,6 +9,14 @@ import type {
   PatrolScheduleItem,
 } from "@/services/evaluation/studio";
 
+vi.mock("echarts", () => ({
+  init: vi.fn(() => ({
+    setOption: vi.fn(),
+    resize: vi.fn(),
+    dispose: vi.fn(),
+  })),
+}));
+
 vi.mock("@/services/evaluation/studio", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/services/evaluation/studio")>();
@@ -136,8 +144,8 @@ describe("PatrolSchedules components", () => {
     });
 
     expect(wrapper.text()).toContain("凌晨核心冒烟巡检");
-    expect(wrapper.text()).toContain("质量退化预警");
-    expect(wrapper.text()).toContain("连续异常 1 次");
+    expect(wrapper.text()).not.toContain("质量退化预警");
+    expect(wrapper.text()).not.toContain("连续异常 1 次");
     expect(wrapper.text()).toContain("0 3 * * *");
 
     const buttons = wrapper.findAll("button");
@@ -150,6 +158,17 @@ describe("PatrolSchedules components", () => {
     const viewBtn = buttons.find((b) => b.text().includes("最近结果"));
     await viewBtn?.trigger("click");
     expect(wrapper.emitted("viewRun")?.[0]).toEqual(["run-patrol-1"]);
+
+    await wrapper.find('[data-testid="patrol-history-btn"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("最新巡检门禁结论");
+    expect(wrapper.text()).toContain("质量退化预警");
+    expect(wrapper.text()).toContain("门禁通过率");
+    expect(wrapper.text()).toContain("门禁通过");
+
+    await wrapper.find('[data-testid="patrol-back-btn"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("定时巡检任务配置");
   });
 
   it("previews cron next runs and submits create payload in PatrolScheduleModal", async () => {

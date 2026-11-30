@@ -23,6 +23,7 @@ from platform_api.core.errors import (
     ForbiddenError,
     NotFoundError,
     PlatformApiError,
+    ServiceUnavailableError,
 )
 from platform_api.entrypoints.http.dependencies import get_actor_context
 from platform_api.modules.evaluation import (
@@ -38,6 +39,7 @@ from platform_api.modules.evaluation.studio_schemas import (
     ExpertRespondRequest,
     ExpertThreadCreateRequest,
     ExpertTurnStreamRequest,
+    FewShotExamplesUpdate,
     HumanReviewCreate,
     ImportCasesFromSuiteRequest,
     MatrixCreate,
@@ -53,6 +55,7 @@ from platform_api.modules.evaluation.studio_schemas import (
     SessionsToSuiteRequest,
     SourceSessionQuery,
     SuiteCreate,
+    SuiteUpdate,
 )
 from platform_api.modules.iam.application import (
     AuthorizationRequest,
@@ -141,6 +144,22 @@ def create_suite(
     )
 
 
+@router.patch("/studio/suites/{suite_id}")
+def update_suite(
+    request: Request,
+    suite_id: UUID,
+    body: SuiteUpdate,
+    actor: ActorContext = Depends(get_actor_context),
+) -> dict[str, Any]:
+    pid = _authorize_project(request, actor, PermissionCode.PROJECT_EVALUATION_MANAGE)
+    return studio_service.update_suite(
+        request.app.state.db_session_factory,
+        project_id=pid,
+        suite_id=str(suite_id),
+        body=body,
+    )
+
+
 @router.delete("/studio/suites/{suite_id}")
 def delete_suite(
     request: Request,
@@ -222,25 +241,73 @@ def _build_internal_gateway(
     return build_runtime_gateway_service(req_proxy, actor, project_id)
 
 
+def _resolve_project_actor(
+    request: Request,
+    actor: ActorContext,
+    target_project_id: str,
+) -> ActorContext:
+    if actor.project_role_set(target_project_id):
+        return actor
+    if actor.principal_type == "user" and actor.user_id:
+        factory = getattr(request.app.state, "db_session_factory", None)
+        if factory is not None:
+            try:
+                target_uuid = UUID(str(target_project_id))
+                user_uuid = UUID(str(actor.user_id))
+            except (ValueError, TypeError):
+                target_uuid = None
+                user_uuid = None
+            if target_uuid is not None and user_uuid is not None:
+                from dataclasses import replace
+
+                from platform_api.modules.projects.repository import (
+                    SqlAlchemyProjectsRepository,
+                )
+
+                with factory() as session:
+                    role = SqlAlchemyProjectsRepository(
+                        session
+                    ).get_project_member_role(
+                        project_id=target_uuid,
+                        user_id=user_uuid,
+                    )
+                    if role is not None:
+                        return replace(
+                            actor,
+                            project_roles={
+                                **actor.project_roles,
+                                target_project_id: (role.value,),
+                            },
+                        )
+    if actor.has_platform_role("platform_super_admin"):
+        from dataclasses import replace
+
+        return replace(
+            actor,
+            project_roles={
+                **actor.project_roles,
+                target_project_id: ("project_admin",),
+            },
+        )
+    raise ForbiddenError(
+        code="project_role_missing",
+        message="无权访问目标项目的会话或执行资源。",
+    )
+
+
 def _resolve_project_gateway(
     request: Request,
     actor: ActorContext,
     target_project_id: str,
     default_gateway: RuntimeGatewayService | None = None,
 ) -> RuntimeGatewayService:
-    if not actor.project_role_set(target_project_id) and not actor.has_platform_role(
-        "platform_super_admin"
-    ):
-        raise ForbiddenError(
-            code="project_role_missing",
-            message="无权访问目标项目的会话或执行资源。",
-        )
+    resolved_actor = _resolve_project_actor(request, actor, target_project_id)
     if (
         get_runtime_gateway_service in request.app.dependency_overrides
         and default_gateway is not None
     ):
         return default_gateway
-    return build_runtime_gateway_service(request, actor, target_project_id)
+    return build_runtime_gateway_service(request, resolved_actor, target_project_id)
 
 
 @router.post("/studio/source-sessions")
@@ -618,10 +685,14 @@ async def readiness_check(
     if body.case_keys:
         selected_set = set(body.case_keys)
         cases = [c for c in cases if c.get("case_key") in selected_set]
+    target_actor = _resolve_project_actor(request, actor, body.target_project_id)
+    target_gateway = _resolve_project_gateway(
+        request, target_actor, body.target_project_id, gateway
+    )
     return await targets.check_readiness(
-        gateway,
+        target_gateway,
         request.app.state.db_session_factory,
-        actor=actor,
+        actor=target_actor,
         target_project_id=body.target_project_id,
         agent_id=body.agent_id,
         model_id=body.model_id,
@@ -652,10 +723,14 @@ async def _prepare_and_create_eval_run(
     if body.case_keys:
         selected_set = set(body.case_keys)
         suite_cases = [c for c in suite_cases if c.get("case_key") in selected_set]
+    target_actor = _resolve_project_actor(request, actor, body.target_project_id)
+    target_gateway = _resolve_project_gateway(
+        request, target_actor, body.target_project_id, gateway
+    )
     readiness = await targets.check_readiness(
-        gateway,
+        target_gateway,
         request.app.state.db_session_factory,
-        actor=actor,
+        actor=target_actor,
         target_project_id=body.target_project_id,
         agent_id=body.agent_id,
         model_id=body.model_id,
@@ -664,6 +739,12 @@ async def _prepare_and_create_eval_run(
         suite_cases=suite_cases,
         eval_project_id=request.app.state.settings.evaluation_project_id,
     )
+    if not readiness.get("contract_ok", True):
+        raise ServiceUnavailableError(
+            code="evaluation_contract_unavailable",
+            message=readiness.get("contract_warning")
+            or "执行环境缺少可用的评测版本与证据契约。",
+        )
     if not readiness["is_sandbox"] and not body.confirm_non_sandbox:
         raise BadRequestError(
             code="eval_non_sandbox_confirmation_required",
@@ -681,8 +762,8 @@ async def _prepare_and_create_eval_run(
             message="存在与目标Agent能力不兼容的用例，请确认跳过或切换Agent。",
         )
     snap = await targets.snapshot(
-        gateway,
-        actor,
+        target_gateway,
+        target_actor,
         body.target_project_id,
         targets.TargetRequest(agent_id=body.agent_id, model_id=body.model_id),
     )
@@ -727,6 +808,10 @@ async def create_matrix_runs(
     gateway: RuntimeGatewayService = Depends(get_runtime_gateway_service),
 ) -> dict[str, Any]:
     pid = _authorize_project(request, actor, PermissionCode.PROJECT_EVALUATION_EXECUTE)
+    target_actor = _resolve_project_actor(request, actor, body.target_project_id)
+    target_gateway = _resolve_project_gateway(
+        request, target_actor, body.target_project_id, gateway
+    )
     group_id = str(uuid4())
     runs = []
     for variant in body.variants:
@@ -748,8 +833,8 @@ async def create_matrix_runs(
             case_keys=body.case_keys,
         )
         snap = await targets.snapshot(
-            gateway,
-            actor,
+            target_gateway,
+            target_actor,
             body.target_project_id,
             targets.TargetRequest(agent_id=variant.agent_id, model_id=variant.model_id),
         )
@@ -864,6 +949,58 @@ def control_run(
     )
 
 
+@router.get("/studio/reviews")
+def list_reviews(
+    request: Request,
+    suite_id: UUID | None = None,
+    run_id: UUID | None = None,
+    verdict: Literal["pass", "fail"] | None = None,
+    override_only: bool = False,
+    actor: ActorContext = Depends(get_actor_context),
+) -> dict[str, Any]:
+    pid = _authorize_project(request, actor, PermissionCode.PROJECT_EVALUATION_READ)
+    return studio_service.list_human_reviews(
+        request.app.state.db_session_factory,
+        project_id=pid,
+        suite_id=str(suite_id) if suite_id else None,
+        run_id=str(run_id) if run_id else None,
+        verdict=verdict,
+        override_only=override_only,
+    )
+
+
+@router.get("/studio/suites/{suite_id}/few-shots")
+def list_suite_few_shots(
+    request: Request,
+    suite_id: UUID,
+    actor: ActorContext = Depends(get_actor_context),
+) -> dict[str, Any]:
+    pid = _authorize_project(request, actor, PermissionCode.PROJECT_EVALUATION_READ)
+    return studio_service.list_suite_few_shots(
+        request.app.state.db_session_factory,
+        project_id=pid,
+        suite_id=str(suite_id),
+    )
+
+
+@router.patch("/studio/suites/{suite_id}/cases/{case_key}/few-shots")
+def update_case_few_shots(
+    request: Request,
+    suite_id: UUID,
+    case_key: str,
+    body: FewShotExamplesUpdate,
+    actor: ActorContext = Depends(get_actor_context),
+) -> dict[str, Any]:
+    pid = _authorize_project(request, actor, PermissionCode.PROJECT_EVALUATION_MANAGE)
+    return studio_service.update_case_few_shots(
+        request.app.state.db_session_factory,
+        project_id=pid,
+        suite_id=str(suite_id),
+        case_key=case_key,
+        body=body,
+    )
+
+
 @router.post("/studio/run-cases/{run_case_id}/review", status_code=201)
 def review_run_case(
     request: Request,
@@ -878,6 +1015,37 @@ def review_run_case(
         run_case_id=str(run_case_id),
         actor_id=actor.user_id or "unknown",
         body=body,
+    )
+
+
+@router.patch("/studio/reviews/{review_id}")
+def update_review(
+    request: Request,
+    review_id: UUID,
+    body: HumanReviewCreate,
+    actor: ActorContext = Depends(get_actor_context),
+) -> dict[str, Any]:
+    pid = _authorize_project(request, actor, PermissionCode.PROJECT_EVALUATION_REVIEW)
+    return studio_service.update_human_review(
+        request.app.state.db_session_factory,
+        project_id=pid,
+        review_id=str(review_id),
+        actor_id=actor.user_id or "unknown",
+        body=body,
+    )
+
+
+@router.delete("/studio/reviews/{review_id}")
+def delete_review(
+    request: Request,
+    review_id: UUID,
+    actor: ActorContext = Depends(get_actor_context),
+) -> dict[str, Any]:
+    pid = _authorize_project(request, actor, PermissionCode.PROJECT_EVALUATION_REVIEW)
+    return studio_service.delete_human_review(
+        request.app.state.db_session_factory,
+        project_id=pid,
+        review_id=str(review_id),
     )
 
 

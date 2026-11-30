@@ -28,6 +28,8 @@ const emit = defineEmits<{
     action: "pause" | "resume" | "retry_failed" | "rescore" | "cancel",
   ];
   review: [runCaseId: string, verdict: "pass" | "fail", reason: string];
+  updateReview: [reviewId: string, verdict: "pass" | "fail", reason: string];
+  deleteReview: [reviewId: string];
   promoteFewShot: [
     runCaseId: string,
     metricName: string,
@@ -54,12 +56,59 @@ const promoteTierOptions = [
   { label: "优秀 (0.9)", value: "优秀 (0.9)" },
 ];
 
+const localFeedbacks = ref<Record<string, string>>({});
+
+function handleSubmitReview(rc: EvalRunCaseItem, verdict: "pass" | "fail") {
+  const note = reviewNotes.value[rc.id] ?? "";
+  if (rc.latest_review?.id) {
+    emit("updateReview", rc.latest_review.id, verdict, note);
+    localFeedbacks.value[rc.id] =
+      verdict === "pass"
+        ? "✓ 已更新人工抽检标定：通过（Pass）"
+        : "✓ 已更新人工抽检标定：失败（Fail）";
+    return;
+  }
+  emit("review", rc.id, verdict, note);
+  localFeedbacks.value[rc.id] =
+    verdict === "pass"
+      ? "✓ 已提交人工抽检标定：通过（Pass）"
+      : "✓ 已提交人工抽检标定：失败（Fail）";
+}
+
+function handleDeleteReview(rc: EvalRunCaseItem) {
+  if (!rc.latest_review?.id) return;
+  emit("deleteReview", rc.latest_review.id);
+  localFeedbacks.value[rc.id] = "✓ 已撤销当前人工抽检标定";
+}
+
+function totalFewShotCount(rc: EvalRunCaseItem): number {
+  const counts = rc.few_shot_counts ?? {};
+  return Object.values(counts).reduce((sum, n) => sum + Number(n || 0), 0);
+}
+
+function handlePromoteFewShot(rc: EvalRunCaseItem) {
+  const metricName = selectedPromoteMetric(rc);
+  const tier = selectedPromoteTier(rc);
+  const rationale = (reviewNotes.value[rc.id] ?? "").trim();
+  if (!rationale) return;
+  emit("promoteFewShot", rc.id, metricName, tier, rationale);
+  localFeedbacks.value[rc.id] =
+    `✓ 已沉淀至「${metricName}」L2 标尺（${tier}），冻结发布新版本后生效`;
+}
+
 function caseL2MetricOptions(rc: EvalRunCaseItem) {
   const l2 = caseMetrics(rc)
     .filter((m) => m.layer === "L2" && m.name)
     .map((m) => String(m.name));
   const unique = l2.length ? Array.from(new Set(l2)) : ["BusinessFacts"];
-  return unique.map((name) => ({ label: `L2 · ${name}`, value: name }));
+  const counts = rc.few_shot_counts ?? {};
+  return unique.map((name) => {
+    const cnt = counts[name] || 0;
+    return {
+      label: cnt > 0 ? `L2 · ${name} (已沉淀 ${cnt}/3 条)` : `L2 · ${name}`,
+      value: name,
+    };
+  });
 }
 
 function selectedPromoteMetric(rc: EvalRunCaseItem): string {
@@ -75,6 +124,11 @@ watch(
   (cases) => {
     if (cases && cases.length === 1) {
       expandedCaseId.value = cases[0].id;
+    }
+    for (const rc of cases || []) {
+      if (rc.latest_review?.reason && !(rc.id in reviewNotes.value)) {
+        reviewNotes.value[rc.id] = rc.latest_review.reason;
+      }
     }
   },
   { immediate: true },
@@ -160,10 +214,11 @@ async function openMlflowTrace(rc: EvalRunCaseItem, projectId: string) {
   const threadId = (rc.thread_id || "").trim();
   if (!rawTraceId && !threadId) return;
 
-  // 先打开占位标签页，避免异步解析 experimentId / tr-xxxx 后被浏览器拦截弹窗
-  const popup = threadId
-    ? window.open("about:blank", "_blank", "noopener")
-    : null;
+  // 先打开占位标签页（不传 "noopener" 特性串，避免浏览器返回 null 导致无法回填 URL）
+  const popup = threadId ? window.open("about:blank", "_blank") : null;
+  if (popup) {
+    popup.opener = null;
+  }
 
   try {
     let experimentId = getProjectExperimentId(projectId);
@@ -557,6 +612,25 @@ function barPct(count: number) {
                 </span>
                 {{ caseStatusLabel(rc.status) }}
               </StatusPill>
+              <StatusPill
+                v-if="rc.latest_review"
+                :tone="
+                  rc.latest_review.human_verdict === 'pass'
+                    ? 'success'
+                    : 'danger'
+                "
+              >
+                L3 标定:
+                {{ rc.latest_review.human_verdict === "pass" ? "通过" : "失败"
+                }}{{
+                  rc.latest_review.aligned_with_judge === false
+                    ? " · 人工纠偏"
+                    : ""
+                }}
+              </StatusPill>
+              <StatusPill v-if="totalFewShotCount(rc) > 0" tone="info">
+                📌 L2 标尺 {{ totalFewShotCount(rc) }} 条
+              </StatusPill>
               <span v-if="rc.overall_score != null" class="font-semibold">
                 得分 {{ Math.round(rc.overall_score * 100) }}%
               </span>
@@ -882,6 +956,49 @@ function barPct(count: number) {
           </div>
 
           <div
+            v-if="rc.latest_review"
+            class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md border border-gray-200/80 dark:border-dark-700 bg-white/70 dark:bg-dark-900/50 text-[11px]"
+          >
+            <div class="flex flex-wrap items-center gap-2 min-w-0">
+              <StatusPill
+                :tone="
+                  rc.latest_review.human_verdict === 'pass'
+                    ? 'success'
+                    : 'danger'
+                "
+              >
+                当前 L3 标定：{{
+                  rc.latest_review.human_verdict === "pass" ? "通过" : "失败"
+                }}
+              </StatusPill>
+              <span
+                v-if="rc.latest_review.aligned_with_judge !== null"
+                class="text-gray-500"
+              >
+                {{
+                  rc.latest_review.aligned_with_judge
+                    ? "与裁判一致"
+                    : "人工纠偏（与裁判不一致）"
+                }}
+              </span>
+              <span
+                v-if="rc.latest_review.reason"
+                class="text-gray-700 dark:text-dark-200 truncate"
+                :title="rc.latest_review.reason"
+              >
+                理由：{{ rc.latest_review.reason }}
+              </span>
+            </div>
+            <BaseButton
+              size="sm"
+              variant="secondary"
+              @click="handleDeleteReview(rc)"
+            >
+              撤销标定
+            </BaseButton>
+          </div>
+
+          <div
             class="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-gray-200/70 dark:border-dark-700"
           >
             <span class="text-gray-500">L3 人工抽检标定:</span>
@@ -895,23 +1012,23 @@ function barPct(count: number) {
             <BaseButton
               size="sm"
               variant="secondary"
-              @click="emit('review', rc.id, 'pass', reviewNotes[rc.id] ?? '')"
+              @click="handleSubmitReview(rc, 'pass')"
             >
-              标为通过
+              {{ rc.latest_review ? "改标为通过" : "标为通过" }}
             </BaseButton>
             <BaseButton
               size="sm"
               variant="danger"
-              @click="emit('review', rc.id, 'fail', reviewNotes[rc.id] ?? '')"
+              @click="handleSubmitReview(rc, 'fail')"
             >
-              标为失败
+              {{ rc.latest_review ? "改标为失败" : "标为失败" }}
             </BaseButton>
           </div>
           <div
             class="flex flex-wrap items-center justify-end gap-2 text-[11px]"
           >
             <span class="text-gray-500">纠偏沉淀:</span>
-            <div class="w-40">
+            <div class="w-48">
               <BaseSelect
                 :model-value="selectedPromoteMetric(rc)"
                 :options="caseL2MetricOptions(rc)"
@@ -931,18 +1048,20 @@ function barPct(count: number) {
               :disabled="!(reviewNotes[rc.id] ?? '').trim()"
               title="请先在上方填写复核/判定理由，再沉淀为 L2 Few-shot 标尺"
               data-testid="promote-few-shot-btn"
-              @click="
-                emit(
-                  'promoteFewShot',
-                  rc.id,
-                  selectedPromoteMetric(rc),
-                  selectedPromoteTier(rc),
-                  (reviewNotes[rc.id] ?? '').trim(),
-                )
-              "
+              @click="handlePromoteFewShot(rc)"
             >
               📌 沉淀为 L2 标尺
             </BaseButton>
+          </div>
+          <div class="text-right text-[11px] text-gray-400">
+            沉淀写入草稿题库，前往「考题表格汇总 →
+            高级配置」可查看/编辑/删除，「冻结发布」新版本后生效
+          </div>
+          <div
+            v-if="localFeedbacks[rc.id]"
+            class="text-right text-[11px] font-medium text-emerald-600 dark:text-emerald-400"
+          >
+            {{ localFeedbacks[rc.id] }}
           </div>
         </div>
       </div>

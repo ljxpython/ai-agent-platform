@@ -12,6 +12,7 @@ import {
   createSuite,
   createSuiteFromSessions,
   deleteCase,
+  deleteHumanReview,
   deletePatrol,
   deleteRun,
   getRunDetail,
@@ -28,7 +29,9 @@ import {
   setSandboxFlag,
   submitHumanReview,
   triggerPatrol,
+  updateHumanReview,
   updatePatrol,
+  updateSuite,
   upsertCase,
   type CaseUpsertPayload,
   type CompareRunsResult,
@@ -143,6 +146,26 @@ export function useEvaluationStudio(projectId: Ref<string>) {
       await refreshAll();
       notice.value = "评测集已归档移除。";
       return true;
+    });
+  }
+
+  async function toggleSuiteVisibility(suite: EvalSuiteItem) {
+    const nextVisibility = suite.visibility === "shared" ? "project" : "shared";
+    return runSafely("切换评测集可见性", async () => {
+      const updated = await updateSuite(projectId.value, suite.id, {
+        visibility: nextVisibility,
+      });
+      suites.value = suites.value.map((item) =>
+        item.id === suite.id ? { ...item, ...updated } : item,
+      );
+      if (activeSuite.value?.id === suite.id) {
+        activeSuite.value = { ...activeSuite.value, ...updated };
+      }
+      notice.value =
+        nextVisibility === "shared"
+          ? `已将「${suite.name}」设为租户内共用，其他项目可直接选用评测。`
+          : `已将「${suite.name}」设为仅当前项目私有。`;
+      return updated;
     });
   }
 
@@ -302,6 +325,12 @@ export function useEvaluationStudio(projectId: Ref<string>) {
       const detail = await getRunDetail(projectId.value, runId);
       activeRun.value = detail.run;
       runCases.value = detail.cases;
+      const idx = runs.value.findIndex((r) => r.id === detail.run.id);
+      if (idx >= 0) {
+        runs.value.splice(idx, 1, detail.run);
+      } else {
+        runs.value = [detail.run, ...runs.value];
+      }
       return detail;
     });
   }
@@ -375,11 +404,67 @@ export function useEvaluationStudio(projectId: Ref<string>) {
     reason: string,
   ) {
     return runSafely("提交人工抽检标定", async () => {
-      await submitHumanReview(projectId.value, runCaseId, {
+      const created = await submitHumanReview(projectId.value, runCaseId, {
         human_verdict: verdict,
         reason,
       });
+      runCases.value = runCases.value.map((rc) =>
+        rc.id === runCaseId
+          ? {
+              ...rc,
+              latest_review: created,
+              reviews: [created, ...(rc.reviews ?? [])],
+            }
+          : rc,
+      );
       notice.value = `已提交人工抽检意见 (${verdict})。`;
+      return created;
+    });
+  }
+
+  async function editReviewCase(
+    reviewId: string,
+    verdict: "pass" | "fail",
+    reason: string,
+  ) {
+    return runSafely("更新人工抽检标定", async () => {
+      const updated = await updateHumanReview(projectId.value, reviewId, {
+        human_verdict: verdict,
+        reason,
+      });
+      runCases.value = runCases.value.map((rc) => {
+        if (rc.id !== updated.run_case_id) return rc;
+        const nextReviews = (rc.reviews ?? []).map((r) =>
+          r.id === reviewId ? updated : r,
+        );
+        return {
+          ...rc,
+          latest_review:
+            rc.latest_review?.id === reviewId ? updated : rc.latest_review,
+          reviews: nextReviews,
+        };
+      });
+      notice.value = `已更新人工抽检意见 (${verdict})。`;
+      return updated;
+    });
+  }
+
+  async function removeReviewCase(reviewId: string) {
+    return runSafely("删除人工抽检标定", async () => {
+      await deleteHumanReview(projectId.value, reviewId);
+      runCases.value = runCases.value.map((rc) => {
+        const hasTarget =
+          rc.latest_review?.id === reviewId ||
+          (rc.reviews ?? []).some((r) => r.id === reviewId);
+        if (!hasTarget) return rc;
+        const nextReviews = (rc.reviews ?? []).filter((r) => r.id !== reviewId);
+        return {
+          ...rc,
+          latest_review: nextReviews[0] ?? null,
+          reviews: nextReviews,
+        };
+      });
+      notice.value = "已撤销人工抽检标定。";
       return true;
     });
   }
@@ -396,6 +481,17 @@ export function useEvaluationStudio(projectId: Ref<string>) {
         tier,
         rationale,
       });
+      runCases.value = runCases.value.map((rc) =>
+        rc.id === runCaseId
+          ? {
+              ...rc,
+              few_shot_counts: {
+                ...(rc.few_shot_counts ?? {}),
+                [res.metric_name]: res.examples_count,
+              },
+            }
+          : rc,
+      );
       const idx = suiteCases.value.findIndex(
         (c) => c.case_key === res.case.case_key,
       );
@@ -499,6 +595,7 @@ export function useEvaluationStudio(projectId: Ref<string>) {
     openSuite,
     addSuite,
     removeSuite,
+    toggleSuiteVisibility,
     convertSessionsToSuite,
     appendSessionsToSuite,
     saveCase,
@@ -516,6 +613,8 @@ export function useEvaluationStudio(projectId: Ref<string>) {
     fetchRunLogs,
     loadComparison,
     reviewCase,
+    editReviewCase,
+    removeReviewCase,
     promoteFewShot,
     addPatrol,
     editPatrol,

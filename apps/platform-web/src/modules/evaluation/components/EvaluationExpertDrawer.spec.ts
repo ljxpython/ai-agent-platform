@@ -355,7 +355,8 @@ describe("评测双专家工业级流式推理与抽屉渲染", () => {
     expect(traceBtn.exists()).toBe(true);
     await traceBtn.trigger("click");
     await flushPromises();
-    expect(openSpy).toHaveBeenCalledWith("about:blank", "_blank", "noopener");
+    expect(openSpy).toHaveBeenCalledWith("about:blank", "_blank");
+    expect(popupMock.opener).toBeNull();
     expect(popupMock.location.href).toContain(
       "#/experiments/18/traces/tr-expert-1",
     );

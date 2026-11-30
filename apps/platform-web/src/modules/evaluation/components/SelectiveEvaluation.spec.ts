@@ -234,5 +234,63 @@ describe("Selective Evaluation Components", () => {
       };
       expect(launchPayload.case_keys).toEqual(["case_001"]);
     });
+
+    it("blocks submit when contract_ok is false and resets agentId when agentOptions change", async () => {
+      const wrapper = mount(LaunchRunModal, {
+        props: {
+          show: false,
+          suite: mockSuite,
+          versions: mockVersions,
+          projectOptions: [
+            { label: "项目 A", value: "p-a" },
+            { label: "项目 B", value: "p-b" },
+          ],
+          agentOptions: [
+            { label: "Agent A (dearflow_agent)", value: "agent-a" },
+          ],
+          modelOptions: [{ label: "Model 1", value: "model-1" }],
+          defaultModelId: "model-1",
+          readiness: {
+            ...mockReadiness,
+            ready: false,
+            contract_ok: false,
+            contract_warning: "缺少证据契约",
+          },
+        },
+        global: {
+          stubs: {
+            BaseButton: {
+              props: ["disabled"],
+              template:
+                '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>',
+            },
+            BaseDialog: {
+              template: '<div v-if="show"><slot /></div>',
+              props: ["show"],
+            },
+            BaseSelect: { template: "<div />" },
+            StateBanner: {
+              props: ["title", "description"],
+              template: "<div>{{ title }} {{ description }}</div>",
+            },
+          },
+        },
+      });
+
+      await wrapper.setProps({ show: true });
+      expect(wrapper.text()).toContain("执行环境缺少可用的评测版本与证据契约");
+      const launchBtn = wrapper
+        .findAll("button")
+        .find((b) => b.text().includes("开始并发评测"));
+      expect(launchBtn?.attributes("disabled")).toBeDefined();
+
+      await wrapper.setProps({
+        agentOptions: [{ label: "Agent B (dearflow_agent)", value: "agent-b" }],
+      });
+      const checks = wrapper.emitted("checkReadiness") ?? [];
+      expect(
+        (checks[checks.length - 1][0] as { agent_id: string }).agent_id,
+      ).toBe("agent-b");
+    });
   });
 });

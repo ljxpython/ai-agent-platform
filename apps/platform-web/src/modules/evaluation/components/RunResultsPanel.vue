@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import BaseButton from "@/components/base/BaseButton.vue";
 import SurfaceCard from "@/components/base/SurfaceCard.vue";
 import EmptyState from "@/components/platform/EmptyState.vue";
@@ -28,6 +28,8 @@ const emit = defineEmits<{
   ];
   compare: [baselineId: string, candidateId: string];
   review: [runCaseId: string, verdict: "pass" | "fail", reason: string];
+  updateReview: [reviewId: string, verdict: "pass" | "fail", reason: string];
+  deleteReview: [reviewId: string];
   promoteFewShot: [
     runCaseId: string,
     metricName: string,
@@ -49,9 +51,27 @@ const triggerFilter = ref<"all" | "patrol" | "manual">("all");
 
 watch(
   () => props.activeRun?.id,
-  (newId) => {
+  async (newId) => {
     if (newId) {
       expandedRunId.value = newId;
+      const target = props.runs.find((r) => r.id === newId) ?? props.activeRun;
+      if (target) {
+        if (
+          (triggerFilter.value === "manual" &&
+            target.trigger_type === "patrol") ||
+          (triggerFilter.value === "patrol" && target.trigger_type !== "patrol")
+        ) {
+          triggerFilter.value = "all";
+        }
+        if (target.suite_id) {
+          expandedSuites.value[target.suite_id] = true;
+        }
+      }
+      await nextTick();
+      if (typeof document !== "undefined") {
+        const el = document.querySelector(`[data-run-id="${newId}"]`);
+        el?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      }
     } else if (!props.runs.some((r) => r.id === expandedRunId.value)) {
       expandedRunId.value = null;
     }
@@ -314,6 +334,7 @@ function statusTone(status: string) {
         <div
           v-for="r in inFlightRuns"
           :key="r.id"
+          :data-run-id="r.id"
           class="rounded-xl border border-amber-300/60 dark:border-amber-700/50 bg-amber-50/20 dark:bg-amber-950/10 overflow-hidden"
         >
           <div class="h-1 w-full bg-amber-100 dark:bg-dark-800">
@@ -433,6 +454,11 @@ function statusTone(status: string) {
             @review="
               (rcId, verdict, reason) => emit('review', rcId, verdict, reason)
             "
+            @update-review="
+              (revId, verdict, reason) =>
+                emit('updateReview', revId, verdict, reason)
+            "
+            @delete-review="(revId) => emit('deleteReview', revId)"
             @promote-few-shot="
               (rcId, metricName, tier, rationale) =>
                 emit('promoteFewShot', rcId, metricName, tier, rationale)
@@ -607,6 +633,7 @@ function statusTone(status: string) {
           >
             <template v-for="run in group.items" :key="run.id">
               <div
+                :data-run-id="run.id"
                 class="p-3 flex flex-wrap items-center justify-between gap-3 text-xs hover:bg-gray-50/60 dark:hover:bg-dark-800/30"
                 :class="
                   isRunExpanded(run.id)
@@ -748,6 +775,11 @@ function statusTone(status: string) {
                   (rcId, verdict, reason) =>
                     emit('review', rcId, verdict, reason)
                 "
+                @update-review="
+                  (revId, verdict, reason) =>
+                    emit('updateReview', revId, verdict, reason)
+                "
+                @delete-review="(revId) => emit('deleteReview', revId)"
                 @promote-few-shot="
                   (rcId, metricName, tier, rationale) =>
                     emit('promoteFewShot', rcId, metricName, tier, rationale)

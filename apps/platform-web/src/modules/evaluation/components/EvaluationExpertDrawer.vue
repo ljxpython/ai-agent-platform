@@ -70,7 +70,10 @@ const tracingEnabled = computed(() => isTracingEnabled());
 async function openExpertTrace() {
   const tid = (chat.threadId.value || "").trim();
   if (!tid) return;
-  const popup = window.open("about:blank", "_blank", "noopener");
+  const popup = window.open("about:blank", "_blank");
+  if (popup) {
+    popup.opener = null;
+  }
   try {
     let experimentId = getProjectExperimentId(props.projectId);
     const { experimentId: fetchedExpId, traces } = await fetchThreadTraces(

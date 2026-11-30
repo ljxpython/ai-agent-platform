@@ -18,7 +18,7 @@ Task23当前批准的双机迁移、单并发连续容量及合并后联合读�
 
 用户于2026-11-21批准沉淀OOM经验：Runtime内部CHAIN采集去重写入本仓经验库；有界取证、软内存阈值与Loki标签治理写入关联EvalFlow经验库，索引已更新。该知识提交仅文档；随后Task22的正式加载与生产验收单独留证。
 
-> **最后更新：** 2026-11-30（完成 [第三方大模型 Provider Usage 归一化与缓存容错治理](../apps/runtime-service/docs/changes/20261130-third-party-provider-token-governance.md)：修复 `chickener` 假 0 陷阱、修复 Protocol 强制覆写 Provider 导致第三方代理白名单失效缺陷、泛化第三方代理与真实运行时 `source == "usage_metadata"` 缓存字段缺失安全兜底为 0、清理生产库死锁坏账 `01a22aa3-be8a-7312-9eb1-ee9b5e6bd4d0`、回填模型基准定价，单测 24 passed 全绿；`sshmy1` 部署与服务重启完成，`agent-runtime-api` 与 `agent-runtime-worker` 均 `active/running`；经 `bsk` 真实浏览器现场端到端复测验证：消息正常发送且 Agent 完整组织答复，页面错误红条彻底消失，最新调用以 `0.011421000000` USD 写入账务，预算状态持续保持 `complete` 稳态）。
+> **最后更新：** 2026-11-30（完成 [定时巡检批次分析与 L3 标定/L2 标尺全局台账](projects/20261130-eval-patrol-analytics-and-l3-ledger/README.md) 并升级巡检内联详情页与跳转定位：外层巡检列表去除刺眼门禁报错标签，点击任务进入内联详情页查看门禁结论/原因、5 维分析指标、ECharts 趋势图与各批次通过情况；修复 `openRun` + `RunResultsPanel` 精准跳转定位；前端 `46 passed`、`vite build` 0 错误，已部署 `sshmy1` 并验证首页 `200`。前序：[共用评测集与跨项目目标执行修复](projects/20261130-shared-eval-suite-and-target-project/README.md) 与 `eval-runner` 多轮仿真评分修复均已部署上线）。
 > **AI 读取规则：** 每次新会话开始前主动读此文件；改动完成后更新对应行。
 > **维护规则（渐进式快照）：**
 > - 「最近改动」只保留最新一条完整描述；新条目写入时将上一条折叠进「本月归并」

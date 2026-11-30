@@ -121,12 +121,27 @@ const repeatOptions = [
   { label: "5 次 (Pass^5)", value: "5" },
 ];
 
+function pickDefaultAgentId(): string {
+  if (!props.agentOptions.length) return "";
+  const preferred =
+    props.agentOptions.find((a) =>
+      a.label.includes(props.suite?.default_graph_id || ""),
+    ) ?? props.agentOptions[0];
+  return preferred.value;
+}
+
 function triggerReadiness() {
   const probeModel =
     launchMode.value === "matrix"
       ? matrixModelIds.value[0] || modelId.value
       : modelId.value;
-  if (!props.suite || !targetProjectId.value || !agentId.value || !probeModel)
+  if (
+    !props.suite ||
+    !targetProjectId.value ||
+    !agentId.value ||
+    !props.agentOptions.some((a) => a.value === agentId.value) ||
+    !probeModel
+  )
     return;
   emit("checkReadiness", {
     suite_id: props.suite.id,
@@ -152,6 +167,20 @@ watch(
 );
 
 watch(
+  () => props.agentOptions,
+  (options) => {
+    if (!options.length) {
+      agentId.value = "";
+      return;
+    }
+    if (!options.some((a) => a.value === agentId.value)) {
+      agentId.value = pickDefaultAgentId();
+      if (props.show) triggerReadiness();
+    }
+  },
+);
+
+watch(
   () => props.show,
   (open) => {
     if (!open) return;
@@ -168,12 +197,12 @@ watch(
     ) {
       versionId.value = props.versions[0].id;
     }
-    if (!agentId.value && props.agentOptions.length) {
-      const preferred =
-        props.agentOptions.find((a) =>
-          a.label.includes(props.suite?.default_graph_id || ""),
-        ) ?? props.agentOptions[0];
-      agentId.value = preferred.value;
+    if (
+      (!agentId.value ||
+        !props.agentOptions.some((a) => a.value === agentId.value)) &&
+      props.agentOptions.length
+    ) {
+      agentId.value = pickDefaultAgentId();
     }
     const fallbackId =
       props.defaultModelId || selectableModels.value[0]?.value || "";
@@ -229,6 +258,7 @@ const canSubmit = computed(() => {
     return false;
   if (props.readinessLoading || props.readinessError || !props.readiness)
     return false;
+  if (props.readiness.contract_ok === false) return false;
   if (!props.readiness.is_sandbox && !confirmNonSandbox.value) return false;
   if (props.readiness.incompatible_cases.length > 0 && !skipIncompatible.value)
     return false;
@@ -475,6 +505,16 @@ function submitLaunch() {
         variant="danger"
         title="发起评测失败"
         :description="submitError"
+      />
+
+      <StateBanner
+        v-if="readiness && readiness.contract_ok === false"
+        variant="danger"
+        title="执行环境缺少可用的评测版本与证据契约"
+        :description="
+          readiness.contract_warning ||
+          '请确认 Runtime 已启用 RUNTIME_EVALUATION_EVIDENCE_ENABLED=1 并已重启进程。'
+        "
       />
 
       <StateBanner

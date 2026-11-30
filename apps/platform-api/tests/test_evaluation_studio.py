@@ -2315,3 +2315,386 @@ def test_serialize_expert_messages_merges_assistant_turns_and_collects_tools():
         "read_evidence",
         "fetch_cleaned_agent_trace",
     ]
+
+
+def test_shared_suite_visibility_and_bidirectional_runs(tmp_path):
+    from uuid import UUID
+
+    import pytest
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from platform_api.core.db.base import Base
+    from platform_api.core.errors import NotFoundError
+    from platform_api.modules.evaluation import studio_schemas, studio_service
+    from platform_api.modules.projects.models import ProjectRecord, TenantRecord
+
+    db_file = tmp_path / "shared_eval.db"
+    engine = create_engine(f"sqlite:///{db_file}")
+    Base.metadata.create_all(engine)
+    sf = sessionmaker(bind=engine, expire_on_commit=False)
+
+    tenant_id = uuid4()
+    other_tenant_id = uuid4()
+    p_test = str(uuid4())
+    p_target = str(uuid4())
+    p_other_tenant = str(uuid4())
+
+    with sf() as session:
+        session.add_all(
+            [
+                TenantRecord(id=tenant_id, name="t1", slug="t1"),
+                TenantRecord(id=other_tenant_id, name="t2", slug="t2"),
+                ProjectRecord(id=UUID(p_test), tenant_id=tenant_id, name="test"),
+                ProjectRecord(id=UUID(p_target), tenant_id=tenant_id, name="sandbox"),
+                ProjectRecord(
+                    id=UUID(p_other_tenant), tenant_id=other_tenant_id, name="other"
+                ),
+            ]
+        )
+        session.commit()
+
+    # 1. Create suite defaults to private ("project")
+    suite = studio_service.create_suite(
+        sf,
+        project_id=p_test,
+        actor_id="u1",
+        body=studio_schemas.SuiteCreate(name="SharedSuite", suite_type="curated"),
+    )
+    assert suite["visibility"] == "project"
+    assert suite["can_manage"] is True
+    assert len(studio_service.list_suites(sf, project_id=p_target)["items"]) == 0
+
+    # 2. Switch to shared: visible in same-tenant project, invisible in other tenant
+    updated = studio_service.update_suite(
+        sf,
+        project_id=p_test,
+        suite_id=suite["id"],
+        body=studio_schemas.SuiteUpdate(visibility="shared"),
+    )
+    assert updated["visibility"] == "shared"
+    target_suites = studio_service.list_suites(sf, project_id=p_target)["items"]
+    assert len(target_suites) == 1
+    assert target_suites[0]["id"] == suite["id"]
+    assert target_suites[0]["can_manage"] is False
+    assert len(studio_service.list_suites(sf, project_id=p_other_tenant)["items"]) == 0
+
+    # 3. Non-owner project cannot mutate shared suite, but owner can add case & publish
+    with pytest.raises(NotFoundError):
+        studio_service.update_suite(
+            sf,
+            project_id=p_target,
+            suite_id=suite["id"],
+            body=studio_schemas.SuiteUpdate(name="hack"),
+        )
+    studio_service.upsert_case(
+        sf,
+        project_id=p_test,
+        suite_id=suite["id"],
+        body=studio_schemas.CaseUpsert(
+            case_key="c1",
+            turns=[{"role": "user", "content": "hi"}],
+            metrics=["answer_relevancy"],
+        ),
+    )
+    ver = studio_service.publish_suite_version(
+        sf, project_id=p_test, suite_id=suite["id"], actor_id="u1"
+    )
+
+    # 4. Run created in p_test targeting p_target is visible in BOTH p_test and p_target
+    agent_id = str(uuid4())
+    model_id = str(uuid4())
+    run = studio_service.create_run_record(
+        sf,
+        owner_project_id=p_test,
+        actor_id="u1",
+        body=studio_schemas.RunCreate(
+            suite_id=UUID(suite["id"]),
+            version_id=UUID(ver["id"]),
+            target_project_id=p_target,
+            agent_id=UUID(agent_id),
+            model_id=UUID(model_id),
+        ),
+        target_snapshot={
+            "agent": {"id": agent_id, "graph_id": "dearflow_agent"},
+            "spec": {"model_id": model_id},
+        },
+    )
+    assert len(studio_service.list_runs(sf, project_id=p_test)["items"]) == 1
+    target_runs = studio_service.list_runs(sf, project_id=p_target)["items"]
+    assert len(target_runs) == 1
+    assert target_runs[0]["id"] == run["id"]
+    assert target_runs[0]["suite_name"] == "SharedSuite"
+    assert (
+        studio_service.get_run_detail(sf, project_id=p_target, run_id=run["id"])["run"][
+            "id"
+        ]
+        == run["id"]
+    )
+
+
+def test_resolve_project_actor_loads_target_project_role_from_db(tmp_path):
+    from types import SimpleNamespace
+    from uuid import UUID
+
+    import pytest
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from platform_api.core.db.base import Base
+    from platform_api.core.errors import ForbiddenError
+    from platform_api.modules.evaluation.studio_router import _resolve_project_actor
+    from platform_api.modules.projects.models import (
+        ProjectMemberRecord,
+        ProjectRecord,
+        TenantRecord,
+    )
+
+    db_file = tmp_path / "actor_role.db"
+    engine = create_engine(f"sqlite:///{db_file}")
+    Base.metadata.create_all(engine)
+    sf = sessionmaker(bind=engine, expire_on_commit=False)
+
+    tenant_id = uuid4()
+    user_id = uuid4()
+    p_curr = str(uuid4())
+    p_target = str(uuid4())
+    p_denied = str(uuid4())
+
+    with sf() as session:
+        session.add_all(
+            [
+                TenantRecord(id=tenant_id, name="t1", slug="t1"),
+                ProjectRecord(id=UUID(p_curr), tenant_id=tenant_id, name="test"),
+                ProjectRecord(
+                    id=UUID(p_target), tenant_id=tenant_id, name="eval-isolation"
+                ),
+                ProjectRecord(id=UUID(p_denied), tenant_id=tenant_id, name="denied"),
+                ProjectMemberRecord(
+                    id=uuid4(),
+                    project_id=UUID(p_target),
+                    user_id=user_id,
+                    role="admin",
+                ),
+            ]
+        )
+        session.commit()
+
+    req = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(db_session_factory=sf))
+    )
+    actor = ActorContext(
+        user_id=str(user_id),
+        principal_type="user",
+        project_roles={p_curr: ("admin",)},
+    )
+
+    resolved = _resolve_project_actor(req, actor, p_target)
+    assert resolved.project_role_set(p_target) == ("project_admin",)
+    assert resolved.project_role_set(p_curr) == ("admin",)
+
+    with pytest.raises(ForbiddenError):
+        _resolve_project_actor(req, actor, p_denied)
+
+    super_actor = ActorContext(
+        user_id=str(user_id),
+        principal_type="user",
+        platform_roles=("platform_super_admin",),
+        project_roles={p_curr: ("project_admin",)},
+    )
+    resolved_super = _resolve_project_actor(req, super_actor, p_denied)
+    assert resolved_super.project_role_set(p_denied) == ("project_admin",)
+
+
+def test_human_review_crud_and_few_shot_counts_in_run_detail(tmp_path):
+    from uuid import UUID
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from platform_api.core.db.base import Base
+    from platform_api.modules.evaluation import studio_schemas, studio_service
+
+    db_file = tmp_path / "review_crud.db"
+    engine = create_engine(f"sqlite:///{db_file}")
+    Base.metadata.create_all(engine)
+    sf = sessionmaker(bind=engine, expire_on_commit=False)
+
+    pid = str(uuid4())
+    suite = studio_service.create_suite(
+        sf,
+        project_id=pid,
+        actor_id="u1",
+        body=studio_schemas.SuiteCreate(name="ReviewSuite", suite_type="curated"),
+    )
+    studio_service.upsert_case(
+        sf,
+        project_id=pid,
+        suite_id=suite["id"],
+        body=studio_schemas.CaseUpsert(
+            case_key="c1",
+            turns=[{"role": "user", "content": "hi"}],
+            metrics=[{"name": "BusinessFacts", "threshold": 0.7}],
+        ),
+    )
+    ver = studio_service.publish_suite_version(
+        sf, project_id=pid, suite_id=suite["id"], actor_id="u1"
+    )
+    agent_id = str(uuid4())
+    model_id = str(uuid4())
+    run = studio_service.create_run_record(
+        sf,
+        owner_project_id=pid,
+        actor_id="u1",
+        body=studio_schemas.RunCreate(
+            suite_id=UUID(suite["id"]),
+            version_id=UUID(ver["id"]),
+            target_project_id=pid,
+            agent_id=UUID(agent_id),
+            model_id=UUID(model_id),
+        ),
+        target_snapshot={
+            "agent": {"id": agent_id, "graph_id": "dearflow_agent"},
+            "spec": {"model_id": model_id},
+        },
+    )
+    detail = studio_service.get_run_detail(sf, project_id=pid, run_id=run["id"])
+    rc_id = detail["cases"][0]["id"]
+    assert detail["cases"][0]["latest_review"] is None
+
+    created = studio_service.submit_human_review(
+        sf,
+        project_id=pid,
+        run_case_id=rc_id,
+        actor_id="u1",
+        body=studio_schemas.HumanReviewCreate(human_verdict="pass", reason="实际达标"),
+    )
+    assert created["human_verdict"] == "pass"
+
+    studio_service.promote_few_shot_example(
+        sf,
+        project_id=pid,
+        run_case_id=rc_id,
+        body=studio_schemas.PromoteFewShotRequest(
+            metric_name="BusinessFacts",
+            tier="优秀 (0.9)",
+            rationale="全目标达成",
+        ),
+    )
+
+    detail2 = studio_service.get_run_detail(sf, project_id=pid, run_id=run["id"])
+    c0 = detail2["cases"][0]
+    assert c0["latest_review"]["id"] == created["id"]
+    assert c0["latest_review"]["reason"] == "实际达标"
+    assert c0["few_shot_counts"] == {"BusinessFacts": 1}
+
+    updated = studio_service.update_human_review(
+        sf,
+        project_id=pid,
+        review_id=created["id"],
+        actor_id="u1",
+        body=studio_schemas.HumanReviewCreate(human_verdict="fail", reason="复核改判"),
+    )
+    assert updated["human_verdict"] == "fail"
+    assert updated["reason"] == "复核改判"
+
+    deleted = studio_service.delete_human_review(
+        sf, project_id=pid, review_id=created["id"]
+    )
+    assert deleted == {"deleted": True, "review_id": created["id"]}
+    detail3 = studio_service.get_run_detail(sf, project_id=pid, run_id=run["id"])
+    assert detail3["cases"][0]["latest_review"] is None
+
+
+def test_list_human_reviews_and_suite_few_shots_ledger(tmp_path):
+    from uuid import UUID
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from platform_api.core.db.base import Base
+    from platform_api.modules.evaluation import studio_schemas, studio_service
+
+    db_file = tmp_path / "ledger.db"
+    engine = create_engine(f"sqlite:///{db_file}")
+    Base.metadata.create_all(engine)
+    sf = sessionmaker(bind=engine, expire_on_commit=False)
+
+    pid = str(uuid4())
+    suite = studio_service.create_suite(
+        sf,
+        project_id=pid,
+        actor_id="u1",
+        body=studio_schemas.SuiteCreate(name="LedgerSuite", suite_type="curated"),
+    )
+    studio_service.upsert_case(
+        sf,
+        project_id=pid,
+        suite_id=suite["id"],
+        body=studio_schemas.CaseUpsert(
+            case_key="c1",
+            turns=[{"role": "user", "content": "q1"}],
+            metrics=[{"name": "BusinessFacts", "threshold": 0.7}],
+        ),
+    )
+    ver = studio_service.publish_suite_version(
+        sf, project_id=pid, suite_id=suite["id"], actor_id="u1"
+    )
+    agent_id = str(uuid4())
+    model_id = str(uuid4())
+    run = studio_service.create_run_record(
+        sf,
+        owner_project_id=pid,
+        actor_id="u1",
+        body=studio_schemas.RunCreate(
+            suite_id=UUID(suite["id"]),
+            version_id=UUID(ver["id"]),
+            target_project_id=pid,
+            agent_id=UUID(agent_id),
+            model_id=UUID(model_id),
+        ),
+        target_snapshot={
+            "agent": {"id": agent_id, "graph_id": "dearflow_agent"},
+            "spec": {"model_id": model_id},
+        },
+    )
+    rc_id = studio_service.get_run_detail(sf, project_id=pid, run_id=run["id"])[
+        "cases"
+    ][0]["id"]
+    studio_service.submit_human_review(
+        sf,
+        project_id=pid,
+        run_case_id=rc_id,
+        actor_id="u1",
+        body=studio_schemas.HumanReviewCreate(human_verdict="pass", reason="纠偏通过"),
+    )
+    ledger = studio_service.list_human_reviews(sf, project_id=pid, override_only=True)
+    assert ledger["summary"]["total"] == 1
+    assert ledger["summary"]["override_count"] == 1
+    assert ledger["items"][0]["case_key"] == "c1"
+
+    studio_service.promote_few_shot_example(
+        sf,
+        project_id=pid,
+        run_case_id=rc_id,
+        body=studio_schemas.PromoteFewShotRequest(
+            metric_name="BusinessFacts",
+            tier="优秀 (0.9)",
+            rationale="达标",
+        ),
+    )
+    fs = studio_service.list_suite_few_shots(sf, project_id=pid, suite_id=suite["id"])
+    assert fs["total_examples"] == 1
+    assert fs["items"][0]["metric_name"] == "BusinessFacts"
+
+    studio_service.update_case_few_shots(
+        sf,
+        project_id=pid,
+        suite_id=suite["id"],
+        case_key="c1",
+        body=studio_schemas.FewShotExamplesUpdate(
+            metric_name="BusinessFacts", examples=[]
+        ),
+    )
+    fs2 = studio_service.list_suite_few_shots(sf, project_id=pid, suite_id=suite["id"])
+    assert fs2["total_examples"] == 0

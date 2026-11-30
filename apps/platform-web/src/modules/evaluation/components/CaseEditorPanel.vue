@@ -81,6 +81,17 @@ function handleEditorSessionsSelected(ids: string[], sourcePid?: string) {
   showSendSessionsModal.value = true;
 }
 
+function rowFewShotCount(row: EditableRow): number {
+  let count = 0;
+  for (const m of row.raw.metrics || []) {
+    if (typeof m === "object" && m !== null) {
+      const ex = (m as Record<string, any>).params?.few_shot_examples;
+      if (Array.isArray(ex)) count += ex.length;
+    }
+  }
+  return count;
+}
+
 function rowFixtureMap(row: EditableRow): Record<string, unknown> {
   const meta = row.raw.metadata as Record<string, unknown> | undefined;
   const f = meta?.fixture;
@@ -101,10 +112,17 @@ function rowModeLabel(row: EditableRow): string {
 
 const suiteSelectOptions = computed(() =>
   props.suites.map((s) => ({
-    label: `${s.name} (${s.case_count ?? 0} 题)`,
+    label: `${s.name} (${s.case_count ?? 0} 题)${s.owner_project_id !== props.projectId ? " · 共用" : ""}`,
     value: s.id,
   })),
 );
+
+const canManageSuite = computed(() => {
+  if (!props.suite) return false;
+  return (
+    props.suite.can_manage ?? props.suite.owner_project_id === props.projectId
+  );
+});
 
 const currentSuiteId = computed({
   get: () => props.suite?.id ?? "",
@@ -330,6 +348,9 @@ function removeRow(row: EditableRow) {
                   : "未冻结草稿"
               }}
             </StatusPill>
+            <StatusPill v-if="!canManageSuite" tone="info">
+              跨项目共用（只读）
+            </StatusPill>
           </template>
         </div>
 
@@ -340,7 +361,7 @@ function removeRow(row: EditableRow) {
           <BaseButton
             size="sm"
             variant="secondary"
-            :disabled="!suite"
+            :disabled="!canManageSuite"
             @click="addInlineRow"
           >
             + 添加考题
@@ -348,7 +369,7 @@ function removeRow(row: EditableRow) {
           <BaseButton
             size="sm"
             variant="secondary"
-            :disabled="!suite || suites.length < 2 || busy"
+            :disabled="!canManageSuite || suites.length < 2 || busy"
             @click="showImportFromSuiteModal = true"
           >
             从其他评测集挑题
@@ -356,7 +377,7 @@ function removeRow(row: EditableRow) {
           <BaseButton
             size="sm"
             variant="secondary"
-            :disabled="!suite || busy"
+            :disabled="!canManageSuite || busy"
             @click="showPickSessionsModal = true"
           >
             从线上会话导入
@@ -364,7 +385,7 @@ function removeRow(row: EditableRow) {
           <BaseButton
             size="sm"
             variant="secondary"
-            :disabled="!suite || dirtyCount === 0 || busy"
+            :disabled="!canManageSuite || dirtyCount === 0 || busy"
             @click="saveAllDirty"
           >
             {{ dirtyCount > 0 ? `保存改动 (${dirtyCount})` : "表格已同步" }}
@@ -372,7 +393,7 @@ function removeRow(row: EditableRow) {
           <BaseButton
             size="sm"
             variant="secondary"
-            :disabled="!suite"
+            :disabled="!canManageSuite"
             @click="emit('openCopilot')"
           >
             AI 出题专家
@@ -380,7 +401,7 @@ function removeRow(row: EditableRow) {
           <BaseButton
             size="sm"
             variant="primary"
-            :disabled="!suite || rows.length === 0 || busy"
+            :disabled="!canManageSuite || rows.length === 0 || busy"
             @click="emit('publishVersion')"
           >
             冻结发布 v{{ (versions[0]?.version_num ?? 0) + 1 }}
@@ -578,6 +599,12 @@ function removeRow(row: EditableRow) {
                   含
                   {{ (row.raw.expectations.artifacts as unknown[]).length }}
                   项物理产物断言
+                </div>
+                <div
+                  v-if="rowFewShotCount(row) > 0"
+                  class="text-[11px] text-amber-600 dark:text-amber-400 font-medium"
+                >
+                  📌 已沉淀 {{ rowFewShotCount(row) }} 条 L2 标尺
                 </div>
               </td>
               <td class="py-3 px-3 text-right">
