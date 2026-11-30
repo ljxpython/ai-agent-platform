@@ -2276,3 +2276,42 @@ def test_background_conversion_retries_once_on_transient_run_failure(monkeypatch
     assert len(notices) == 1
     assert notices[0].get("error_message") is None
     assert notices[0]["created_case_keys"] == ["CASE-RETRY-01"]
+
+
+def test_serialize_expert_messages_merges_assistant_turns_and_collects_tools():
+    from platform_api.modules.evaluation.studio_router import (
+        _serialize_expert_messages,
+    )
+
+    serialized = _serialize_expert_messages(
+        [
+            {"type": "human", "content": "[上下文关联ID: run-1]\n帮我看看结果"},
+            {
+                "type": "ai",
+                "content": "我先拉取概览。",
+                "tool_calls": [{"name": "read_evidence", "id": "tc-1"}],
+            },
+            {"type": "tool", "name": "read_evidence", "content": '{"ok":true}'},
+            {
+                "type": "ai",
+                "content": "",
+                "tool_calls": [{"name": "fetch_cleaned_agent_trace", "id": "tc-2"}],
+            },
+            {
+                "type": "tool",
+                "name": "fetch_cleaned_agent_trace",
+                "content": '{"ok":true}',
+            },
+            {"type": "ai", "content": "结论：存在 HITL 审批放大。"},
+        ]
+    )
+
+    assert len(serialized) == 2
+    assert serialized[0]["role"] == "user"
+    assert serialized[0]["content"] == "帮我看看结果"
+    assert serialized[1]["role"] == "assistant"
+    assert serialized[1]["content"] == "我先拉取概览。\n\n结论：存在 HITL 审批放大。"
+    assert serialized[1]["tool_calls"] == [
+        "read_evidence",
+        "fetch_cleaned_agent_trace",
+    ]

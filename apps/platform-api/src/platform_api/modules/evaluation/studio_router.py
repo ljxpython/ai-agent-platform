@@ -1712,10 +1712,35 @@ def _extract_expert_message_text(content: Any) -> str:
     return ""
 
 
-def _serialize_expert_messages(raw_messages: Any) -> list[dict[str, str]]:
+def _extract_expert_tool_call_names(msg: dict[str, Any]) -> list[str]:
+    names: list[str] = []
+    raw_calls = msg.get("tool_calls")
+    if isinstance(raw_calls, list):
+        for tc in raw_calls:
+            if isinstance(tc, dict):
+                name = str(tc.get("name") or "").strip()
+                if name and name not in names:
+                    names.append(name)
+    additional = msg.get("additional_kwargs")
+    if isinstance(additional, dict) and isinstance(additional.get("tool_calls"), list):
+        for tc in additional["tool_calls"]:
+            if isinstance(tc, dict):
+                fn = tc.get("function")
+                name = str(
+                    (fn.get("name") if isinstance(fn, dict) else None)
+                    or tc.get("name")
+                    or ""
+                ).strip()
+                if name and name not in names:
+                    names.append(name)
+    return names
+
+
+def _serialize_expert_messages(raw_messages: Any) -> list[dict[str, Any]]:
     if not isinstance(raw_messages, list):
         return []
-    out: list[dict[str, str]] = []
+    out: list[dict[str, Any]] = []
+    pending_tools: list[str] = []
     for idx, msg in enumerate(raw_messages):
         if not isinstance(msg, dict):
             continue
@@ -1724,12 +1749,24 @@ def _serialize_expert_messages(raw_messages: Any) -> list[dict[str, str]]:
             role = "user"
         elif raw_role in {"ai", "assistant"}:
             role = "assistant"
+        elif raw_role == "tool":
+            tool_name = str(msg.get("name") or "").strip()
+            if tool_name and tool_name not in pending_tools:
+                pending_tools.append(tool_name)
+            continue
         else:
             continue
+
+        if role == "assistant":
+            for tname in _extract_expert_tool_call_names(msg):
+                if tname not in pending_tools:
+                    pending_tools.append(tname)
+
         text = _extract_expert_message_text(msg.get("content")).strip()
-        if not text:
-            continue
         if role == "user":
+            pending_tools.clear()
+            if not text:
+                continue
             # 去掉自动注入的上下文关联与附件提示头，还原用户原始输入展示
             cleaned_lines = [
                 line
@@ -1739,13 +1776,39 @@ def _serialize_expert_messages(raw_messages: Any) -> list[dict[str, str]]:
                 and not line.startswith("- ")
             ]
             text = "\n".join(cleaned_lines).strip() or text
-        out.append(
-            {
+            out.append(
+                {
+                    "id": str(msg.get("id") or f"hist-{idx}"),
+                    "role": role,
+                    "content": text,
+                }
+            )
+            continue
+
+        # assistant: 合并同一回合内的多条连续 assistant 消息，避免一句一个气泡
+        if out and out[-1]["role"] == "assistant":
+            if text:
+                prev_content = out[-1]["content"]
+                out[-1]["content"] = (
+                    f"{prev_content}\n\n{text}" if prev_content else text
+                )
+            if pending_tools:
+                merged_tools = list(out[-1].get("tool_calls") or [])
+                for tname in pending_tools:
+                    if tname not in merged_tools:
+                        merged_tools.append(tname)
+                out[-1]["tool_calls"] = merged_tools
+                pending_tools.clear()
+        elif text or pending_tools:
+            entry: dict[str, Any] = {
                 "id": str(msg.get("id") or f"hist-{idx}"),
-                "role": role,
+                "role": "assistant",
                 "content": text,
             }
-        )
+            if pending_tools:
+                entry["tool_calls"] = list(pending_tools)
+                pending_tools.clear()
+            out.append(entry)
     return out
 
 
@@ -1755,7 +1818,7 @@ async def _load_expert_interrupts(
     actor: ActorContext,
     project_id: str,
     thread_id: str,
-) -> tuple[str | None, Any, list[dict[str, str]]]:
+) -> tuple[str | None, Any, list[dict[str, Any]]]:
     state = await gateway.get_thread_state(
         actor=actor,
         project_id=project_id,

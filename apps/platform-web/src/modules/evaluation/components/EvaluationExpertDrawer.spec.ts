@@ -266,7 +266,13 @@ describe("评测双专家工业级流式推理与抽屉渲染", () => {
     vi.spyOn(langfuseMod, "isTracingEnabled").mockReturnValue(true);
     vi.spyOn(langfuseMod, "fetchThreadTraces").mockResolvedValue({
       experimentId: "18",
-      traces: [],
+      traces: [
+        {
+          requestId: "tr-expert-1",
+          timestampMs: 1000,
+          sessionId: "th-trace-1",
+        },
+      ],
     });
     const popupMock = {
       location: { href: "" },
@@ -351,7 +357,7 @@ describe("评测双专家工业级流式推理与抽屉渲染", () => {
     await flushPromises();
     expect(openSpy).toHaveBeenCalledWith("about:blank", "_blank", "noopener");
     expect(popupMock.location.href).toContain(
-      "#/experiments/18/chat-sessions/th-trace-1",
+      "#/experiments/18/traces/tr-expert-1",
     );
   });
 

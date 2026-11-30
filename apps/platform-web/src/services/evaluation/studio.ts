@@ -1023,6 +1023,7 @@ export async function getExpertThreadState(
     role: "user" | "assistant";
     content: string;
     reasoning?: string;
+    toolCalls?: string[];
   }>;
 }> {
   const { data } = await platformHttpClient.get<{
@@ -1034,6 +1035,7 @@ export async function getExpertThreadState(
       role: "user" | "assistant";
       content: unknown;
       reasoning?: unknown;
+      tool_calls?: string[];
       additional_kwargs?: Record<string, unknown>;
       response_metadata?: Record<string, unknown>;
     }>;
@@ -1051,11 +1053,15 @@ export async function getExpertThreadState(
           };
         }
         const split = splitExpertContentAndReasoning(m.content, m);
+        const toolCalls = Array.isArray(m.tool_calls)
+          ? m.tool_calls.map(String).filter(Boolean)
+          : [];
         return {
           id: m.id,
           role: m.role,
           content: split.content,
           ...(split.reasoning ? { reasoning: split.reasoning } : {}),
+          ...(toolCalls.length > 0 ? { toolCalls } : {}),
         };
       })
     : [];

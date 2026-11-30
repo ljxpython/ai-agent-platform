@@ -34,6 +34,7 @@ export interface ExpertMessage {
   role: "user" | "assistant";
   content: string;
   reasoning?: string;
+  toolCalls?: string[];
   attachments?: string[];
   candidates?: CaseUpsertPayload[];
   optimizationPlan?: OptimizationPlanCard | null;
@@ -475,13 +476,14 @@ export function useEvalExpertChat(
       let attempts = 0;
       while (
         state.status === "busy" &&
-        attempts < 60 &&
+        attempts < 210 &&
         !disposed &&
         gen === recoveryGeneration &&
         threadId.value === targetThreadId
       ) {
         attempts += 1;
-        await new Promise((resolve) => setTimeout(resolve, 1500));
+        const delayMs = attempts <= 20 ? 1500 : 3000;
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
         if (
           disposed ||
           gen !== recoveryGeneration ||

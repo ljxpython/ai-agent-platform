@@ -858,27 +858,33 @@ async def query_run_diagnostics(
     return await _query_langfuse_run_diagnostics(expected)
 
 
+_PROJECT_EXP_CACHE: dict[str, str] = {}
+
+
 def _query_mlflow_thread_traces_sync(project_id: str, thread_id: str) -> dict:
     import mlflow
 
     tracking_uri = os.getenv("MLFLOW_TRACKING_URI", "").strip()
     client = mlflow.tracking.MlflowClient(tracking_uri=tracking_uri)
 
-    exp_names: list[str] = []
-    if project_id.strip():
-        exp_names.append(f"project-{project_id.strip()}")
-    default_exp = os.getenv(
-        "MLFLOW_EXPERIMENT_NAME", "ai-agent-platform-traces"
-    ).strip()
-    if default_exp and default_exp not in exp_names:
-        exp_names.append(default_exp)
+    cache_key = f"{tracking_uri}:{project_id.strip()}"
+    primary_exp_id: str | None = _PROJECT_EXP_CACHE.get(cache_key)
+    if not primary_exp_id:
+        exp_names: list[str] = []
+        if project_id.strip():
+            exp_names.append(f"project-{project_id.strip()}")
+        default_exp = os.getenv(
+            "MLFLOW_EXPERIMENT_NAME", "ai-agent-platform-traces"
+        ).strip()
+        if default_exp and default_exp not in exp_names:
+            exp_names.append(default_exp)
 
-    primary_exp_id: str | None = None
-    for name in exp_names:
-        exp = client.get_experiment_by_name(name)
-        if exp is not None:
-            primary_exp_id = str(exp.experiment_id)
-            break
+        for name in exp_names:
+            exp = client.get_experiment_by_name(name)
+            if exp is not None:
+                primary_exp_id = str(exp.experiment_id)
+                _PROJECT_EXP_CACHE[cache_key] = primary_exp_id
+                break
 
     if not primary_exp_id:
         return {"experiment_id": None, "traces": []}
@@ -897,11 +903,14 @@ def _query_mlflow_thread_traces_sync(project_id: str, thread_id: str) -> dict:
             include_spans=False,
         )
     except Exception:
-        page = client.search_traces(
-            locations=[primary_exp_id],
-            max_results=100,
-            include_spans=False,
-        )
+        try:
+            page = client.search_traces(
+                locations=[primary_exp_id],
+                max_results=100,
+                include_spans=False,
+            )
+        except Exception:
+            return {"experiment_id": primary_exp_id, "traces": []}
 
     items: list[dict] = []
     for trace in page:
@@ -934,7 +943,7 @@ async def query_thread_traces(*, project_id: str, thread_id: str) -> dict:
     if not _mlflow_configured():
         return {"experiment_id": None, "traces": []}
     try:
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(25):
             return await asyncio.to_thread(
                 _query_mlflow_thread_traces_sync, project_id, thread_id
             )

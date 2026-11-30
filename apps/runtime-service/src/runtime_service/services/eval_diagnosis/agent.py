@@ -117,12 +117,11 @@ async def get_agent(config: RunnableConfig) -> Pregel:
         if not bundle.primary:
             raise RuntimeAuthError("eval_expert.managed_model_required")
 
-        pro_mode = resolve_mode("pro")
         flash_mode = resolve_mode("flash")
 
         def model_builder(candidate):
             built = build_model(candidate, connection=bundle.primary, max_retries=0)
-            return apply_reasoning(built, pro_mode)[0]
+            return apply_reasoning(built, flash_mode)[0]
 
         model = model_builder(resolved)
         summary_model = apply_reasoning(
@@ -131,7 +130,7 @@ async def get_agent(config: RunnableConfig) -> Pregel:
         )[0]
         fallback_model = build_fallback_model(resolved, bundle)
         if fallback_model is not None:
-            fallback_model = apply_reasoning(fallback_model, pro_mode)[0]
+            fallback_model = apply_reasoning(fallback_model, flash_mode)[0]
 
         pii = pii_config_for_facts(facts, configurable.get("thread_id"))
         budget = read_run_budget(config, required=facts.scope.operation == "run-create")

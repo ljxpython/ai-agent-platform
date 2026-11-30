@@ -420,10 +420,11 @@ export function usePlatformAssistantSession() {
           let attempts = 0;
           while (
             (runStatus === "pending" || runStatus === "running") &&
-            attempts < 60
+            attempts < 210
           ) {
             attempts += 1;
-            await new Promise((resolve) => setTimeout(resolve, 1500));
+            const delayMs = attempts <= 20 ? 1500 : 3000;
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
             if (operation !== operationGeneration) return;
             runDetail = await client.runs.get(
               targetThreadId,

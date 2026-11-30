@@ -73,18 +73,19 @@ async function openExpertTrace() {
   const popup = window.open("about:blank", "_blank", "noopener");
   try {
     let experimentId = getProjectExperimentId(props.projectId);
-    const { experimentId: fetchedExpId } = await fetchThreadTraces(
+    const { experimentId: fetchedExpId, traces } = await fetchThreadTraces(
       tid,
       props.projectId,
     );
     if (fetchedExpId) {
       experimentId = fetchedExpId;
     }
-    const url = buildMlflowTraceUrl("", {
+    const latestTraceId = traces.length === 1 ? traces[0]?.requestId || "" : "";
+    const url = buildMlflowTraceUrl(latestTraceId, {
       experimentId: experimentId || undefined,
       threadId: tid,
       projectId: props.projectId,
-      view: "sessions",
+      view: latestTraceId ? "trace" : traces.length > 1 ? "sessions" : "traces",
     });
     if (!url) {
       popup?.close();
@@ -413,17 +414,6 @@ const trialFinished = computed(() =>
 
     <template #header-actions>
       <div class="flex items-center gap-1.5">
-        <button
-          v-if="chat.threadId.value && tracingEnabled"
-          type="button"
-          class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-gray-200 dark:border-dark-700 hover:bg-gray-100 dark:hover:bg-dark-800 text-gray-700 dark:text-dark-200 transition cursor-pointer"
-          title="在 EvalFlow 中查看当前专家对话链路 (Trace)"
-          data-testid="expert-trace-link-btn"
-          @click="openExpertTrace"
-        >
-          <span>Trace ↗</span>
-        </button>
-
         <button
           type="button"
           class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-gray-200 dark:border-dark-700 hover:bg-gray-100 dark:hover:bg-dark-800 text-gray-700 dark:text-dark-200 transition cursor-pointer"
@@ -763,6 +753,23 @@ const trialFinished = computed(() =>
               </div>
 
               <ReasoningCollapse :reasoning="msg.reasoning" />
+
+              <div
+                v-if="msg.toolCalls && msg.toolCalls.length > 0"
+                data-testid="expert-tool-calls-bar"
+                class="flex flex-wrap items-center gap-1 px-2 py-1 rounded-lg bg-slate-50 dark:bg-dark-800/70 border border-slate-200/80 dark:border-dark-700/70 text-[11px] text-slate-600 dark:text-dark-300"
+              >
+                <span class="font-medium text-slate-500 dark:text-dark-400">
+                  已调用工具:
+                </span>
+                <span
+                  v-for="toolName in msg.toolCalls"
+                  :key="toolName"
+                  class="px-1.5 py-0.5 rounded bg-white dark:bg-dark-900 border border-slate-200/80 dark:border-dark-700 font-mono text-[10px] text-emerald-700 dark:text-emerald-300"
+                >
+                  {{ toolName }}
+                </span>
+              </div>
 
               <div
                 v-if="msg.content"

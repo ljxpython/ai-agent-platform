@@ -330,8 +330,8 @@ def test_diagnosis_enables_pro_reasoning_and_industrial_middlewares(monkeypatch)
     }
     asyncio.run(module.get_agent(config))
 
-    assert captured["model"].extra_body["thinking"] == {"type": "enabled"}
-    assert captured["model"].extra_body["reasoning_effort"] == "medium"
+    assert captured["model"].extra_body["thinking"] == {"type": "disabled"}
+    assert "reasoning_effort" not in captured["model"].extra_body
     assert captured["state_schema"] is module.EvalDiagnosisState
     names = [type(m).__name__ for m in captured["middleware"]]
     assert "InMemorySummarizationMiddleware" in names
