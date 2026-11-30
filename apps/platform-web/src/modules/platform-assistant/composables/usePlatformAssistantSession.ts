@@ -387,6 +387,105 @@ export function usePlatformAssistantSession() {
     return true;
   }
 
+  function countEffectiveAssistantMessages(
+    list: readonly AssistantChatMessage[],
+  ): number {
+    return list.filter(
+      (m) => m.role === "assistant" && Boolean(m.content || m.reasoning),
+    ).length;
+  }
+
+  async function recoverAfterStreamError(
+    err: unknown,
+    operation: number,
+    targetThreadId: string | null | undefined,
+    baselineAssistantCount: number,
+    baselineLastContent: string,
+    fallbackMsg: string,
+  ) {
+    if (operation !== operationGeneration) return;
+    if (clearForbiddenSession(err)) return;
+
+    const client = getClient();
+    if (targetThreadId) {
+      try {
+        let runStatus = "";
+        if (currentRunId.value) {
+          let runDetail = await client.runs.get(
+            targetThreadId,
+            currentRunId.value,
+          );
+          if (operation !== operationGeneration) return;
+          runStatus = String(runDetail?.status || "");
+          let attempts = 0;
+          while (
+            (runStatus === "pending" || runStatus === "running") &&
+            attempts < 60
+          ) {
+            attempts += 1;
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+            if (operation !== operationGeneration) return;
+            runDetail = await client.runs.get(
+              targetThreadId,
+              currentRunId.value,
+            );
+            runStatus = String(runDetail?.status || "");
+          }
+        }
+
+        const finalState = await client.threads.getState(targetThreadId);
+        if (operation !== operationGeneration) return;
+        const finalRawMsgs =
+          (finalState.values as { messages?: unknown[] })?.messages || [];
+        const synced =
+          finalRawMsgs.length > 0 ? normalizeRawMessages(finalRawMsgs) : [];
+        if (synced.length > 0) {
+          messages.value = synced;
+        }
+
+        const interrupts = (finalState as unknown as { interrupts?: unknown[] })
+          ?.interrupts;
+        if (Array.isArray(interrupts) && interrupts.length > 0) {
+          const parsed = parseAssistantReviews(
+            interrupts as readonly { id?: string; value?: unknown }[],
+          );
+          if (parsed.length > 0) {
+            pendingReview.value = parsed[0];
+            turnStatus.value = "awaiting_review";
+            errorBanner.value = null;
+            return;
+          }
+        }
+
+        const nextCount = countEffectiveAssistantMessages(synced);
+        const lastAsst = [...synced]
+          .reverse()
+          .find((m) => m.role === "assistant");
+        const hasNewReply =
+          nextCount > baselineAssistantCount ||
+          Boolean(
+            lastAsst &&
+            lastAsst.content.trim() &&
+            lastAsst.content !== baselineLastContent,
+          );
+
+        if (runStatus !== "error" && hasNewReply) {
+          pendingReview.value = null;
+          turnStatus.value = "idle";
+          errorBanner.value = null;
+          currentRunId.value = null;
+          return;
+        }
+      } catch (recoveryErr: unknown) {
+        if (operation !== operationGeneration) return;
+        if (clearForbiddenSession(recoveryErr)) return;
+      }
+    }
+
+    turnStatus.value = "error";
+    errorBanner.value = err instanceof Error ? err.message : fallbackMsg;
+  }
+
   /**
    * 发送用户消息
    */
@@ -451,9 +550,12 @@ export function usePlatformAssistantSession() {
       actualInputContent = `【错误现场上下文】\n标题: ${attachedContext.title}\n摘要: ${attachedContext.summary}\n${attachedContext.diagnosticMarkdown}\n\n【用户问题】:\n${trimmed || "请根据上述诊断信息分析原因并给出指导。"}`;
     }
 
-    const baselineAssistantCount = messages.value.filter(
-      (m) => m.role === "assistant" && (m.content || m.reasoning),
-    ).length;
+    const baselineAssistantCount = countEffectiveAssistantMessages(
+      messages.value,
+    );
+    const baselineLastContent =
+      [...messages.value].reverse().find((m) => m.role === "assistant")
+        ?.content || "";
 
     // 3. 追加 User 消息到前端本地视图
     const userMsgId = `user-${Date.now()}`;
@@ -542,10 +644,14 @@ export function usePlatformAssistantSession() {
       turnStatus.value = "idle";
       currentRunId.value = null;
     } catch (err: unknown) {
-      if (operation !== operationGeneration) return;
-      if (clearForbiddenSession(err)) return;
-      turnStatus.value = "error";
-      errorBanner.value = err instanceof Error ? err.message : "智能体运行异常";
+      await recoverAfterStreamError(
+        err,
+        operation,
+        currentThreadId,
+        baselineAssistantCount,
+        baselineLastContent,
+        "智能体运行异常",
+      );
     }
   }
 
@@ -568,9 +674,12 @@ export function usePlatformAssistantSession() {
       customMessage,
     );
 
-    const baselineAssistantCount = messages.value.filter(
-      (m) => m.role === "assistant" && (m.content || m.reasoning),
-    ).length;
+    const baselineAssistantCount = countEffectiveAssistantMessages(
+      messages.value,
+    );
+    const baselineLastContent =
+      [...messages.value].reverse().find((m) => m.role === "assistant")
+        ?.content || "";
 
     const assistantMsg: AssistantChatMessage = {
       id: `asst-review-${Date.now()}`,
@@ -622,11 +731,14 @@ export function usePlatformAssistantSession() {
 
       turnStatus.value = "idle";
     } catch (err: unknown) {
-      if (operation !== operationGeneration) return;
-      if (clearForbiddenSession(err)) return;
-      turnStatus.value = "error";
-      errorBanner.value =
-        err instanceof Error ? err.message : "提交审批决策失败";
+      await recoverAfterStreamError(
+        err,
+        operation,
+        reviewThreadId,
+        baselineAssistantCount,
+        baselineLastContent,
+        "提交审批决策失败",
+      );
     }
   }
 

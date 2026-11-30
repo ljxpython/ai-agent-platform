@@ -271,4 +271,64 @@ describe("助手会话失败与项目作用域", () => {
     expect(last.content).toBe("结论：上游流式请求失败。");
     expect(last.reasoning).toContain("内部核对中");
   });
+
+  it("SSE 中途断流抛错但后台已完成时自动回捞最新消息并清除错误横幅", async () => {
+    const store = usePlatformAssistantStore();
+    const config = {
+      project_id: "p-rec",
+      personal_project: true,
+      assistant_id: "platform_assistant",
+      agent_id: "a",
+      model_id: "m",
+      history: true,
+    };
+    store.bootstrapConfig = config;
+    vi.spyOn(store, "ensureBootstrap").mockResolvedValue(config);
+
+    async function* failingStream() {
+      yield {
+        event: "metadata",
+        data: { run_id: "run-rec-1" },
+      };
+      throw new Error("Runtime execution failed");
+    }
+
+    const getRun = vi.fn().mockResolvedValue({
+      run_id: "run-rec-1",
+      status: "success",
+    });
+    const getState = vi.fn().mockResolvedValue({
+      values: {
+        messages: [
+          { type: "human", content: "排查报错" },
+          { type: "ai", content: "后台已恢复并完成排查。" },
+        ],
+      },
+      interrupts: [],
+    });
+
+    vi.mocked(createAssistantScopedClient).mockReturnValue({
+      threads: {
+        create: vi.fn().mockResolvedValue({ thread_id: "t-rec-1" }),
+        getState,
+      },
+      runs: {
+        stream: vi.fn().mockReturnValue(failingStream()),
+        get: getRun,
+      },
+    } as unknown as ReturnType<typeof createAssistantScopedClient>);
+
+    const session = usePlatformAssistantSession();
+    session.threadId.value = "t-rec-1";
+
+    await session.sendMessage("排查报错");
+
+    expect(session.turnStatus.value).toBe("idle");
+    expect(session.errorBanner.value).toBeNull();
+    expect(getRun).toHaveBeenCalledWith("t-rec-1", "run-rec-1");
+    expect(getState).toHaveBeenCalledWith("t-rec-1");
+    expect(
+      session.messages.value[session.messages.value.length - 1]?.content,
+    ).toBe("后台已恢复并完成排查。");
+  });
 });

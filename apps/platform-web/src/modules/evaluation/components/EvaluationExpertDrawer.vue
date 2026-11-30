@@ -3,7 +3,6 @@ import { computed, nextTick, ref, toRef, watch } from "vue";
 import BaseButton from "@/components/base/BaseButton.vue";
 import BaseDrawer from "@/components/base/BaseDrawer.vue";
 import BaseIcon from "@/components/base/BaseIcon.vue";
-import BaseInput from "@/components/base/BaseInput.vue";
 import ReasoningCollapse from "@/components/chat/ReasoningCollapse.vue";
 import MarkdownContent from "@/components/platform/MarkdownContent.vue";
 import StateBanner from "@/components/platform/StateBanner.vue";
@@ -13,6 +12,12 @@ import {
   useEvalExpertChat,
   type OptimizationPlanCard,
 } from "@/modules/evaluation/composables/useEvalExpertChat";
+import {
+  buildMlflowTraceUrl,
+  fetchThreadTraces,
+  getProjectExperimentId,
+  isTracingEnabled,
+} from "@/services/observability/langfuse-url";
 import type { CaseUpsertPayload } from "@/services/evaluation/studio";
 import { getActivePinia } from "pinia";
 import { useAuthStore } from "@/stores/auth";
@@ -58,6 +63,41 @@ watch(drawerWidth, (newW) => {
 function toggleExpandedWidth() {
   drawerWidth.value =
     drawerWidth.value >= 800 ? DEFAULT_DRAWER_WIDTH : EXPANDED_DRAWER_WIDTH;
+}
+
+const tracingEnabled = computed(() => isTracingEnabled());
+
+async function openExpertTrace() {
+  const tid = (chat.threadId.value || "").trim();
+  if (!tid) return;
+  const popup = window.open("about:blank", "_blank", "noopener");
+  try {
+    let experimentId = getProjectExperimentId(props.projectId);
+    const { experimentId: fetchedExpId } = await fetchThreadTraces(
+      tid,
+      props.projectId,
+    );
+    if (fetchedExpId) {
+      experimentId = fetchedExpId;
+    }
+    const url = buildMlflowTraceUrl("", {
+      experimentId: experimentId || undefined,
+      threadId: tid,
+      projectId: props.projectId,
+      view: "sessions",
+    });
+    if (!url) {
+      popup?.close();
+      return;
+    }
+    if (popup) {
+      popup.location.href = url;
+    } else {
+      window.open(url, "_blank", "noopener");
+    }
+  } catch {
+    popup?.close();
+  }
 }
 
 const activeView = ref<"chat" | "history">("chat");
@@ -374,6 +414,17 @@ const trialFinished = computed(() =>
     <template #header-actions>
       <div class="flex items-center gap-1.5">
         <button
+          v-if="chat.threadId.value && tracingEnabled"
+          type="button"
+          class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-gray-200 dark:border-dark-700 hover:bg-gray-100 dark:hover:bg-dark-800 text-gray-700 dark:text-dark-200 transition cursor-pointer"
+          title="在 EvalFlow 中查看当前专家对话链路 (Trace)"
+          data-testid="expert-trace-link-btn"
+          @click="openExpertTrace"
+        >
+          <span>Trace ↗</span>
+        </button>
+
+        <button
           type="button"
           class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-gray-200 dark:border-dark-700 hover:bg-gray-100 dark:hover:bg-dark-800 text-gray-700 dark:text-dark-200 transition cursor-pointer"
           :title="
@@ -405,6 +456,17 @@ const trialFinished = computed(() =>
             class="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400"
           />
           <span>新会话</span>
+        </button>
+
+        <button
+          v-if="chat.threadId.value && tracingEnabled"
+          type="button"
+          class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-gray-200 dark:border-dark-700 hover:bg-gray-100 dark:hover:bg-dark-800 text-gray-700 dark:text-dark-200 transition cursor-pointer"
+          title="在 EvalFlow 中查看当前专家对话链路 (Trace)"
+          data-testid="expert-trace-link-btn"
+          @click="openExpertTrace"
+        >
+          <span>Trace ↗</span>
         </button>
 
         <button
@@ -899,67 +961,78 @@ const trialFinished = computed(() =>
           </span>
         </div>
 
-        <div class="flex items-center gap-2">
-          <input
-            ref="fileInputRef"
-            type="file"
-            multiple
-            accept=".txt,.md,.csv,.json,.pdf,.docx,.yaml,.yml"
-            class="hidden"
-            @change="handleFileChange"
-          />
-          <BaseButton
-            v-if="isCopilot"
-            size="sm"
-            variant="secondary"
-            :disabled="
-              chat.streaming.value || chat.pendingInterrupts.value.length > 0
-            "
-            @click="triggerFilePicker"
-          >
-            + 资料
-          </BaseButton>
-          <div class="flex-1">
-            <BaseInput
-              v-model="inputDraft"
-              :disabled="chat.pendingInterrupts.value.length > 0"
-              :placeholder="
-                chat.pendingInterrupts.value.length > 0
-                  ? '请先在上方点击「允许执行」或「拒绝」完成授权...'
-                  : '输入需求、上传参考资料或排障追问，回车发送...'
-              "
-              @keyup.enter="submitPrompt()"
-            />
-          </div>
-          <BaseButton
-            variant="primary"
-            :disabled="
-              chat.streaming.value ||
-              chat.pendingInterrupts.value.length > 0 ||
-              !inputDraft.trim()
-            "
-            @click="submitPrompt()"
-          >
-            {{ chat.streaming.value ? "执行中..." : "发送" }}
-          </BaseButton>
-        </div>
+        <input
+          ref="fileInputRef"
+          type="file"
+          multiple
+          accept=".txt,.md,.csv,.json,.pdf,.docx,.yaml,.yml"
+          class="hidden"
+          @change="handleFileChange"
+        />
 
-        <!-- 底部工具栏：直接复用 ChatModelSelector -->
-        <div class="flex items-center justify-between gap-2 pt-0.5">
-          <ChatModelSelector
-            v-if="selectorModels.length > 0"
-            v-model:selected-model-id="selectedModelId"
-            :models="selectorModels"
-            :default-model-id="defaultModelId"
-            :project-id="projectId"
-            :disabled="chat.streaming.value"
+        <!-- 圆角输入卡片：输入框在上，工具栏在下（模型选择位于发送左侧） -->
+        <div
+          class="rounded-2xl border border-gray-200/90 dark:border-dark-700 bg-white dark:bg-dark-900 px-3 pt-2.5 pb-2 shadow-xs focus-within:border-emerald-400 dark:focus-within:border-emerald-600 transition-colors"
+        >
+          <textarea
+            v-model="inputDraft"
+            data-testid="expert-prompt-input"
+            rows="2"
+            :disabled="chat.pendingInterrupts.value.length > 0"
+            :placeholder="
+              chat.pendingInterrupts.value.length > 0
+                ? '请先在上方点击「允许执行」或「拒绝」完成授权...'
+                : '输入需求、上传参考资料或排障追问，Enter 发送，Shift + Enter 换行...'
+            "
+            class="w-full resize-none border-0 bg-transparent text-xs leading-5 text-gray-900 dark:text-white placeholder:text-gray-400 dark:placeholder:text-dark-500 focus:outline-none focus:ring-0 disabled:opacity-50"
+            @keydown.enter.exact.prevent="submitPrompt()"
           />
-          <span v-else class="text-[11px] text-gray-400">
-            未检测到可用模型
-          </span>
-          <span class="text-[10px] text-gray-400 hidden sm:inline">
-            支持左边缘拖拽拉伸或点击右上角「宽屏」
-          </span>
+
+          <div class="mt-2 flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <BaseButton
+                v-if="isCopilot"
+                size="sm"
+                variant="secondary"
+                :disabled="
+                  chat.streaming.value ||
+                  chat.pendingInterrupts.value.length > 0
+                "
+                @click="triggerFilePicker"
+              >
+                + 资料
+              </BaseButton>
+              <span class="text-[10px] text-gray-400 hidden sm:inline truncate">
+                支持左边缘拖拽拉伸或点击右上角「宽屏」
+              </span>
+            </div>
+
+            <div class="ml-auto flex shrink-0 items-center gap-2">
+              <ChatModelSelector
+                v-if="selectorModels.length > 0"
+                v-model:selected-model-id="selectedModelId"
+                :models="selectorModels"
+                :default-model-id="defaultModelId"
+                :project-id="projectId"
+                :disabled="chat.streaming.value"
+              />
+              <span v-else class="text-[11px] text-gray-400">
+                未检测到可用模型
+              </span>
+              <BaseButton
+                variant="primary"
+                size="sm"
+                :disabled="
+                  chat.streaming.value ||
+                  chat.pendingInterrupts.value.length > 0 ||
+                  !inputDraft.trim()
+                "
+                @click="submitPrompt()"
+              >
+                {{ chat.streaming.value ? "执行中..." : "发送" }}
+              </BaseButton>
+            </div>
+          </div>
         </div>
       </div>
     </div>

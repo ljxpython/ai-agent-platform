@@ -426,4 +426,53 @@ describe("Task Hall Optimization Components", () => {
     expect(logWrapper.text()).toContain("批次级错误摘要");
     expect(logWrapper.text()).toContain("turns.1.role");
   });
+
+  it("RunEvidenceDetail clicks MLflow Trace and resolves real experimentId and tr-xxxx traceId", async () => {
+    const langfuseMod = await import("@/services/observability/langfuse-url");
+    vi.spyOn(langfuseMod, "fetchThreadTraces").mockResolvedValue({
+      experimentId: "23",
+      traces: [
+        {
+          requestId: "tr-real-999",
+          timestampMs: 1000,
+          sessionId: "th-case-1",
+          runId: "uuid-run-1",
+        },
+      ],
+    });
+    const popupMock = {
+      location: { href: "" },
+      close: vi.fn(),
+    } as unknown as Window;
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(popupMock);
+
+    const wrapper = mount(RunEvidenceDetail, {
+      props: {
+        activeRun: { ...runningRun, target_project_id: "proj-eval-1" },
+        runCases: [
+          {
+            id: "rc-trace-1",
+            case_key: "gaia-val-27d5d136",
+            status: "completed",
+            thread_id: "th-case-1",
+            trace_ids: ["uuid-run-1"],
+            results: {},
+          } as unknown as EvalRunCaseItem,
+        ],
+      },
+      global: { stubs: commonStubs },
+    });
+
+    const traceBtn = wrapper
+      .findAll("button")
+      .find((b) => b.text().includes("MLflow Trace"));
+    expect(traceBtn).toBeDefined();
+    await traceBtn!.trigger("click");
+    await flushPromises();
+
+    expect(openSpy).toHaveBeenCalledWith("about:blank", "_blank", "noopener");
+    expect(popupMock.location.href).toContain(
+      "#/experiments/23/traces/tr-real-999",
+    );
+  });
 });

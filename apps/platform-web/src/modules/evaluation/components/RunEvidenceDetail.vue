@@ -6,7 +6,11 @@ import BaseSelect from "@/components/base/BaseSelect.vue";
 import MetricCard from "@/components/platform/MetricCard.vue";
 import StatusPill from "@/components/platform/StatusPill.vue";
 import FixturePreviewList from "@/modules/evaluation/components/FixturePreviewList.vue";
-import { buildMlflowTraceUrl } from "@/services/observability/langfuse-url";
+import {
+  buildMlflowTraceUrl,
+  fetchThreadTraces,
+  getProjectExperimentId,
+} from "@/services/observability/langfuse-url";
 import type {
   EvalRunCaseItem,
   EvalRunItem,
@@ -151,13 +155,56 @@ function caseStatusLabel(status: string) {
   return status;
 }
 
-function openMlflowTrace(rc: EvalRunCaseItem, projectId: string) {
-  const url = buildMlflowTraceUrl(rc.trace_ids?.[0] || "", {
-    threadId: rc.thread_id || undefined,
-    projectId,
-    view: rc.trace_ids?.[0] ? "trace" : "sessions",
-  });
-  if (url) window.open(url, "_blank", "noopener");
+async function openMlflowTrace(rc: EvalRunCaseItem, projectId: string) {
+  const rawTraceId = (rc.trace_ids?.[0] || "").trim();
+  const threadId = (rc.thread_id || "").trim();
+  if (!rawTraceId && !threadId) return;
+
+  // 先打开占位标签页，避免异步解析 experimentId / tr-xxxx 后被浏览器拦截弹窗
+  const popup = threadId
+    ? window.open("about:blank", "_blank", "noopener")
+    : null;
+
+  try {
+    let experimentId = getProjectExperimentId(projectId);
+    let resolvedTraceId = rawTraceId;
+
+    if (threadId) {
+      const { experimentId: fetchedExpId, traces } = await fetchThreadTraces(
+        threadId,
+        projectId,
+      );
+      if (fetchedExpId) {
+        experimentId = fetchedExpId;
+      }
+      if (!resolvedTraceId.startsWith("tr-") && traces.length > 0) {
+        const matched = resolvedTraceId
+          ? traces.find((t) => t.runId === resolvedTraceId)
+          : undefined;
+        resolvedTraceId =
+          matched?.requestId || traces[0]?.requestId || resolvedTraceId;
+      }
+    }
+
+    const url = buildMlflowTraceUrl(resolvedTraceId, {
+      experimentId: experimentId || undefined,
+      threadId: threadId || undefined,
+      projectId,
+      view: resolvedTraceId ? "trace" : "sessions",
+    });
+
+    if (!url) {
+      popup?.close();
+      return;
+    }
+    if (popup) {
+      popup.location.href = url;
+    } else {
+      window.open(url, "_blank", "noopener");
+    }
+  } catch {
+    popup?.close();
+  }
 }
 
 function caseMetrics(rc: EvalRunCaseItem) {

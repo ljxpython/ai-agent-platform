@@ -197,6 +197,15 @@ export function useEvalExpertChat(
   const streaming = ref(false);
   const error = ref("");
   let trialTimer: ReturnType<typeof setInterval> | null = null;
+  let recoveryGeneration = 0;
+  let disposed = false;
+
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      disposed = true;
+      recoveryGeneration++;
+    });
+  }
 
   function stopTrialPolling() {
     if (trialTimer) {
@@ -306,6 +315,7 @@ export function useEvalExpertChat(
 
   async function selectThread(targetId: string, refId?: string) {
     if (!projectId.value || !targetId || streaming.value) return;
+    recoveryGeneration++;
     stopTrialPolling();
     error.value = "";
     pendingFiles.value = [];
@@ -344,6 +354,7 @@ export function useEvalExpertChat(
   }
 
   function reset(refId?: string, opts?: { preserveLastThread?: boolean }) {
+    recoveryGeneration++;
     stopTrialPolling();
     threadId.value = null;
     if (!opts?.preserveLastThread) {
@@ -431,6 +442,106 @@ export function useEvalExpertChat(
     }
   }
 
+  function _countEffectiveAssistantMessages(list: ExpertMessage[]): number {
+    return list.filter(
+      (m) =>
+        m.role === "assistant" && (m.content.trim() || m.reasoning?.trim()),
+    ).length;
+  }
+
+  async function _recoverAfterStreamError(
+    cause: unknown,
+    fallbackMessage: string,
+    label: string,
+    baselineAssistantCount: number,
+    baselineLastContent: string,
+  ) {
+    const targetProjectId = projectId.value;
+    const targetThreadId = threadId.value;
+    const gen = recoveryGeneration;
+    const formattedError = resolvePlatformHttpErrorMessage(
+      cause,
+      fallbackMessage,
+      label,
+    );
+
+    if (!targetProjectId || !targetThreadId) {
+      error.value = formattedError;
+      return;
+    }
+
+    try {
+      let state = await getExpertThreadState(targetProjectId, targetThreadId);
+      let attempts = 0;
+      while (
+        state.status === "busy" &&
+        attempts < 60 &&
+        !disposed &&
+        gen === recoveryGeneration &&
+        threadId.value === targetThreadId
+      ) {
+        attempts += 1;
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        if (
+          disposed ||
+          gen !== recoveryGeneration ||
+          threadId.value !== targetThreadId
+        ) {
+          return;
+        }
+        state = await getExpertThreadState(targetProjectId, targetThreadId);
+      }
+
+      if (
+        disposed ||
+        gen !== recoveryGeneration ||
+        threadId.value !== targetThreadId
+      ) {
+        return;
+      }
+
+      if (state.interrupts.length > 0) {
+        pendingInterrupts.value = state.interrupts;
+      }
+
+      const syncedMessages = state.messages.map((m) => {
+        const item: ExpertMessage = { ...m };
+        _applyStructuredArtifacts(item);
+        return item;
+      });
+      if (syncedMessages.length > 0) {
+        messages.value = syncedMessages;
+      }
+
+      const nextAssistantCount =
+        _countEffectiveAssistantMessages(syncedMessages);
+      const lastAssistant = [...syncedMessages]
+        .reverse()
+        .find((m) => m.role === "assistant");
+      const hasNewReply =
+        nextAssistantCount > baselineAssistantCount ||
+        Boolean(
+          lastAssistant &&
+          lastAssistant.content.trim() &&
+          lastAssistant.content !== baselineLastContent,
+        );
+
+      if (
+        state.status !== "error" &&
+        (state.interrupts.length > 0 || hasNewReply)
+      ) {
+        error.value = "";
+        return;
+      }
+    } catch {
+      // 回捞失败则保留原始错误提示
+    }
+
+    if (!disposed && gen === recoveryGeneration) {
+      error.value = formattedError;
+    }
+  }
+
   async function send(
     content: string,
     refId?: string,
@@ -447,6 +558,12 @@ export function useEvalExpertChat(
     error.value = "";
     pendingInterrupts.value = [];
     streaming.value = true;
+    const baselineAssistantCount = _countEffectiveAssistantMessages(
+      messages.value,
+    );
+    const baselineLastContent =
+      [...messages.value].reverse().find((m) => m.role === "assistant")
+        ?.content || "";
     const filesToSend = [...pendingFiles.value];
     pendingFiles.value = [];
 
@@ -538,12 +655,13 @@ export function useEvalExpertChat(
       }
       messages.value = [...messages.value];
     } catch (cause) {
-      error.value = resolvePlatformHttpErrorMessage(
+      await _recoverAfterStreamError(
         cause,
         "评测专家对话执行失败。",
         kind.value === "eval_copilot" ? "AI 出题专家" : "AI 诊断专家",
+        baselineAssistantCount,
+        baselineLastContent,
       );
-      await _syncPendingInterrupts();
     } finally {
       streaming.value = false;
     }
@@ -562,6 +680,12 @@ export function useEvalExpertChat(
     pendingInterrupts.value = [];
     error.value = "";
     streaming.value = true;
+    const baselineAssistantCount = _countEffectiveAssistantMessages(
+      messages.value,
+    );
+    const baselineLastContent =
+      [...messages.value].reverse().find((m) => m.role === "assistant")
+        ?.content || "";
 
     const resumePayload: Record<string, unknown> = {};
     for (const item of currentInts) {
@@ -603,12 +727,13 @@ export function useEvalExpertChat(
       }
       messages.value = [...messages.value];
     } catch (cause) {
-      error.value = resolvePlatformHttpErrorMessage(
+      await _recoverAfterStreamError(
         cause,
         "提交人工授权决策失败。",
-        "AI 出题专家",
+        kind.value === "eval_copilot" ? "AI 出题专家" : "AI 诊断专家",
+        baselineAssistantCount,
+        baselineLastContent,
       );
-      await _syncPendingInterrupts();
     } finally {
       streaming.value = false;
     }

@@ -260,4 +260,140 @@ describe("评测双专家工业级流式推理与抽屉渲染", () => {
     expect(wrapper.find("details").text()).toContain("内部多步链路归因推导");
     expect(wrapper.find(".md-out").text()).toBe("正式诊断结论：模型流式中断。");
   });
+
+  it("模型选择器位于发送按钮左侧，且存在 threadId 时支持打开专家对话 Trace", async () => {
+    const langfuseMod = await import("@/services/observability/langfuse-url");
+    vi.spyOn(langfuseMod, "isTracingEnabled").mockReturnValue(true);
+    vi.spyOn(langfuseMod, "fetchThreadTraces").mockResolvedValue({
+      experimentId: "18",
+      traces: [],
+    });
+    const popupMock = {
+      location: { href: "" },
+      close: vi.fn(),
+    } as unknown as Window;
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(popupMock);
+
+    vi.spyOn(studioService, "listExpertThreads").mockResolvedValue([
+      {
+        thread_id: "th-trace-1",
+        title: "诊断会话",
+        created_at: "2026-11-29T00:00:00Z",
+        updated_at: "2026-11-29T00:00:00Z",
+      },
+    ]);
+    vi.spyOn(studioService, "getExpertThreadState").mockResolvedValue({
+      thread_id: "th-trace-1",
+      status: "idle",
+      interrupts: [],
+      messages: [],
+    });
+    window.localStorage.setItem(
+      "eval_expert_last_thread:proj-1:eval_diagnosis:run-trace-1",
+      "th-trace-1",
+    );
+
+    const wrapper = mount(EvaluationExpertDrawer, {
+      props: {
+        show: true,
+        projectId: "proj-1",
+        kind: "eval_diagnosis",
+        refId: "run-trace-1",
+        defaultModelId: "deepseek:DeepSeek-V4-Flash",
+        models: [
+          {
+            id: "deepseek:DeepSeek-V4-Flash",
+            model: "deepseek-v4.1-flash",
+            display_name: "DeepSeek Flash",
+            provider: "xiaok",
+            api_style: "openai-compatible",
+            base_url: "https://example.com/v1",
+            protocol: "openai-compatible",
+            credential_configured: true,
+            enabled: true,
+            scope_type: "platform",
+          },
+        ],
+      },
+      global: {
+        stubs: {
+          BaseDrawer: {
+            template:
+              "<div><slot name='title' /><slot name='header-actions' /><slot /></div>",
+          },
+          BaseButton: {
+            template:
+              "<button class='base-btn' @click=\"$emit('click')\"><slot /></button>",
+          },
+          BaseIcon: true,
+          ChatModelSelector: {
+            template: "<div data-testid='mock-model-selector' />",
+          },
+          StateBanner: true,
+          StatusPill: true,
+          MarkdownContent: true,
+        },
+      },
+    });
+    await flushPromises();
+
+    // 验证模型选择器在发送按钮左侧（同处右侧操作组）
+    const actionHtml = wrapper.find(".ml-auto").html();
+    expect(actionHtml.indexOf("mock-model-selector")).toBeGreaterThan(-1);
+    expect(actionHtml.indexOf("发送")).toBeGreaterThan(
+      actionHtml.indexOf("mock-model-selector"),
+    );
+
+    // 验证 Trace 跳转按钮解析真实 experimentId
+    const traceBtn = wrapper.find('[data-testid="expert-trace-link-btn"]');
+    expect(traceBtn.exists()).toBe(true);
+    await traceBtn.trigger("click");
+    await flushPromises();
+    expect(openSpy).toHaveBeenCalledWith("about:blank", "_blank", "noopener");
+    expect(popupMock.location.href).toContain(
+      "#/experiments/18/chat-sessions/th-trace-1",
+    );
+  });
+
+  it("SSE 断流误报 Runtime execution failed 时自动从 Checkpoint 回捞完整回复并清除报错", async () => {
+    vi.spyOn(studioService, "createExpertThread").mockResolvedValue({
+      thread_id: "th-recover-1",
+      created: true,
+    });
+    vi.spyOn(studioService, "listExpertThreads").mockResolvedValue([]);
+    vi.spyOn(studioService, "streamExpertTurn").mockImplementation(
+      async (_pid, _tid, _payload, cb) => {
+        cb.onChunk("我先确认当前评测上下文。", "思考 12815 字");
+        throw new Error("Runtime execution failed");
+      },
+    );
+    vi.spyOn(studioService, "getExpertThreadState").mockResolvedValue({
+      thread_id: "th-recover-1",
+      status: "idle",
+      interrupts: [],
+      messages: [
+        { id: "u-1", role: "user", content: "帮我诊断一下这个题目" },
+        { id: "a-1", role: "assistant", content: "我先确认当前评测上下文。" },
+        {
+          id: "a-2",
+          role: "assistant",
+          content: "一、定性与证据锚点：后台已完成完整诊断。",
+        },
+      ],
+    });
+
+    const chat = useEvalExpertChat(
+      ref("proj-1"),
+      ref("eval_diagnosis"),
+      ref("deepseek:DeepSeek-V4-Flash"),
+    );
+
+    await chat.send("帮我诊断一下这个题目", "run-1");
+
+    expect(chat.error.value).toBe("");
+    expect(chat.streaming.value).toBe(false);
+    expect(chat.messages.value.map((m) => m.content)).toContain(
+      "一、定性与证据锚点：后台已完成完整诊断。",
+    );
+  });
 });
