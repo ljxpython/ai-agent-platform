@@ -352,10 +352,10 @@ def make_tools(facts):
 
 
 def validate_public_query(query, messages):
-    from langchain_core.messages import HumanMessage
+    from runtime_service.middlewares.turn_context import is_real_human_message
 
     latest = next(
-        (m.content for m in reversed(messages) if isinstance(m, HumanMessage)), ""
+        (m.content for m in reversed(messages) if is_real_human_message(m)), ""
     )
     if (
         not isinstance(latest, str)

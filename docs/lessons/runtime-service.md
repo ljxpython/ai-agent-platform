@@ -5,6 +5,15 @@
 
 ---
 
+## [坑] 工作记忆/动态目录写进 `system_message` 与无阈值历史裁剪连续击穿 KV Cache 前缀
+
+- **场景：** 为多轮智能体（如 `platform_assistant`、`eval_copilot`、`eval_diagnosis`）接入工作记忆锚点、实时权限目录与 `ToolOutputPruningMiddleware` 防止上下文溢出。
+- **错误：** 在 `awrap_model_call` 中将每轮/每次工具调用都会变化的 JSON（含 `latest_user_intent`、`verified_facts`、权限目录）直接拼接到头部的 `system_message`，且 `ToolOutputPruningMiddleware` 未设置 `trigger_tokens` 而在短中会话第 5 次工具调用起就从中间改写旧 `ToolMessage`，导致跨轮及同轮 Tool Loop 缓存全盘失效。
+- **正确：** 使用 `inject_turn_context` 把动态上下文作为具名临时 `HumanMessage` 置于最新真实用户消息之前（`system_message` 全程保持静态），首轮无前序历史免插冗余锚点并冻结同轮 `_turn_anchor`（仅 `after_model` 写 State、中途摘要时重算），同时为 `ToolOutputPruningMiddleware` 传入 `resolve_pruning_trigger_tokens(model)`（窗口约 40% 阈值）；详见证据[KV Cache 前缀治理](../../apps/runtime-service/docs/changes/20261130-eval-assistant-kv-cache-prefix-stability.md)。
+- **日期：** 2026-11-30，用户批准沉淀。
+
+---
+
 ## [坑] LangGraph `ToolNode(handle_tool_error=True)` 不拦截原生 Python 异常
 
 - **场景：** 为 `eval_diagnosis` / `eval_copilot` 等工具节点配置 `handle_tool_error=True`，期望工具内部输入校验失败时能把错误文本喂回模型自纠。

@@ -330,6 +330,22 @@ def test_copilot_enables_pro_reasoning_and_industrial_middlewares(monkeypatch):
         if type(m).__name__ == "ModelResilienceMiddleware"
     )
     assert resilience.context_recovery is True
+    pruning = next(
+        m
+        for m in captured["middleware"]
+        if type(m).__name__ == "ToolOutputPruningMiddleware"
+    )
+    assert pruning.trigger_tokens is not None and pruning.trigger_tokens > 0
+    from langchain_core.messages import HumanMessage, ToolMessage
+
+    short_msgs = [
+        HumanMessage(content="hi"),
+        *[
+            ToolMessage(name="t", tool_call_id=f"c{i}", content="x" * 5000)
+            for i in range(6)
+        ],
+    ]
+    assert pruning.filter_messages(short_msgs) is short_msgs
 
 
 def test_copilot_working_memory_and_context_overflow_recovery():

@@ -13,9 +13,13 @@ from langchain.agents.middleware import AgentMiddleware, ModelRequest
 from langchain.agents.middleware.types import PrivateStateAttr
 from langchain_core.messages import (
     BaseMessage,
-    HumanMessage,
-    SystemMessage,
     ToolMessage,
+)
+
+from runtime_service.middlewares.turn_context import (
+    inject_turn_context,
+    is_real_human_message,
+    is_summary_message,
 )
 
 _UUID_RE = re.compile(
@@ -143,7 +147,7 @@ def extract_working_memory(
         ),
     }
 
-    humans = [m for m in messages if isinstance(m, HumanMessage)]
+    humans = [m for m in messages if is_real_human_message(m)]
     if humans:
         if not memory["original_goal"]:
             memory["original_goal"] = compact_text(message_text(humans[0]), 260)
@@ -178,16 +182,23 @@ def format_working_memory_anchor(
         or memory.get("verified_facts")
     ):
         return ""
-    payload = json.dumps(memory, ensure_ascii=False)
+    public_memory = {
+        "original_goal": memory.get("original_goal", ""),
+        "latest_user_intent": memory.get("latest_user_intent", ""),
+        "pinned_entities": memory.get("pinned_entities", {}),
+        "verified_facts": list(memory.get("verified_facts", [])),
+        "open_gaps": list(memory.get("open_gaps", [])),
+    }
+    payload = json.dumps(public_memory, ensure_ascii=False, sort_keys=True)
     if len(payload) > _MAX_MEMORY_CHARS:
         trimmed = {
-            "original_goal": memory.get("original_goal", ""),
-            "latest_user_intent": memory.get("latest_user_intent", ""),
-            "pinned_entities": memory.get("pinned_entities", {}),
-            "verified_facts": list(memory.get("verified_facts", []))[-3:],
-            "open_gaps": list(memory.get("open_gaps", []))[-2:],
+            **public_memory,
+            "verified_facts": public_memory["verified_facts"][-3:],
+            "open_gaps": public_memory["open_gaps"][-2:],
         }
-        payload = json.dumps(trimmed, ensure_ascii=False)[:_MAX_MEMORY_CHARS]
+        payload = json.dumps(trimmed, ensure_ascii=False, sort_keys=True)[
+            :_MAX_MEMORY_CHARS
+        ]
     return profile.anchor_header + payload
 
 
@@ -207,41 +218,68 @@ class WorkingMemoryMiddleware(AgentMiddleware):
         if state_schema is not None:
             self.state_schema = state_schema
 
-    def _refresh(self, state: Mapping[str, Any]) -> dict[str, Any]:
+    def _refresh(
+        self, state: Mapping[str, Any], *, is_turn_start: bool = False
+    ) -> dict[str, Any]:
         messages = list(state.get("messages") or [])
         existing = state.get(self.profile.state_key)
-        return {
-            self.profile.state_key: extract_working_memory(
-                messages, existing, self.profile
+        memory = extract_working_memory(messages, existing, self.profile)
+        if is_turn_start:
+            real_humans = [m for m in messages if is_real_human_message(m)]
+            has_prior_context = (
+                bool(
+                    isinstance(existing, Mapping)
+                    and (
+                        existing.get("original_goal")
+                        or existing.get("pinned_entities")
+                        or existing.get("verified_facts")
+                    )
+                )
+                or len(real_humans) > 1
+                or any(
+                    isinstance(m, ToolMessage) or is_summary_message(m)
+                    for m in messages
+                )
             )
-        }
+            memory["_turn_anchor"] = (
+                format_working_memory_anchor(memory, self.profile)
+                if has_prior_context
+                else ""
+            )
+        elif isinstance(existing, Mapping) and "_turn_anchor" in existing:
+            memory["_turn_anchor"] = existing["_turn_anchor"]
+        return {self.profile.state_key: memory}
 
     def before_agent(self, state, runtime):
-        return self._refresh(state)
+        return self._refresh(state, is_turn_start=True)
 
     async def abefore_agent(self, state, runtime):
-        return self._refresh(state)
+        return self._refresh(state, is_turn_start=True)
 
     def after_model(self, state, runtime):
-        return self._refresh(state)
+        return self._refresh(state, is_turn_start=False)
 
     async def aafter_model(self, state, runtime):
-        return self._refresh(state)
+        return self._refresh(state, is_turn_start=False)
 
     def _inject(self, request: ModelRequest) -> ModelRequest:
         messages = list(request.messages or [])
         existing = request.state.get(self.profile.state_key)
-        memory = extract_working_memory(messages, existing, self.profile)
-        anchor = format_working_memory_anchor(memory, self.profile)
+        summarized = any(is_summary_message(m) for m in messages)
+        if (
+            isinstance(existing, Mapping)
+            and "_turn_anchor" in existing
+            and not summarized
+        ):
+            anchor = str(existing.get("_turn_anchor") or "")
+        else:
+            memory = extract_working_memory(messages, existing, self.profile)
+            anchor = format_working_memory_anchor(memory, self.profile)
         if not anchor:
             return request
-        content = (
-            list(request.system_message.content_blocks)
-            if request.system_message
-            else []
+        return request.override(
+            messages=inject_turn_context(messages, self.profile.state_key, anchor)
         )
-        content.append({"type": "text", "text": anchor})
-        return request.override(system_message=SystemMessage(content=content))
 
     def wrap_model_call(self, request, handler):
         return handler(self._inject(request))

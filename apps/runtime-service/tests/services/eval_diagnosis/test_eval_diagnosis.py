@@ -344,6 +344,12 @@ def test_diagnosis_enables_pro_reasoning_and_industrial_middlewares(monkeypatch)
         if type(m).__name__ == "ModelResilienceMiddleware"
     )
     assert resilience.context_recovery is True
+    pruning = next(
+        m
+        for m in captured["middleware"]
+        if type(m).__name__ == "ToolOutputPruningMiddleware"
+    )
+    assert pruning.trigger_tokens is not None and pruning.trigger_tokens > 0
     exec_budget = next(
         m
         for m in captured["middleware"]

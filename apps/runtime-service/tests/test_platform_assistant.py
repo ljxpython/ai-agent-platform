@@ -170,15 +170,19 @@ def test_authorization_refreshes_catalog_without_mutating_request(
 
     monkeypatch.setattr(module, "platform_read", read)
     middleware = module.CurrentAuthorization(None)
+    user_msg = HumanMessage(content="怎么查看日志？")
     request = ModelRequest(
         model=BindableFakeMessagesChatModel(responses=[AIMessage(content="ok")]),
-        messages=[],
+        messages=[user_msg],
         system_message=SystemMessage(content="原规则"),
     )
     seen = []
 
     def handler(req):
-        seen.append(req.system_message.text)
+        assert req.system_message.text == "原规则"
+        assert req.messages[-1] is user_msg
+        assert req.messages[-2].name == "platform_authorization"
+        seen.append(req.messages[-2].text)
         return "ok"
 
     async def ahandler(req):
@@ -193,6 +197,7 @@ def test_authorization_refreshes_catalog_without_mutating_request(
     assert "not_checked" in seen[0] and "denied" in seen[1]
     assert '"availability": "not_checked"' not in seen[1]
     assert request.system_message.text == "原规则"
+    assert len(request.messages) == 1
     assert calls == ["authorize", "authorize"]
 
     def denied(*args, **kwargs):
@@ -450,20 +455,154 @@ def test_working_memory_retains_original_goal_and_verified_facts_across_turns():
     # Simulate later compressed turn where earlier messages were replaced by a summary.
     from langchain.agents.middleware import ModelRequest
 
+    latest_user = HumanMessage(content="那第 20 轮总结一下现在结论是什么？")
     later_req = ModelRequest(
         model=BindableFakeMessagesChatModel(responses=[AIMessage(content="ok")]),
-        messages=[HumanMessage(content="那第 20 轮总结一下现在结论是什么？")],
+        messages=[latest_user],
         system_message=SystemMessage(content="系统规则"),
         state={"assistant_working_memory": memory},
     )
     injected_prompts = []
     middleware.wrap_model_call(
         later_req,
-        lambda req: injected_prompts.append(req.system_message.text) or "ok",
+        lambda req: (
+            assert_eq(req.system_message.text, "系统规则")
+            or assert_eq(req.messages[-1], latest_user)
+            or injected_prompts.append(req.messages[-2].text)
+            or "ok"
+        ),
     )
     assert "为什么这次运行失败了" in injected_prompts[0]
     assert run_id in injected_prompts[0]
     assert "Upstream request failed" in injected_prompts[0]
+
+
+def assert_eq(actual, expected):
+    assert actual == expected
+    return False
+
+
+def test_working_memory_preserves_kv_cache_prefix_across_turn_and_tool_loop():
+    import json
+
+    from langchain.agents.middleware import ModelRequest
+    from langchain_core.messages import SystemMessage, ToolMessage
+
+    from runtime_service.services.platform_assistant.working_memory import (
+        WorkingMemoryMiddleware,
+    )
+
+    middleware = WorkingMemoryMiddleware()
+    model = BindableFakeMessagesChatModel(responses=[AIMessage(content="ok")])
+    sys_msg = SystemMessage(content="静态系统提示词")
+
+    # Turn 1 cold start: single user turn should not prepend redundant anchor.
+    h1 = HumanMessage(content="帮我排查一下平台报错", id="h1")
+    turn1_state = {"messages": [h1]}
+    m1 = middleware.before_agent(turn1_state, None)["assistant_working_memory"]
+    assert m1["_turn_anchor"] == ""
+    req1 = ModelRequest(
+        model=model,
+        messages=[h1],
+        system_message=sys_msg,
+        state={"assistant_working_memory": m1},
+    )
+    middleware.wrap_model_call(
+        req1,
+        lambda req: assert_eq(req.system_message, sys_msg)
+        or assert_eq(len(req.messages), 1),
+    )
+
+    # Tool loop within Turn 1: after_model records verified_facts to state,
+    # while keeping outbound messages prefix unchanged during the same turn.
+    t1 = ToolMessage(
+        name="read_run_diagnostics",
+        tool_call_id="c1",
+        content=json.dumps(
+            {"evidence_id": str(uuid4()), "data": {"run_status": "error"}}
+        ),
+    )
+    m1_after = middleware.after_model(
+        {"messages": [h1, AIMessage(content=""), t1], "assistant_working_memory": m1},
+        None,
+    )["assistant_working_memory"]
+    assert any("run_status=error" in fact for fact in m1_after["verified_facts"])
+    assert m1_after["_turn_anchor"] == ""
+
+    # Turn 2: prior context exists -> anchor injected before h2, frozen across Turn 2 tool loop.
+    h2 = HumanMessage(content="再查日志细节", id="h2")
+    turn2_state = {
+        "messages": [h1, AIMessage(content="初步结论"), h2],
+        "assistant_working_memory": m1_after,
+    }
+    m2 = middleware.before_agent(turn2_state, None)["assistant_working_memory"]
+    assert "帮我排查一下平台报错" in m2["_turn_anchor"]
+    assert "run_status=error" in m2["_turn_anchor"]
+
+    t2 = ToolMessage(
+        name="read_run_logs",
+        tool_call_id="c2",
+        content=json.dumps(
+            {
+                "evidence_id": str(uuid4()),
+                "data": {"availability": "unavailable", "unavailable_reason": "empty"},
+            }
+        ),
+    )
+    m2_after = middleware.after_model(
+        {
+            "messages": [
+                h1,
+                AIMessage(content="初步结论"),
+                h2,
+                AIMessage(content=""),
+                t2,
+            ],
+            "assistant_working_memory": m2,
+        },
+        None,
+    )["assistant_working_memory"]
+    # Checkpoint state persists the new gap, while _turn_anchor remains frozen for intra-turn cache.
+    assert any("empty" in g for g in m2_after["open_gaps"])
+    assert m2_after["_turn_anchor"] == m2["_turn_anchor"]
+
+    seen_anchors = []
+    req2 = ModelRequest(
+        model=model,
+        messages=[h1, AIMessage(content="初步结论"), h2, AIMessage(content=""), t2],
+        system_message=sys_msg,
+        state={"assistant_working_memory": m2_after},
+    )
+    middleware.wrap_model_call(
+        req2,
+        lambda req: assert_eq(req.system_message, sys_msg)
+        or seen_anchors.append([getattr(m, "name", None) for m in req.messages]),
+    )
+    assert seen_anchors[0] == [
+        None,
+        None,
+        "assistant_working_memory",
+        None,
+        None,
+        "read_run_logs",
+    ]
+
+    # Mid-turn summarization rebuilds history: live anchor with newly persisted open_gaps is refreshed.
+    summary_msg = HumanMessage(
+        content="摘要", additional_kwargs={"lc_source": "summarization"}
+    )
+    req_sum = ModelRequest(
+        model=model,
+        messages=[summary_msg, h2, AIMessage(content=""), t2],
+        system_message=sys_msg,
+        state={"assistant_working_memory": m2_after},
+    )
+    sum_texts = []
+    middleware.wrap_model_call(
+        req_sum,
+        lambda req: sum_texts.append(req.messages[1].text),
+    )
+    assert "empty" in sum_texts[0]
 
 
 def test_build_agent_mounts_resilience_pruning_summarization_and_flash_reasoning(
@@ -560,6 +699,12 @@ def test_build_agent_mounts_resilience_pruning_summarization_and_flash_reasoning
         if type(m).__name__ == "ModelResilienceMiddleware"
     )
     assert resilience.context_recovery is True
+    pruning = next(
+        m
+        for m in captured["middleware"]
+        if type(m).__name__ == "ToolOutputPruningMiddleware"
+    )
+    assert pruning.trigger_tokens is not None and pruning.trigger_tokens > 0
 
 
 def test_context_overflow_triggers_summarization_fallback_and_keeps_goal():

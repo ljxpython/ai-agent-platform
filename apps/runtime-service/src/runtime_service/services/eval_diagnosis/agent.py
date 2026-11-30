@@ -23,6 +23,7 @@ from runtime_service.middlewares import (
     TokenBudgetMiddleware,
     ToolOutputPruningMiddleware,
     build_in_memory_summarization,
+    resolve_pruning_trigger_tokens,
 )
 from runtime_service.middlewares.retry import RuntimeModelRetryMiddleware
 from runtime_service.observability import with_langfuse_tracing
@@ -176,7 +177,11 @@ async def get_agent(config: RunnableConfig) -> Pregel:
             ),
             MessageQueueMiddleware(),
             *([PiiRedactionMiddleware(pii)] if pii.enabled else []),
-            ToolOutputPruningMiddleware(keep_recent=4, min_chars=4096),
+            ToolOutputPruningMiddleware(
+                keep_recent=4,
+                min_chars=4096,
+                trigger_tokens=resolve_pruning_trigger_tokens(model),
+            ),
         ]
 
         agent = create_agent(

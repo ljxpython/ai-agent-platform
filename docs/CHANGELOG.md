@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 优化平台助手（`platform_assistant`）与评测双专家（`eval_copilot` / `eval_diagnosis`）的上下文前缀稳定性（KV Cache 命中保障）：将每轮更新的工作记忆锚点与权限目录移出 `system_message` 改为临近最新用户消息前临时注入、冻结同轮工具循环前缀并消除首轮冗余前缀，同时为历史工具输出裁剪增加基于窗口容量的触发阈值，避免常规多轮会话与长工具链中反复击穿前缀缓存。
+
 - AI 出题专家（`eval_copilot`）与 AI 诊断专家（`eval_diagnosis`）工业级改造完成（本地全栈三 Agent `/browser` 实测通过，待部署）：统一沉淀共享无磁盘摘要、可配置领域工作记忆与评测内部客户端基础设施；完成 `eval_copilot` 六模块拆解与 `graph_tools()` 动态工具权威校验；双专家开启深度思考模式（`pro`）、单模型韧性重试、四层上下文防溢出自愈、简体中文约束与 `error_stage`/`safe_error_summary` 联动，并为 `eval_diagnosis` 增加并行抽样与收敛预算门禁防止长流超时；前端抽取共享 `ReasoningCollapse.vue` 折叠思考过程，修复 `studio.ts`/`usePlatformAssistantSession.ts` 中 LangChain `content-block-finish` 导致的文本重复累加与 `values` 跨轮覆盖及 `respondExpertInterrupt` 结构化方案卡漏解析缺陷。
 
 - 独立评测中台「线上对话转评测 Case」全栈闭环落地（本地已完成，待部署）：聊天页与工作台「转为评测集 / 从线上会话导入」全面切换至原生独立评测中台（零 PostgreSQL 表迁移，不再强制依赖外部 EvalFlow 开关与转发）；支持跨项目合规筛选线上历史会话、PII 脱敏与密钥拦截、保留初态/增量上传 `fixture` 的快速结构化建集/追加，以及后台 `202` 非阻塞调用 AI 出题专家（`eval_copilot` 新增 `read_session_snapshot` 与 `session-to-case` Skill）自动提炼单轮/反事实/动态仿真等多条 `Case v3` 候选草稿并推送站内信直达 `/workspace/projects/{project_id}/evaluation/{suite_id}`。

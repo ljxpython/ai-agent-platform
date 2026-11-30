@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware
@@ -244,3 +244,27 @@ class ToolOutputPruningMiddleware(AgentMiddleware):
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelCallResult:
         return await handler(self._filter_request(request))
+
+
+def resolve_pruning_trigger_tokens(
+    model: Any,
+    *,
+    ratio: float = 0.40,
+    fallback_tokens: int = 48_000,
+) -> int:
+    """Return a KV-cache-friendly pruning threshold (~40% of usable input window)."""
+
+    profile = getattr(model, "profile", None)
+    if isinstance(profile, Mapping):
+        max_input = profile.get("max_input_tokens")
+        if type(max_input) is int and max_input > 0:
+            max_output = profile.get("max_output_tokens")
+            model_max_tokens = getattr(model, "max_tokens", None)
+            output = (
+                model_max_tokens
+                if type(model_max_tokens) is int and model_max_tokens > 0
+                else (max_output if type(max_output) is int and max_output > 0 else 0)
+            )
+            usable = max(1, max_input - output) if 0 < output < max_input else max_input
+            return max(1, int(usable * ratio))
+    return fallback_tokens
