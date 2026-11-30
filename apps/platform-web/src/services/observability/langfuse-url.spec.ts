@@ -8,8 +8,12 @@ import {
   getProjectExperimentId,
   setProjectExperimentId,
   clearProjectExperimentCache,
+  clearSessionTracesCache,
   fetchProjectExperimentId,
+  fetchThreadTraces,
+  getRunTraceId,
 } from "./langfuse-url";
+import { platformHttpClient } from "@/services/http/client";
 import { env } from "@/config/env";
 
 describe("buildLangfuseTraceUrl", () => {
@@ -190,6 +194,57 @@ describe("buildEvalFlowDashboardUrl", () => {
   it("returns base url stripped of trailing slash", () => {
     expect(buildEvalFlowDashboardUrl("http://127.0.0.1:9128/")).toBe(
       "http://127.0.0.1:9128",
+    );
+  });
+});
+
+describe("fetchThreadTraces", () => {
+  beforeEach(() => {
+    clearProjectExperimentCache();
+    clearSessionTracesCache();
+  });
+
+  it("fetches experiment_id and traces via backend gateway and caches run_id mapping", async () => {
+    const getSpy = vi.spyOn(platformHttpClient, "get").mockResolvedValueOnce({
+      data: {
+        experiment_id: "42",
+        traces: [
+          {
+            request_id: "tr-2",
+            timestamp_ms: 2000,
+            session_id: "thread-1",
+            run_id: "run-2",
+          },
+          {
+            request_id: "tr-1",
+            timestamp_ms: 1000,
+            session_id: "thread-1",
+            run_id: "run-1",
+          },
+        ],
+      },
+    } as any);
+
+    const res = await fetchThreadTraces("thread-1", "proj-42");
+    expect(getSpy).toHaveBeenCalledWith(
+      "/api/langgraph/threads/thread-1/traces",
+      { headers: { "x-project-id": "proj-42" } },
+    );
+    expect(res.experimentId).toBe("42");
+    expect(res.traces.map((t) => t.requestId)).toEqual(["tr-1", "tr-2"]);
+    expect(getProjectExperimentId("proj-42")).toBe("42");
+    expect(getRunTraceId("run-1")).toBe("tr-1");
+  });
+
+  it("routes sessions view to chat-sessions even when runId is passed", () => {
+    const url = buildMlflowTraceUrl("run-uuid-123", {
+      baseUrl: "http://49.233.222.54:9128",
+      experimentId: "42",
+      threadId: "thread-1",
+      view: "sessions",
+    });
+    expect(url).toBe(
+      "http://49.233.222.54:9128/#/experiments/42/chat-sessions/thread-1",
     );
   });
 });

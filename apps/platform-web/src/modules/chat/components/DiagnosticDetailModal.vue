@@ -186,12 +186,18 @@ const traceProvider = computed(() => {
   return backendDiagnostics.value?.trace?.provider;
 });
 
+const traceExperimentId = computed(() => {
+  return backendDiagnostics.value?.trace?.experiment_id || undefined;
+});
+
 const traceUrl = computed(() => {
   if (!traceId.value && !props.threadId) return "";
   return buildTraceUrl(traceId.value, {
     provider: traceProvider.value,
     threadId: props.threadId,
     projectId: props.projectId,
+    experimentId: traceExperimentId.value,
+    view: traceId.value ? "trace" : props.threadId ? "sessions" : undefined,
   });
 });
 

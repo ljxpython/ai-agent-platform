@@ -466,7 +466,7 @@ def _delegation_operation(request: Request) -> str:
         return "suggestions-generate"
     if path.endswith("/title/summarize"):
         return "title-generate"
-    if path.endswith("/diagnostics"):
+    if path.endswith("/diagnostics") or path.endswith("/traces"):
         return "diagnostics-read"
     if path.endswith("/usage"):
         return "usage-read"
@@ -2138,6 +2138,22 @@ async def get_thread_run_diagnostics(
         thread_id=str(thread_id),
         run_id=str(run_id),
         request_id=request.state.platform_context.request.request_id,
+    )
+
+
+@router.get("/threads/{thread_id}/traces")
+async def get_thread_traces(
+    request: Request,
+    thread_id: UUID,
+    response: Response,
+    actor: ActorContext = Depends(get_actor_context),
+    service: RuntimeGatewayService = Depends(get_runtime_gateway_service),
+) -> Any:
+    response.headers["Cache-Control"] = "no-store"
+    return await service.get_thread_traces(
+        actor=actor,
+        project_id=_require_project_id(request),
+        thread_id=str(thread_id),
     )
 
 

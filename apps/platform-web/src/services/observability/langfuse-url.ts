@@ -1,4 +1,5 @@
 import { env } from "@/config/env";
+import { platformHttpClient } from "@/services/http/client";
 
 export interface BuildLangfuseUrlOptions {
   projectId?: string;
@@ -47,9 +48,85 @@ export interface SessionTraceItem {
 }
 
 const sessionTracesCache = new Map<string, SessionTraceItem[]>();
+const runTraceIdCache = new Map<string, string>();
 
 export function clearSessionTracesCache(): void {
   sessionTracesCache.clear();
+  runTraceIdCache.clear();
+}
+
+export function getRunTraceId(runId?: string): string | undefined {
+  if (!runId) return undefined;
+  return runTraceIdCache.get(runId.trim());
+}
+
+export interface ThreadTracesResult {
+  experimentId: string | null;
+  traces: SessionTraceItem[];
+}
+
+/**
+ * 通过后端网关查询指定 Thread 在 EvalFlow 中的真实 Experiment ID 与 Traces 列表
+ */
+export async function fetchThreadTraces(
+  threadId: string,
+  projectId?: string,
+): Promise<ThreadTracesResult> {
+  const tid = (threadId || "").trim();
+  const pid = (projectId || "").trim();
+  if (!tid) return { experimentId: null, traces: [] };
+
+  const headers: Record<string, string> = {};
+  if (pid) {
+    headers["x-project-id"] = pid;
+  }
+
+  try {
+    const res = await platformHttpClient.get<{
+      experiment_id?: string | null;
+      traces?: Array<{
+        request_id?: string;
+        timestamp_ms?: number;
+        session_id?: string;
+        run_id?: string | null;
+      }>;
+    }>(`/api/langgraph/threads/${encodeURIComponent(tid)}/traces`, {
+      headers,
+    });
+
+    const expId = String(res.data?.experiment_id || "").trim() || null;
+    if (expId && pid) {
+      setProjectExperimentId(pid, expId);
+    }
+
+    const items: SessionTraceItem[] = [];
+    for (const raw of res.data?.traces || []) {
+      const reqId = String(raw?.request_id || "").trim();
+      if (!reqId.startsWith("tr-")) continue;
+      const runId = raw?.run_id ? String(raw.run_id).trim() : undefined;
+      if (runId) {
+        runTraceIdCache.set(runId, reqId);
+      }
+      items.push({
+        requestId: reqId,
+        timestampMs: Number(raw?.timestamp_ms || 0),
+        sessionId: raw?.session_id ? String(raw.session_id) : tid,
+        runId,
+      });
+    }
+
+    items.sort((a, b) => a.timestampMs - b.timestampMs);
+    if (expId) {
+      sessionTracesCache.set(`${expId}:${tid}`, items);
+    }
+    return { experimentId: expId, traces: items };
+  } catch {
+    const cachedExpId = pid ? getProjectExperimentId(pid) || null : null;
+    const cachedTraces = cachedExpId
+      ? sessionTracesCache.get(`${cachedExpId}:${tid}`) || []
+      : [];
+    return { experimentId: cachedExpId, traces: cachedTraces };
+  }
 }
 
 /**

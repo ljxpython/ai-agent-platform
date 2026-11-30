@@ -10,9 +10,13 @@ from runtime_service.auth.platform import authenticate, authorize_thread_targets
 from runtime_service.observability.query import (
     query_run_diagnostics,
     query_run_trace_spans,
+    query_thread_traces,
 )
 
 router = APIRouter(prefix="/internal/threads/{thread_id}/runs", tags=["diagnostics"])
+thread_traces_router = APIRouter(
+    prefix="/internal/threads/{thread_id}", tags=["diagnostics"]
+)
 
 
 async def _authorize_diagnostics_read(
@@ -118,4 +122,18 @@ async def run_trace_spans_endpoint(
         span_id=span_id,
         offset=safe_offset,
         limit=safe_limit,
+    )
+
+
+@thread_traces_router.get("/traces")
+async def thread_traces_endpoint(
+    thread_id: UUID,
+    response: Response,
+    authorization: str | None = Header(default=None),
+) -> dict:
+    _scope, principal = await _authorize_diagnostics_read(thread_id, authorization)
+    response.headers["Cache-Control"] = "no-store"
+    return await query_thread_traces(
+        project_id=principal["project_id"],
+        thread_id=str(thread_id),
     )

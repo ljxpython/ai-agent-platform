@@ -21,6 +21,8 @@ import {
 } from "../background-tasks/completion-parser";
 import {
   buildTraceUrl,
+  getProjectExperimentId,
+  getRunTraceId,
   isTracingEnabled,
 } from "@/services/observability/langfuse-url";
 import { env } from "@/config/env";
@@ -332,7 +334,13 @@ function getMessageTraceUrl(entry: any): string {
   const raw = entry?.content?.[entry?.content?.length - 1]?.raw as any;
   const runId =
     raw?.response_metadata?.run_id || raw?.id || entry?.messageId || "";
-  return buildTraceUrl(runId, { threadId: props.threadId });
+  const resolvedId = getRunTraceId(runId) || runId;
+  return buildTraceUrl(resolvedId, {
+    projectId: props.projectId,
+    experimentId: getProjectExperimentId(props.projectId),
+    threadId: props.threadId,
+    view: resolvedId ? "trace" : undefined,
+  });
 }
 </script>
 

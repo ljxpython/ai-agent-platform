@@ -26,7 +26,12 @@ from runtime_service.http.crons import router as crons_router
 from runtime_service.http.dear_governance import router as dear_governance_router
 from runtime_service.http.dear_memory import router as dear_memory_router
 from runtime_service.http.dear_skills import router as dear_skills_router
-from runtime_service.http.diagnostics import router as diagnostics_router
+from runtime_service.http.diagnostics import (
+    router as diagnostics_router,
+)
+from runtime_service.http.diagnostics import (
+    thread_traces_router,
+)
 from runtime_service.http.documents import router as documents_router
 from runtime_service.http.gateway_budgets import router as gateway_budgets_router
 from runtime_service.http.images import router as images_router
@@ -101,6 +106,7 @@ app.include_router(dear_memory_router)
 app.include_router(title_summary_router)
 app.include_router(suggestions_router)
 app.include_router(diagnostics_router)
+app.include_router(thread_traces_router)
 app.include_router(usage_router)
 app.include_router(gateway_budgets_router)
 app.include_router(usage_analytics_router)

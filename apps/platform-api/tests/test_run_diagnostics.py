@@ -615,3 +615,72 @@ def test_http_no_store_and_errors():
             ).status_code == 422
 
     asyncio.run(run())
+
+
+def test_thread_traces_service_and_http_route():
+    from platform_api.modules.runtime_gateway.application.diagnostics import (
+        TraceReference,
+    )
+
+    ref = TraceReference(provider="mlflow", trace_id="tr-123", experiment_id="42")
+    assert ref.experiment_id == "42"
+
+    upstream = SimpleNamespace(
+        get_thread_traces=AsyncMock(
+            return_value={
+                "experiment_id": "42",
+                "traces": [
+                    {
+                        "request_id": "tr-abc",
+                        "timestamp_ms": 1700000000000,
+                        "session_id": THREAD,
+                        "run_id": RUN,
+                    }
+                ],
+            }
+        )
+    )
+    service = RuntimeGatewayService(session_factory=None, upstream=upstream)
+    service._load_thread = AsyncMock(
+        return_value={"thread_id": THREAD, "metadata": {"graph_id": "reference_agent"}}
+    )
+    service._thread_upstream = AsyncMock(return_value=upstream)
+    res = asyncio.run(
+        service.get_thread_traces(
+            actor=ActorContext(user_id="owner", project_roles={"project": {"viewer"}}),
+            project_id="project",
+            thread_id=THREAD,
+        )
+    )
+    assert res["experiment_id"] == "42"
+    assert res["traces"][0]["request_id"] == "tr-abc"
+    upstream.get_thread_traces.assert_awaited_once_with(THREAD)
+
+    app = FastAPI()
+    app.include_router(router)
+    register_exception_handlers(app)
+    mock_svc = SimpleNamespace(get_thread_traces=AsyncMock(return_value=res))
+    app.dependency_overrides[get_actor_context] = lambda: ActorContext(user_id="owner")
+    app.dependency_overrides[get_runtime_gateway_service] = lambda: mock_svc
+
+    @app.middleware("http")
+    async def scope(request, call_next):
+        request.state.platform_context = SimpleNamespace(
+            project=SimpleNamespace(project_id=request.headers.get("x-project-id")),
+            request=SimpleNamespace(request_id="query"),
+        )
+        return await call_next(request)
+
+    async def run():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            response = await client.get(
+                f"/api/langgraph/threads/{THREAD}/traces",
+                headers={"x-project-id": "project"},
+            )
+            assert response.status_code == 200
+            assert response.headers["cache-control"] == "no-store"
+            assert response.json()["experiment_id"] == "42"
+
+    asyncio.run(run())

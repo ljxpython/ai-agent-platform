@@ -30,6 +30,7 @@ class Correlation(DiagnosticFields):
 class TraceReference(DiagnosticFields):
     provider: Literal["langfuse", "mlflow", "both", "none"] | Identifier
     trace_id: Identifier
+    experiment_id: Identifier | None = None
     url: None = None
 
 

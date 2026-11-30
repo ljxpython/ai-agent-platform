@@ -103,6 +103,7 @@ export type CorrelationInfo = z.infer<typeof correlationSchema>;
 export const traceInfoSchema = z.object({
   provider: z.enum(["langfuse", "mlflow", "both", "none"]).or(z.string()),
   trace_id: z.string().max(128),
+  experiment_id: z.string().max(128).nullable().optional().default(null),
   url: z.string().nullable().optional().default(null),
 });
 

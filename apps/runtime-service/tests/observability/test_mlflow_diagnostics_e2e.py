@@ -580,6 +580,68 @@ def test_mlflow_span_events_fallback_when_search_returns_empty_tracedata(
             "factory.context_resolution"
         ]
         assert diagnosed["graph_executions"][0]["outcome"] == "success"
+        assert diagnosed["trace"]["experiment_id"]
     finally:
         _clear_mlflow_buffers()
+        mlflow.set_tracking_uri(previous_uri)
+
+
+def test_query_thread_traces_returns_project_experiment_and_traces(
+    monkeypatch, tmp_path
+):
+    mlflow = pytest.importorskip("mlflow")
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from runtime_service.http import diagnostics as http_diagnostics
+    from runtime_service.observability import mlflow_tracer, query
+
+    uri = f"sqlite:///{tmp_path / 'mlflow.db'}"
+    previous_uri = mlflow.get_tracking_uri()
+    monkeypatch.setenv("TRACING_PROVIDER", "mlflow")
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", uri)
+    mlflow.set_tracking_uri(uri)
+
+    project_id = "proj-traces-idx"
+    thread_id = str(uuid4())
+    run_id = str(uuid4())
+
+    try:
+        mlflow.set_experiment(f"project-{project_id}")
+        with mlflow.start_span(name="root_span") as span:
+            mlflow.update_current_trace(
+                metadata={"mlflow.trace.session": thread_id, "run_id": run_id},
+                tags={"mlflow.session_id": thread_id},
+            )
+            span.set_outputs({"ok": True})
+        mlflow.flush_trace_async_logging(terminate=False)
+
+        res = asyncio.run(
+            query.query_thread_traces(project_id=project_id, thread_id=thread_id)
+        )
+        assert res["experiment_id"]
+        assert len(res["traces"]) == 1
+        assert res["traces"][0]["request_id"].startswith("tr-")
+        assert res["traces"][0]["run_id"] == run_id
+
+        async def fake_auth(thread_uuid, authorization):
+            return (
+                {
+                    "operation": "diagnostics-read",
+                    "thread_id": str(thread_uuid),
+                    "assistant_id": "g1",
+                },
+                {"tenant_id": "t1", "project_id": project_id},
+            )
+
+        monkeypatch.setattr(http_diagnostics, "_authorize_diagnostics_read", fake_auth)
+        app = FastAPI()
+        app.include_router(http_diagnostics.thread_traces_router)
+        client = TestClient(app)
+        resp = client.get(f"/internal/threads/{thread_id}/traces")
+        assert resp.status_code == 200
+        assert resp.json()["experiment_id"] == res["experiment_id"]
+        assert len(resp.json()["traces"]) == 1
+    finally:
+        mlflow_tracer._initialized = False
         mlflow.set_tracking_uri(previous_uri)

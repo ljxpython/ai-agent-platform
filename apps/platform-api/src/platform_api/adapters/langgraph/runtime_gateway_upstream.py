@@ -500,6 +500,14 @@ class LangGraphRuntimeGatewayUpstream:
             f"/internal/threads/{quote(thread_id, safe='')}/runs/{quote(run_id, safe='')}/diagnostics",
         )
 
+    async def get_thread_traces(self, thread_id: str) -> dict[str, Any]:
+        from urllib.parse import quote
+
+        return await self._http.require_json(
+            "GET",
+            f"/internal/threads/{quote(thread_id, safe='')}/traces",
+        )
+
     async def get_run_trace_spans(
         self,
         thread_id: str,

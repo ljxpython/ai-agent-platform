@@ -4704,6 +4704,27 @@ class RuntimeGatewayService:
             "request_id": request_id,
         }
 
+    async def get_thread_traces(
+        self,
+        *,
+        actor: ActorContext,
+        project_id: str,
+        thread_id: str,
+    ) -> dict[str, Any]:
+        thread_id = str(parse_uuid(thread_id, code="invalid_thread_id"))
+        thread = await self._load_thread(
+            actor=actor,
+            project_id=project_id,
+            thread_id=thread_id,
+            write=False,
+        )
+        upstream = await self._thread_upstream(
+            project_id=project_id,
+            thread=thread,
+            operation="diagnostics-read",
+        )
+        return await upstream.get_thread_traces(thread_id)
+
     async def get_thread_run_trace_spans(
         self,
         *,

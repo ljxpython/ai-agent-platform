@@ -599,8 +599,22 @@ def _query_mlflow_sync(expected: dict) -> dict:
     if len(loaded_traces) == 1:
         trace, spans, trace_meta = loaded_traces[0]
         trace_id = _identifier(getattr(trace.info, "trace_id", None))
+        exp_id = _identifier(getattr(trace.info, "experiment_id", None)) or (
+            _identifier(exp_ids[0]) if exp_ids else None
+        )
         if result["trace"] is None and trace_id:
-            result["trace"] = {"provider": "mlflow", "trace_id": trace_id, "url": None}
+            result["trace"] = {
+                "provider": "mlflow",
+                "trace_id": trace_id,
+                "experiment_id": exp_id,
+                "url": None,
+            }
+        elif (
+            isinstance(result["trace"], dict)
+            and exp_id
+            and not result["trace"].get("experiment_id")
+        ):
+            result["trace"]["experiment_id"] = exp_id
         if result["correlation"]["execution_request_id"] is None:
             result["correlation"]["execution_request_id"] = _identifier(
                 trace_meta.get("request_id")
@@ -844,8 +858,93 @@ async def query_run_diagnostics(
     return await _query_langfuse_run_diagnostics(expected)
 
 
+def _query_mlflow_thread_traces_sync(project_id: str, thread_id: str) -> dict:
+    import mlflow
+
+    tracking_uri = os.getenv("MLFLOW_TRACKING_URI", "").strip()
+    client = mlflow.tracking.MlflowClient(tracking_uri=tracking_uri)
+
+    exp_names: list[str] = []
+    if project_id.strip():
+        exp_names.append(f"project-{project_id.strip()}")
+    default_exp = os.getenv(
+        "MLFLOW_EXPERIMENT_NAME", "ai-agent-platform-traces"
+    ).strip()
+    if default_exp and default_exp not in exp_names:
+        exp_names.append(default_exp)
+
+    primary_exp_id: str | None = None
+    for name in exp_names:
+        exp = client.get_experiment_by_name(name)
+        if exp is not None:
+            primary_exp_id = str(exp.experiment_id)
+            break
+
+    if not primary_exp_id:
+        return {"experiment_id": None, "traces": []}
+
+    filter_string = (
+        f"metadata.`mlflow.trace.session` = '{thread_id}'"
+        if _identifier(thread_id) and "'" not in thread_id
+        else None
+    )
+    try:
+        page = client.search_traces(
+            locations=[primary_exp_id],
+            filter_string=filter_string,
+            order_by=["timestamp ASC"],
+            max_results=100,
+            include_spans=False,
+        )
+    except Exception:
+        page = client.search_traces(
+            locations=[primary_exp_id],
+            max_results=100,
+            include_spans=False,
+        )
+
+    items: list[dict] = []
+    for trace in page:
+        info = trace.info
+        req_id = str(
+            getattr(info, "trace_id", None) or getattr(info, "request_id", None) or ""
+        ).strip()
+        if not req_id.startswith("tr-"):
+            continue
+        meta = _mlflow_trace_meta(info)
+        trace_session = meta.get("thread_id")
+        if trace_session != thread_id:
+            continue
+        ts_raw = getattr(info, "timestamp_ms", None)
+        ts_ms = int(ts_raw) if isinstance(ts_raw, (int, float)) else 0
+        items.append(
+            {
+                "request_id": req_id,
+                "timestamp_ms": ts_ms,
+                "session_id": trace_session,
+                "run_id": meta.get("run_id") or None,
+            }
+        )
+
+    items.sort(key=lambda item: item["timestamp_ms"])
+    return {"experiment_id": primary_exp_id, "traces": items}
+
+
+async def query_thread_traces(*, project_id: str, thread_id: str) -> dict:
+    if not _mlflow_configured():
+        return {"experiment_id": None, "traces": []}
+    try:
+        async with asyncio.timeout(10):
+            return await asyncio.to_thread(
+                _query_mlflow_thread_traces_sync, project_id, thread_id
+            )
+    except Exception:
+        return {"experiment_id": None, "traces": []}
+
+
 __all__ = [
     "diagnostics_client_lifespan",
     "query_run_diagnostics",
     "query_run_trace_spans",
+    "query_thread_traces",
 ]

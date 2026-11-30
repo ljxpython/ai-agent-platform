@@ -15,8 +15,7 @@ import RunUsage from "./RunUsage.vue";
 import BaseIcon from "@/components/base/BaseIcon.vue";
 import {
   buildTraceUrl,
-  fetchProjectExperimentId,
-  fetchSessionTraces,
+  fetchThreadTraces,
   getProjectExperimentId,
   isTracingEnabled,
 } from "@/services/observability/langfuse-url";
@@ -123,16 +122,21 @@ const resolvedExperimentId = ref<string>(
 );
 
 async function loadSessionTraces() {
-  const expId = resolvedExperimentId.value;
   const threadId = props.threadId;
-  if (!expId || !threadId || !isTracingActive.value) {
+  if (!threadId || !isTracingActive.value) {
     realTurnTraces.value = {};
     realRunTraces.value = {};
     return;
   }
 
   try {
-    const traces = await fetchSessionTraces(expId, threadId);
+    const { experimentId, traces } = await fetchThreadTraces(
+      threadId,
+      props.projectId,
+    );
+    if (experimentId) {
+      resolvedExperimentId.value = experimentId;
+    }
     if (!traces || traces.length === 0) return;
 
     const turnMap: Record<number, string> = {};
@@ -154,33 +158,21 @@ async function loadSessionTraces() {
 
 watch(
   () => [
-    resolvedExperimentId.value,
+    props.projectId,
     props.threadId,
     props.messages.length,
     props.isRunning,
   ],
   () => {
-    loadSessionTraces();
-  },
-  { immediate: true },
-);
-
-watch(
-  () => props.projectId,
-  async (newProjId) => {
-    if (!newProjId) {
+    if (props.projectId) {
+      const cached = getProjectExperimentId(props.projectId);
+      if (cached) {
+        resolvedExperimentId.value = cached;
+      }
+    } else {
       resolvedExperimentId.value = "";
-      return;
     }
-    const cached = getProjectExperimentId(newProjId);
-    if (cached) {
-      resolvedExperimentId.value = cached;
-      return;
-    }
-    const expId = await fetchProjectExperimentId(newProjId);
-    if (expId) {
-      resolvedExperimentId.value = expId;
-    }
+    loadSessionTraces();
   },
   { immediate: true },
 );
@@ -192,6 +184,7 @@ const trajectoryTraceUrl = computed(() => {
     projectId: props.projectId,
     experimentId: resolvedExperimentId.value || undefined,
     threadId: props.threadId,
+    view: props.threadId ? "sessions" : "trace",
   });
 });
 
