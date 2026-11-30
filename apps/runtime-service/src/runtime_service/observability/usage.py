@@ -178,6 +178,18 @@ def _pick(data: Mapping, *keys):
     return None
 
 
+def _pick_positive(data: Mapping, *keys):
+    for key in keys:
+        if key in data and data[key] is not None:
+            val = _count(data[key])
+            if val is not None and val > 0:
+                return val
+    for key in keys:
+        if key in data and data[key] is not None:
+            return _count(data[key])
+    return None
+
+
 def _details(usage: Mapping, *names) -> Mapping:
     for name in names:
         value = usage.get(name)
@@ -194,8 +206,8 @@ def _token_counts(usage: Mapping, source: str, provider: str) -> dict:
     ttl = _details(usage, "cache_creation")
     tokens = empty_tokens()
     tokens.update(
-        input_tokens=_pick(usage, "input_tokens", "prompt_tokens"),
-        output_tokens=_pick(usage, "output_tokens", "completion_tokens"),
+        input_tokens=_pick_positive(usage, "input_tokens", "prompt_tokens"),
+        output_tokens=_pick_positive(usage, "output_tokens", "completion_tokens"),
         total_tokens=_pick(usage, "total_tokens"),
         cache_read_tokens=_pick(inputs, "cache_read", "cached_tokens"),
         cache_creation_tokens=_pick(inputs, "cache_creation"),
@@ -231,15 +243,49 @@ def _token_counts(usage: Mapping, source: str, provider: str) -> dict:
         ]
         if all(v is not None for v in values):
             tokens["input_tokens"] = _count(sum(values))
-    # OpenAI/DeepSeek adapters have no cache-write buckets; absence is provably zero.
-    if provider in {"openai", "deepseek", "gpt-proxy", "deepseek-proxy"}:
-        for field in (
-            "cache_creation_tokens",
-            "cache_creation_5m_tokens",
-            "cache_creation_1h_tokens",
-        ):
-            if tokens[field] is None:
-                tokens[field] = 0
+    # OpenAI/DeepSeek and third-party compatible proxies have no cache-write buckets.
+    # If cache_creation_tokens is absent, absence is provably zero.
+    non_write_providers = {
+        "openai",
+        "deepseek",
+        "gpt-proxy",
+        "deepseek-proxy",
+        "xiaok",
+        "maomaoai",
+        "chickener",
+        "bailian",
+        "qwen",
+        "doubao",
+        "minimax",
+    }
+    if (
+        provider in non_write_providers
+        or provider.endswith(("-proxy", "-compatible"))
+        or source == "usage_metadata"
+    ):
+        if tokens["cache_creation_tokens"] is None:
+            tokens["cache_creation_tokens"] = 0
+    # Third-party proxies often omit prompt_tokens_details entirely.
+    # For non-strict third-party providers or real runtime usage_metadata, missing cache_read is safely treated as 0 cache hit.
+    third_party_proxies = {
+        "xiaok",
+        "maomaoai",
+        "chickener",
+        "bailian",
+        "qwen",
+        "doubao",
+        "minimax",
+        "gpt-proxy",
+        "deepseek-proxy",
+    }
+    is_third_party = (
+        provider in third_party_proxies
+        or provider.endswith(("-proxy", "-compatible"))
+        or (bool(provider) and provider != "openai")
+    )
+    if is_third_party or source == "usage_metadata":
+        if tokens["cache_read_tokens"] is None:
+            tokens["cache_read_tokens"] = 0
     if tokens["cache_creation_tokens"] == 0:
         tokens["cache_creation_5m_tokens"] = tokens["cache_creation_5m_tokens"] or 0
         tokens["cache_creation_1h_tokens"] = tokens["cache_creation_1h_tokens"] or 0
@@ -634,13 +680,18 @@ class RuntimeUsageCallback(AsyncCallbackHandler):
         model = metadata.get("runtime_usage_model") or {}
         model = model if isinstance(model, Mapping) else {}
         protocol = model.get("protocol")
-        self._usage_providers[run_id] = (
-            "deepseek"
-            if protocol == "deepseek"
-            else "openai"
-            if protocol in {"openai", "openai-compatible", "openai_compatible"}
-            else _identifier(model.get("provider")) or ""
-        )
+        raw_provider = _identifier(model.get("provider")) or ""
+        if protocol in {
+            "openai-compatible",
+            "openai_compatible",
+        } or raw_provider.endswith(("-proxy", "-compatible")):
+            self._usage_providers[run_id] = raw_provider or "openai-compatible"
+        elif protocol == "deepseek":
+            self._usage_providers[run_id] = raw_provider or "deepseek"
+        elif protocol == "openai":
+            self._usage_providers[run_id] = raw_provider or "openai"
+        else:
+            self._usage_providers[run_id] = raw_provider
         segments = [
             p
             for p in str(metadata.get("langgraph_checkpoint_ns") or "").split("|")

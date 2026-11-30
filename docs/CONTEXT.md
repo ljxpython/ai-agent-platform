@@ -18,7 +18,7 @@ Task23当前批准的双机迁移、单并发连续容量及合并后联合读�
 
 用户于2026-11-21批准沉淀OOM经验：Runtime内部CHAIN采集去重写入本仓经验库；有界取证、软内存阈值与Loki标签治理写入关联EvalFlow经验库，索引已更新。该知识提交仅文档；随后Task22的正式加载与生产验收单独留证。
 
-> **最后更新：** 2026-11-30（完成 [平台助手与评测双专家 KV Cache 前缀缓存稳定性治理](../apps/runtime-service/docs/changes/20261130-eval-assistant-kv-cache-prefix-stability.md)：将 `WorkingMemoryMiddleware` 与 `CurrentAuthorization` 移出 `system_message` 改为基于 `turn_context` 临时轮前注入、实现首轮免冗余锚点与同轮工具循环 `_turn_anchor` 稳态冻结、为三智能体 `ToolOutputPruningMiddleware` 接入窗口 40% `trigger_tokens` 阈值，Runtime 定向与全量中间件测试 `45 passed` + `381 passed` 全绿；并已完成 [EvalFlow 跟踪跳转链接修复](projects/20261130-evalflow-trace-link-fix/README.md) 编码、单测与 `sshmy1` 生产部署（`platform-web` 同步至 `/www/wwwroot/agent-platform`，`agent-runtime-api` PID `4088597`、`agent-platform-api` PID `4088598`、`agent-runtime-worker` PID `4088599` 均 `active/running`、`NRestarts=0`，探针 `200` 与 `/threads/{id}/traces` 鉴权 `401` 通过），KV Cache 前缀缓存治理待部署 `sshmy1`；前序[平台助手工业级改造](projects/20261129-platform-assistant-industrial-upgrade/README.md)与[AI 出题/诊断双专家工业级改造](projects/20261129-eval-experts-industrial-upgrade/README.md)已合入 `main` `2a48abfb` 并部署 `sshmy1`）。
+> **最后更新：** 2026-11-30（完成 [第三方大模型 Provider Usage 归一化与缓存容错治理](../apps/runtime-service/docs/changes/20261130-third-party-provider-token-governance.md)：修复 `chickener` 假 0 陷阱、修复 Protocol 强制覆写 Provider 导致第三方代理白名单失效缺陷、泛化第三方代理与真实运行时 `source == "usage_metadata"` 缓存字段缺失安全兜底为 0、清理生产库死锁坏账 `01a22aa3-be8a-7312-9eb1-ee9b5e6bd4d0`、回填模型基准定价，单测 24 passed 全绿；`sshmy1` 部署与服务重启完成，`agent-runtime-api` 与 `agent-runtime-worker` 均 `active/running`；经 `bsk` 真实浏览器现场端到端复测验证：消息正常发送且 Agent 完整组织答复，页面错误红条彻底消失，最新调用以 `0.011421000000` USD 写入账务，预算状态持续保持 `complete` 稳态）。
 > **AI 读取规则：** 每次新会话开始前主动读此文件；改动完成后更新对应行。
 > **维护规则（渐进式快照）：**
 > - 「最近改动」只保留最新一条完整描述；新条目写入时将上一条折叠进「本月归并」

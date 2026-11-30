@@ -248,6 +248,85 @@ def test_aliases_missing_zero_and_conflicts():
     )
     assert anthropic["tokens"]["input_tokens"] == 1000
     assert normalize_usage(None)["quality"] == "missing"
+
+
+def test_third_party_provider_usages_chickener_maomaoai_xiaok():
+    # 1. chickener 存在假 0 陷阱（input_tokens: 0 但 prompt_tokens: 32）
+    chk = normalize_usage(
+        {
+            "prompt_tokens": 32,
+            "completion_tokens": 10,
+            "total_tokens": 42,
+            "prompt_tokens_details": {"cached_tokens": 0},
+            "input_tokens": 0,
+            "output_tokens": 0,
+        },
+        provider="chickener",
+    )
+    assert chk["quality"] == "reported"
+    assert chk["tokens"]["input_tokens"] == 32
+    assert chk["tokens"]["output_tokens"] == 10
+    assert chk["tokens"]["total_tokens"] == 42
+    assert chk["tokens"]["cache_read_tokens"] == 0
+    assert chk["tokens"]["cache_creation_tokens"] == 0
+    cost_chk, err_chk = estimate_usage_cost(chk, price())
+    assert err_chk is None
+    assert cost_chk is not None
+
+    # 2. maomaoai (OpenAI 协议但无 cache_creation 字段)
+    mao = normalize_usage(
+        {
+            "prompt_tokens": 31,
+            "completion_tokens": 10,
+            "total_tokens": 41,
+            "prompt_tokens_details": {"cached_tokens": 0},
+        },
+        provider="maomaoai",
+    )
+    assert mao["quality"] == "reported"
+    assert mao["tokens"]["input_tokens"] == 31
+    assert mao["tokens"]["output_tokens"] == 10
+    assert mao["tokens"]["cache_read_tokens"] == 0
+    assert mao["tokens"]["cache_creation_tokens"] == 0
+    cost_mao, err_mao = estimate_usage_cost(mao, price())
+    assert err_mao is None
+    assert cost_mao is not None
+
+    # 3. xiaok 极简 OpenAI 代理 (无任何 prompt_tokens_details)
+    xk = normalize_usage(
+        {
+            "prompt_tokens": 10493,
+            "completion_tokens": 291,
+            "total_tokens": 10784,
+        },
+        provider="xiaok",
+    )
+    assert xk["quality"] == "reported"
+    assert xk["tokens"]["input_tokens"] == 10493
+    assert xk["tokens"]["output_tokens"] == 291
+    assert xk["tokens"]["cache_read_tokens"] == 0
+    assert xk["tokens"]["cache_creation_tokens"] == 0
+    cost_xk, err_xk = estimate_usage_cost(xk, price())
+    assert err_xk is None
+    assert cost_xk is not None
+
+    # 4. 真实运行时使用 LLMResult/usage_metadata (空 input_token_details 且 provider 为 openai/openai-compatible)
+    llm_res = response(
+        {
+            "input_tokens": 10493,
+            "output_tokens": 291,
+            "total_tokens": 10784,
+            "input_token_details": {},
+        }
+    )
+    real_meta = normalize_usage(llm_res, provider="openai-compatible")
+    assert real_meta["quality"] == "reported"
+    assert real_meta["tokens"]["cache_read_tokens"] == 0
+    assert real_meta["tokens"]["cache_creation_tokens"] == 0
+    cost_real, err_real = estimate_usage_cost(real_meta, price())
+    assert err_real is None
+    assert cost_real is not None
+
     assert (
         normalize_usage({"input_tokens": 1, "output_tokens": 2, "total_tokens": 99})[
             "quality"
