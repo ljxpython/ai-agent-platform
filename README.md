@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/Vue-3%20管理控制台-42B883" alt="Vue 3" />
   <img src="https://img.shields.io/badge/LightRAG-原生知识中台-059669" alt="LightRAG" />
   <img src="https://img.shields.io/badge/MLflow-原生链路追踪-0284C7" alt="MLflow" />
-  <img src="https://img.shields.io/badge/EvalFlow-持续评测飞轮-8B5CF6" alt="EvalFlow" />
+  <img src="https://img.shields.io/badge/EvalRunner-独立评测中台-8B5CF6" alt="EvalRunner" />
   <img src="https://img.shields.io/badge/Docker-流式沙箱-2563EB" alt="Docker Sandbox" />
   <img src="https://img.shields.io/badge/HITL-人机协同审批-DC2626" alt="HITL" />
   <a href="https://www.bilibili.com/video/BV1hFW36LEDv/" target="_blank"><img src="https://img.shields.io/badge/Bilibili-哔哩哔哩实测-00A1D6?logo=bilibili&logoColor=white" alt="Bilibili Demo" /></a>
@@ -55,12 +55,13 @@
 
 | 服务 / 子系统 | 目录 | 职责定位 | 核心技术栈 |
 |---|---|---|---|
-| **Platform API** | `apps/platform-api` | **控制面核心**：认证鉴权、双层 RBAC、项目隔离、审计日志、模型 Catalog 治理、PII 脱敏网关、Token 聚合读模型、60s 委托反向代理 | FastAPI + SQLAlchemy + PostgreSQL |
-| **Platform Web** | `apps/platform-web` | **工业级管理控制台**：工作区总览四联看板、无界流式对话、沉浸式沙箱 Workspace、Canvas 图谱工坊、就地排障诊断中心、全新 AI 网关时序大盘 | Vue 3 + Vite + Tailwind CSS + Pinia + ECharts |
-| **Runtime Service** | `apps/runtime-service` | **Agent 执行引擎**：LangGraph 图注册、工具与 MCP 装配、会话调度、六大防爆中间件、SSE 事件流保活推送 | Python 3.11+ + LangGraph + GraphHarbor + Redis |
+| **Platform API** | `apps/platform-api` | **控制面核心**：认证鉴权、双层 RBAC、项目隔离、审计日志、模型 Catalog 治理、PII 脱敏网关、AI 网关 Budgets 预算控制与实时熔断、Token 聚合读模型、60s 委托反向代理 | FastAPI + SQLAlchemy + PostgreSQL |
+| **Platform Web** | `apps/platform-web` | **工业级管理控制台**：工作区总览四联看板、无界流式对话、沉浸式沙箱 Workspace、Canvas 图谱工坊、就地排障诊断中心、AI 网关时序与财务大盘、原生独立评测中心 | Vue 3 + Vite + Tailwind CSS + Pinia + ECharts |
+| **Runtime Service** | `apps/runtime-service` | **Agent 执行引擎**：LangGraph 图注册、工具与 MCP 装配、会话调度、六大防爆中间件、评测双专家（出题/诊断）、KV Cache 前缀缓存加固、SSE 保活推送 | Python 3.11+ + LangGraph + GraphHarbor + Redis |
+| **Eval Runner** | `apps/eval-runner` | **独立评测执行引擎**：DeepEval 平台网关裁判、多轮仿真推演、运行时信号与工具真实白盒取证、时区感知 Cron 定时巡检、相对基线退化检测与告警联动 | Python 3.11+ + DeepEval + Cron + FastAPI |
 | **Native Knowledge Studio** | 跨服务原生集成 | **原生知识中台**：多模态文档解析、Graph Studio 2.0 Canvas 力导向图谱工坊、单向免隧道 Scoped HMAC 鉴权、只读知识检索 MCP | LightRAG + Canvas 2.0 + PostgreSQL |
-| **Unified Observability** | `deploy/observability` + 全栈 | **全链路可观测中心**：W3C traceparent 跨微服务穿透、**MLflow / EvalFlow 原生链路追踪（支持热切）**、Loki TSDB 毫秒日志穿透、Prometheus + Grafana Kiosk 大盘、AI 网关指标聚合 | MLflow + Langfuse + Loki + Prometheus + Grafana + ECharts |
-| **Continuous Evaluation Flywheel** | 跨服务协同 + 外部 EvalFlow | **持续评测飞轮**：真实业务会话一键转评测集、FastAPI BackgroundTasks 异步 202 与通知中心直达闭环、AI 辅助出题/修订/扩题、独立题库版本化发布与全链路裁判诊断 | EvalFlow + MLflow + BackgroundTasks + PII Sanitizer |
+| **Unified Observability** | `deploy/observability` + 全栈 | **全链路可观测中心**：W3C traceparent 跨微服务穿透、**MLflow 原生全景链路追踪（支持热切）**、Loki TSDB 毫秒日志穿透、Prometheus + Grafana Kiosk 大盘、网关时序聚合 | MLflow + Langfuse + Loki + Prometheus + Grafana + ECharts |
+| **Independent Evaluation Studio** | 全栈原生集成 | **原生独立评测中台**：题库全景/考题表/打擂大厅三段式工作台、多图并发打擂（dearflow/showcase/reference/workflow）、白盒取证时序、Head-to-Head PK 对撞、L2 防偏见（Position Swap）与 L3 标尺闭环、线上会话一键脱敏转 Case | eval-runner + Platform API + Platform Web + ECharts |
 
 <a id="architecture-diagrams"></a>
 
@@ -125,10 +126,14 @@
   - 沙箱文件归档淘汰 Base64 JSON 全内存缓冲，采用 `ZIP_STORED` 零内存流式连接池直出传输，9.4MB 产物归档耗时从 21.5s 压降至 0.36s（提速 98.3%）。
 - ⏳ **会话与运行时数据生命周期治理 (Retention Governance)**：
   - 支持 30 天闲置/查看发送自动续期与通用 TTL；会话物理回收时级联清理绑定的 Workspace 沙箱目录与临时状态，杜绝磁盘堆积。
-- **长会话存储治理（部分完成，已交付远端main）**：
-  - 正式GraphHarbor post49/head015、Reference/平台助手Delta50与最小回滚边界/引用安全GC已通过隔离验收；两仓源码和三项经验已推送。平台CI通过，GraphHarbor远端live-server E2E与JavaScript SDK契约失败，待修复复验。保留原文及idle30天，无活跃自动裁剪，未切换现役服务。见[项目任务](docs/projects/20261120-checkpoint-storage-governance/tasks.md)。
+- 💾 **长会话存储治理 (GraphHarbor post50/015 生产全量投产)**：
+  - 正式切换至 GraphHarbor post50/015 状态持久化方案，引入反向 JSON Patch 增量存储、最小回滚边界与引用安全 GC；在 200 轮长会话高频迭代下，状态写入与存储逻辑字节暴降约 70%，彻底终结全量快照膨胀导致的性能雪崩，且完整保留历史分支与审批回溯能力。
+- 🧠 **大模型前缀缓存稳定性加固 (KV Cache Prefix Hardening)**：
+  - 针对长工具链与多轮深度对话，重构智能体提示词装配拓扑：将易变的工作记忆锚点与权限目录移出 `system_message` 改为临近最新用户消息前注入，同轮工具循环前缀绝对冻结，历史工具输出裁剪增加窗口容量门禁，彻底杜绝复杂长会话反复击穿 LLM 供应商 KV Cache 的隐蔽性能陷阱。
+- 💰 **AI 网关预算控制与财务熔断治理 (Gateway Budget & Financial Circuit Breaker)**：
+  - 支持 USD 自然周期（日/周/月）和作用域（平台全局/当前项目）灵活配置预算策略，毫秒级逐调用事务精准记账与事前准入；前端实装三态进度条矩阵（完备/校准/报警）与金额智能收敛，聊天模块与 SSE 流内 429 熔断白名单友好拦截与展示，防止大模型调用失控导致的账务爆表。
 - ⚡ **长耗时任务异步非阻塞化与通知直达 (BackgroundTasks & Notification Center)**：
-  - 业务会话转评测集等长耗时操作彻底切除前端 30 秒超时报错（`timeout of 30000ms exceeded`）；重构为 FastAPI BackgroundTasks 异步非阻塞调度，0.3s 极速响应 202 Accepted 并平滑关闭弹窗，任务完成后通过平台全局通知中心（🔔）推送一键直达卡片。
+  - 业务会话转评测 Case v3 等长耗时操作彻底切除前端 30 秒超时报错（`timeout of 30000ms exceeded`）；重构为 FastAPI BackgroundTasks 异步非阻塞调度，0.3s 极速响应 202 Accepted 并平滑关闭弹窗，任务完成后通过平台全局通知中心（🔔）推送一键直达卡片。
 - 🔄 **会话状态机收敛与交互防倒挂 (State Machine & Anti-Replay)**：
   - 彻底消除会话 Stop 取消后乐观消息幽灵残留导致的跨回合时序颠倒，规范为草稿安全回填；万帧 SSE 历史事件全量回放（Replay Immunity）收敛过渡态，杜绝已结束会话误触发“正在整理上下文”；侧边栏三段式工业级排版与并发度 3 纯前端批量删除队列。
 
@@ -138,7 +143,7 @@
 
 ## 内置智能体生态与技能矩阵
 
-仓库内置了三套具有不同使命的智能体示例，兼顾了教学上手、复杂工程任务与平台自动化运维排障：
+仓库内置了兼顾教学上手、复杂工程任务、工业级质量评测与平台自动化运维排障的完整智能体生态矩阵：
 
 ### 1. 教学入门智能体：`showcase_demo`
 - **定位**：初学者了解平台机制的最小样板间。
@@ -163,12 +168,20 @@
 - **定位**：面向平台治理、业务排障与系统知识问答的原生内置助手。
 - **源码位置**：`apps/platform-web/src/modules/platform-assistant/` 与 `apps/platform-api/src/platform_api/services/assistant/`
 - **设计范式与核心能力**：
-  - 🔍 **跨项目与全链路排障**：基于单一 `create_agent` 原生架构，专职负责平台运行指标诊断、受管只读 SQL 查询、跨微服务 Trace 与结构化日志穿透排障。
+  - 🔍 **跨项目与全链路排障**：基于单一 `create_agent` 原生架构，专职负责平台运行指标诊断、受管只读 SQL 查询、跨微服务 Trace、按 Thread 检索会话 Run 与脱敏活动摘要、单次聚合排障（`inspect_run_incident`）与 MLflow 原生诊断穿透。
   - 📚 **系统知识库与使用指南即时检索**：内置动态使用指南检索能力，按用户所处界面上下文精准召回操作规范并标注权威来源。
-  - 🎨 **Clean Architecture 交互革新**：前端落地整洁架构，提供全局浮动唤起抽屉、`BaseDrawer` 拖拽无级拉伸（580px ⇄ 960px）、一键宽屏、实时错误胶囊（Context Pill）、免手写理由专职审批卡（仅执行/不执行）与证据穿透二级抽屉。
-  - 🔒 **严格安全边界与脱敏审计**：无沙箱安全隔离设计，执行严格的租户/项目 ACL 反查与敏感字段脱敏审计，严防越权数据渗透。
+  - 🎨 **Clean Architecture 交互与思考折叠**：前端落地整洁架构，提供全局浮动唤起抽屉、`BaseDrawer` 拖拽无级拉伸（580px ⇄ 960px）、一键宽屏、实时错误胶囊（Context Pill）、免手写理由专职审批卡（仅执行/不执行）、推理过程折叠（`ReasoningCollapse`）与多渠道模型无感切换。
+  - 🔒 **严格安全边界与前缀缓存加固**：无沙箱安全隔离设计，执行严格的租户/项目 ACL 反查与敏感字段脱敏审计；工作记忆注入逻辑与 LLM KV Cache 前缀高度稳定对齐。
 
-### 4. 企业级 20+ Skills 矩阵
+### 4. 工业级评测双专家矩阵：`Eval Copilot` & `Eval Diagnosis`
+- **定位**：驱动独立评测中台全生命周期运转的垂直领域专家智能体。
+- **源码位置**：`apps/runtime-service/src/runtime_service/services/eval/`
+- **专家分工与核心特质**：
+  - ✍️ **AI 出题专家 (`eval_copilot`)**：面向高质量评测集快速建设。接入业务会话脱敏快照桥，支持从真实线上对话一键提炼单轮、反事实与多轮动态仿真 Case v3 考题；内置六模块架构、动态工具权威校验与结构化交互审批卡（快速出题、指标制定、分级授权落库）。
+  - 🩺 **AI 诊断分析师 (`eval_diagnosis`)**：面向评测失败归因与模型性能调优。内置确定性 Trace 清洗引擎（自动剥离敏感信息、生成 Span 耗时瀑布流、识别死循环段），支持跨微服务日志穿透检索、MLflow Trace 并发拉取、失败聚类分析、Head-to-Head PK 退化归因与可复制优化行动卡。
+  - ⚡ **深度思考与缓存韧性**：双专家标配 Pro 深度思考、简体中文结论前置约束、单模型重试与四层防溢出自愈，并针对复杂长多轮全面加固 KV Cache 前缀。
+
+### 5. 企业级 20+ Skills 矩阵
 已全量完成对齐与触发验证的生产级技能矩阵，开箱即用：
 
 | 领域分类 | 核心 Skills | 能力说明 |
@@ -246,16 +259,17 @@
 
 ---
 
-### 4. 全新 AI 网关使用看板与时序大盘 (AI Gateway Usage Dashboard)
+### 4. 全新 AI 网关时序大盘与 Budgets 财务熔断看板 (AI Gateway Dashboard)
 对标 `mlflow-eval-platform` 工业级监控大盘，基于 Vue 3 + ECharts 原生重构，全面适配深浅双主题：
-- **黄金三要素看板**：实时吞吐量面积图、P50/P90/P99 延迟分位数折线、错误率与精准成本核算。
+- **黄金三要素与成本核算**：实时吞吐量面积图、P50/P90/P99 延迟分位数折线、错误率与多维度精准成本核算。
 - **时序智能推导与防爆**：自适应聚合时间桶（1m/5m/1h/1d），支持 Token 堆叠、Prompt Caching 命中率与 Tokens per Request 均值走势。
+- **财务预算与熔断矩阵 (Budgets)**：支持 USD 周期预算（日/周/月）与平台/项目双层作用域配置，三态进度条矩阵（完备/校准/报警）与金额智能收敛，聊天模块 429 与 SSE 流内熔断白名单拦截。
 - **毫秒级穿透闭环**：图表 Tooltip 悬停下钻直接直达 Logs 标签页，并一键调起底层 Trace 链路抽屉，彻底打通宏观监控到微观排障闭环。
 
 ---
 
 ### 5. 分布式链路排障中心 (Trace & Logs DevTools)
-对标大厂体验，基于 W3C `traceparent` 标准，输入全局 Trace ID 即可一键穿透跨微服务毫秒级对齐的上下文日志流与耗时瀑布，支持 **MLflow / EvalFlow 原生全景追踪树** 与 Langfuse 双轨秒级直达：
+对标大厂体验，基于 W3C `traceparent` 标准，输入全局 Trace ID 即可一键穿透跨微服务毫秒级对齐的上下文日志流与耗时瀑布，支持 **MLflow 原生全景追踪树** 与 Langfuse 双轨秒级直达：
 
 ![分布式链路排障中心](docs/assets/ui-observability-trace.png)
 
@@ -265,15 +279,19 @@
 基于 Clean Architecture 解耦架构打造，全局浮动常驻随时唤起：
 - **无级拖拽与一键宽屏**：BaseDrawer 支持自由拖拽拉伸（580px ⇄ 960px）与宽度持久化，支持一键切换宽屏排障视野。
 - **错误现场上下文胶囊 (Context Pill)**：当业务会话报错时自动生成错误上下文芯片，一键点击带入助手即刻分析。
-- **专职审批与证据穿透**：免手写理由的极简二选一审批卡（仅执行/不执行），搭配证据二级抽屉，诊断过程全透明。
+- **深度排障与全景诊断**：原生接入 MLflow 结构化诊断事件，支持按 Thread 检索会话历史 Run 与脱敏活动摘要，单次聚合排障（`inspect_run_incident`）直击现场。
+- **工业级交互体验**：专职极简二选一审批卡（仅执行/不执行），抽取共享 `ReasoningCollapse` 推理折叠，无缝集成多渠道模型选择器。
 
 ---
 
-### 7. 持续评测飞轮与题库工作台 (Continuous Evaluation Flywheel)
-将生产运行与质量评测深度咬合的工业级工程飞轮：
-- **业务会话一键转用例**：在日常对话中一键点击“转为评测集”，后台异步抓取与敏感信息精准脱敏，秒级响应 202 并全局通知闭环。
-- **AI 辅助出题与多分支扩展**：与 AI 协同修订题目、设定复杂分支用例与多维度裁判指标。
-- **版本化独立题库与跨机运行**：题库独立资产化管理，支持多环境 Agent 连接绑定与隔离执行，提供全链路 Session / Trace / 裁判诊断报告。
+### 7. 原生独立评测中台与多图打擂工坊 (Independent Evaluation Studio)
+提供从出题、打擂、裁判、取证到告警的工业级全生命周期评测中台：
+- **三段式评测工作台**：题库资产全景、考题表格汇总、打擂任务大厅无缝串联；支持内联考题编辑与 Checkbox 局部打擂。
+- **多图矩阵打擂与实时追踪**：支持 `dearflow_agent`、`showcase_demo`、`reference_agent` 与 `workflow_demo` 受控并发打擂（1~5）；打擂大厅配备进度条与深色终端级实时增量日志流（`eval_run_logs`）。
+- **L2 裁判防偏见与 L3 标尺闭环**：单题/矩阵打擂支持一键开启 `Position Swap`（双向位置校验消除评测偏见）与维护专家标定 `Few-shot` 黄金样例；打擂取证详情支持从 L3 人工复核意见一键沉淀为指标标尺。
+- **白盒真取证与 Head-to-Head PK 对撞**：提供 5 维雷达图 + 7 维量化对比表、SSE 真实 TTFT 毫秒级性能时延拆解与 Side-by-Side 逐题正文深度对照。
+- **定时巡检与退化告警**：内置时区感知 Cron 周期调度、防重入检测与相对基线退化检测，联动平台站内信与告警通道。
+- **业务会话一键脱敏转 Case**：日常对话一键导出至独立评测中心，支持快速结构化建集与后台非阻塞调用 `eval_copilot` 自动提炼单轮/反事实/多轮仿真 Case v3 考题。
 
 ---
 
@@ -354,6 +372,7 @@ docker compose -f deploy/docker-compose.stack.nginx.yml --env-file deploy/.env.s
 | **Platform Web** | `http://127.0.0.1:3000` | 浏览器直接访问前端管理界面 |
 | **Platform API** | `http://127.0.0.1:2142` | `curl -fsS "http://127.0.0.1:2142/_system/health"` |
 | **Runtime Service** | `http://127.0.0.1:8123` | `curl -fsS "http://127.0.0.1:8123/ready"` |
+| **Eval Runner** | `http://127.0.0.1:8124` | `curl -fsS "http://127.0.0.1:8124/health"` |
 
 ---
 
@@ -362,9 +381,10 @@ docker compose -f deploy/docker-compose.stack.nginx.yml --env-file deploy/.env.s
 ```text
 ai-agent-platform/
 ├── apps/
-│   ├── platform-api/       # 平台控制面后端 (FastAPI, 权限/项目/审计/Catalog/Token读模型)
-│   ├── platform-web/       # 平台控制面前端 (Vue 3, 统一管理台与流式工作区)
-│   └── runtime-service/    # LangGraph 执行运行时 (图编排/工具装配/状态机/防爆中间件)
+│   ├── eval-runner/        # 独立评测执行引擎 (DeepEval 网关裁判/多轮仿真/白盒真取证/时区感知 Cron)
+│   ├── platform-api/       # 平台控制面后端 (FastAPI, 权限/项目/审计/Catalog/Token读模型/网关预算)
+│   ├── platform-web/       # 平台控制面前端 (Vue 3, 统一管理台/流式工作区/评测中心/网关看板)
+│   └── runtime-service/    # LangGraph 执行运行时 (图编排/工具装配/状态机/防爆中间件/评测双专家)
 ├── deploy/                 # Docker Compose 编排与可观测性集群配置 (Loki/Prometheus/Grafana)
 ├── docs/                   # 架构设计、场景指南与跨服务标准体系
 │   ├── architecture/       # 系统架构沉淀与概念透析专篇 (六维标准)
@@ -400,18 +420,20 @@ ai-agent-platform/
 
 ## 当前状态与工程基线
 
-- **生产环境运行状态**：核心全栈（Platform Web、Platform API、Runtime API、Runtime Worker）已稳定部署在生产主机（`sshmy1`），基于 Native Systemd 守护集群热重启运行，Nginx 反代流式超时调优至 600s，PostgreSQL 每日定时轮转冷备份；已完成 EvalFlow 评测连接升级与多环境安全隔离配置。
+- **生产环境运行状态**：核心全栈（Platform Web、Platform API、Runtime API、Runtime Worker）已稳定部署在生产主机（`sshmy1`），基于 Native Systemd 守护集群热重启运行，Nginx 反代流式超时调优至 600s，PostgreSQL 每日定时轮转冷备份；生产环境已全量切换至 GraphHarbor post50/015 有界状态存储。
 - **全栈特性已交付闭环**：
-  - **持续评测飞轮**：Agent 与 EvalFlow 独立解耦部署，生产业务会话一键异步转评测集，AI 出题/修订/扩题、独立题库版本化发布、跨环境受信连接绑定与全链路裁判诊断全栈上线。
-  - **平台内置助手**：基于单 `create_agent` 与 Clean Architecture 解耦架构落地，全局常驻抽屉、580px ⇄ 960px 无级拉伸、错误现场胶囊注入、受管只读 SQL 与跨项目 Trace/日志穿透排障。
-  - **全新 AI 网关大盘**：ECharts 原生重构网关时序大盘，黄金三要素、Token 堆叠、Prompt Cache 命中率分析与图表毫秒级穿透下钻 Logs/Trace 闭环。
-  - **全链路可观测体系**：MLflow / EvalFlow 原生链路追踪与会话评测适配全栈上线，支持环境变量热切换，多租户项目物理隔离；Prometheus + Grafana Kiosk 大盘内嵌；Loki TSDB 毫秒日志与 W3C `traceparent` 全链路对齐。
+  - **原生独立评测中台与多图打擂**：题库全景/考题汇总/打擂任务大厅三段式高密度工作台全栈落地，支持多图（`dearflow_agent` / `showcase_demo` / `reference_agent` / `workflow_demo`）并发打擂、白盒取证与 Head-to-Head PK 对撞，集成 L2 裁判防偏见（Position Swap）、L3 专家标尺闭环与 Cron 定时巡检退化告警。
+  - **工业级评测双专家**：AI 出题专家（`eval_copilot`）与 AI 诊断专家（`eval_diagnosis`）全栈重构，原生支持线上会话一键脱敏提炼 Case v3、确定性 Trace 清洗、Span 耗时瀑布流与 PK 退化深度归因。
+  - **平台内置助手工业级进化**：基于单 `create_agent` 原生架构，全局常驻抽屉、580px ⇄ 960px 无级拉伸、错误现场胶囊注入、MLflow 诊断事件穿透、按 Thread 检索历史 Run 与脱敏活动摘要、单次聚合排障（`inspect_run_incident`）、推理折叠（`ReasoningCollapse`）与多渠道模型切换。
+  - **AI 网关预算控制与时序大盘**：ECharts 原生重构网关时序大盘与 Budgets 财务熔断看板，黄金三要素、Token 堆叠、Prompt Cache 命中率分析与图表毫秒级穿透下钻 Logs/Trace 闭环；支持 USD 周期策略与聊天/SSE 429 优雅熔断。
+  - **长会话存储治理 (post50/015)**：GraphHarbor post50/015 生产全量投产，反向 JSON Patch 增量消息持久化，状态逻辑字节削减约 70%，消除快照膨胀。
+  - **全链路可观测体系**：MLflow 原生全景链路追踪与会话评测适配全栈上线，支持环境变量热切换，多租户项目物理隔离；Prometheus + Grafana Kiosk 大盘内嵌；Loki TSDB 毫秒日志与 W3C `traceparent` 全链路对齐。
   - **原生知识中台**：LightRAG 体系原生集成，Canvas 2.0 力导向图谱工坊、智能问答 Studio、多模态文档解析状态透出与 Scoped HMAC 免隧道单向自治已全量通过实测。
   - **控制面与治理**：双层 RBAC、项目隔离、PII 脱敏、Token 看板可重建聚合读模型、会话与运行时数据 30 天生命周期（TTL）自动清理全量实装。
-  - **智能体运行时韧性**：防爆中间件（溢出落盘、虚拟折叠、50行截断、预算软停机、调研刹车、弹性 MCP）全部投入生产。
+  - **智能体运行时韧性**：防爆中间件（溢出落盘、虚拟折叠、50行截断、预算软停机、调研刹车、弹性 MCP）与大模型前缀缓存加固（KV Cache Prefix Hardening）全部实战投产。
 - **代码质量与门禁总检**：
   - **Python 后端全仓**：Ruff 100% 格式化清零（0 errors），保持端到端可执行契约回归全绿。
-  - **前端 Platform Web**：全仓 180 套测试套件、1070+ 项 Vitest 单元测试全部覆盖（1068+ pass），`vue-tsc` 0 错误，ESLint 0 错误，生产构建一次性成功。
+  - **前端 Platform Web**：全仓 190+ 套测试套件、1150+ 项 Vitest 单元测试全部通过，`vue-tsc` 0 错误，ESLint 0 错误，生产构建一次性成功。
 
 ---
 

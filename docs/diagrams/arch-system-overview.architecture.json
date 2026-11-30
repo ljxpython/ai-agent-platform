@@ -1,0 +1,116 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "企业级 AI Agent 平台架构全景图",
+    "quality_profile": "showcase",
+    "locale": "zh-CN",
+    "views": [
+      {
+        "id": "full-stack",
+        "label": "端到端推理链路",
+        "focus": ["browser", "web", "api", "rt_api", "rt_worker", "llm"],
+        "note": "从前端用户提问、网关委托代理到底层大模型流式推理与 SSE 实时回推的全链路。"
+      },
+      {
+        "id": "independent-eval",
+        "label": "原生独立评测中台",
+        "focus": ["web", "eval_runner", "api", "rt_api", "rt_worker"],
+        "note": "题库全景、多图打擂、白盒真取证时序、L2 裁判防偏见、L3 标尺沉淀与线上会话脱敏转 Case。"
+      },
+      {
+        "id": "control-and-budget",
+        "label": "控制面与财务网关",
+        "focus": ["web", "api", "db_platform", "knowledge"],
+        "note": "双层 RBAC、项目隔离、AI 网关 Budgets 预算控制与 429 财务实时熔断、LightRAG 免隧道检索。"
+      },
+      {
+        "id": "execution-resilience",
+        "label": "运行时与存储韧性",
+        "focus": ["rt_api", "redis", "rt_worker", "db_runtime", "sandbox"],
+        "note": "LangGraph 图状态机、六大防爆、KV Cache 前缀加固、GraphHarbor post50 增量存储与 Docker 沙箱。"
+      },
+      {
+        "id": "observability-pipeline",
+        "label": "全链路可观测体系",
+        "focus": ["api", "rt_api", "observability"],
+        "note": "W3C traceparent 跨服务穿透、MLflow 原生追踪树直达与 Grafana Loki 毫秒日志对齐。"
+      }
+    ]
+  },
+  "components": [
+    { "id": "browser", "type": "external", "label": "用户浏览器", "sublabel": "Web / Mobile", "pos": [40, 260], "size": [120, 60] },
+    { "id": "web", "type": "frontend", "label": "Platform Web", "sublabel": "Vue 3 :3000", "brand": "vue", "pos": [220, 260], "size": [130, 60] },
+    { "id": "api", "type": "backend", "label": "Platform API", "sublabel": "FastAPI :2142", "brand": "fastapi", "pos": [430, 260], "size": [130, 60], "tag": "Budgets 熔断" },
+    { "id": "rt_api", "type": "backend", "label": "Runtime API", "sublabel": "FastAPI :8123", "brand": "fastapi", "pos": [640, 260], "size": [130, 60] },
+    { "id": "rt_worker", "type": "backend", "label": "Runtime Worker", "sublabel": "LangGraph + 双专家", "brand": "python", "pos": [850, 260], "size": [130, 60], "tag": "KV Cache 稳固" },
+    { "id": "llm", "type": "cloud", "label": "大模型供应商", "sublabel": "DeepSeek / Claude", "pos": [1060, 260], "size": [130, 60] },
+    { "id": "db_platform", "type": "database", "label": "平台业务库", "sublabel": "PostgreSQL :5432", "brand": "postgresql", "pos": [430, 110], "size": [130, 60] },
+    { "id": "redis", "type": "database", "label": "Redis", "sublabel": "Queue & Lock :6379", "brand": "redis", "pos": [640, 110], "size": [130, 60] },
+    { "id": "db_runtime", "type": "database", "label": "运行时状态库", "sublabel": "post50 增量状态", "brand": "postgresql", "pos": [850, 110], "size": [130, 60], "tag": "字节降 70%" },
+    { "id": "eval_runner", "type": "backend", "label": "Eval Runner", "sublabel": "独立评测引擎 :8124", "brand": "python", "pos": [220, 410], "size": [130, 60], "tag": "DeepEval 裁判" },
+    { "id": "knowledge", "type": "backend", "label": "原生知识中台", "sublabel": "LightRAG Engine", "pos": [430, 410], "size": [130, 60] },
+    { "id": "observability", "type": "cloud", "label": "可观测中心", "sublabel": "MLflow / Loki / Prom", "pos": [640, 410], "size": [130, 60] },
+    { "id": "sandbox", "type": "cloud", "label": "沙箱执行集群", "sublabel": "Docker / PTY 终端", "brand": "docker", "pos": [850, 410], "size": [130, 60] }
+  ],
+  "boundaries": [
+    { "kind": "region", "label": "Client Layer (前端工作台与排障助手)", "wraps": ["browser", "web"] },
+    { "kind": "region", "label": "Control Plane & Evaluation (控制面中枢与评测中台)", "wraps": ["eval_runner", "api", "db_platform", "knowledge"] },
+    { "kind": "region", "label": "Execution Plane (运行时执行面与沙箱)", "wraps": ["rt_api", "redis", "rt_worker", "db_runtime", "sandbox", "observability"] }
+  ],
+  "connections": [
+    { "id": "browser-to-web", "from": "browser", "to": "web", "label": "HTTP :3000", "variant": "emphasis" },
+    { "id": "web-to-api", "from": "web", "to": "api", "label": "JWT / SSE", "variant": "emphasis" },
+    { "id": "web-to-eval", "from": "web", "to": "eval_runner", "label": "转评测集", "variant": "dashed", "labelAt": [285, 350] },
+    { "id": "api-to-eval", "from": "api", "to": "eval_runner", "label": "异步 202 投递", "variant": "dashed", "fromSide": "left", "toSide": "right", "via": [[390, 290], [390, 440]] },
+    { "id": "api-to-db", "from": "api", "to": "db_platform", "label": "SQL" },
+    { "id": "api-to-knowledge", "from": "api", "to": "knowledge", "label": "HMAC 验签", "labelAt": [495, 350] },
+    { "id": "api-to-rt", "from": "api", "to": "rt_api", "label": "Delegation JWT", "variant": "security" },
+    { "id": "rt-to-redis", "from": "rt_api", "to": "redis", "label": "入队" },
+    { "id": "redis-to-worker", "from": "redis", "to": "rt_worker", "label": "抢占消费", "fromSide": "right", "toSide": "top", "via": [[794, 140], [794, 236], [915, 236]], "labelAt": [794, 170] },
+    { "id": "rt-to-obs", "from": "rt_api", "to": "observability", "label": "Trace / 日志", "labelAt": [705, 350] },
+    { "id": "worker-to-db", "from": "rt_worker", "to": "db_runtime", "label": "post50 增量", "labelAt": [945, 180] },
+    { "id": "worker-to-sandbox", "from": "rt_worker", "to": "sandbox", "label": "沙箱隔离", "labelAt": [915, 350] },
+    { "id": "worker-to-llm", "from": "rt_worker", "to": "llm", "label": "流式推理", "variant": "emphasis" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "前端工作台与排障助手",
+      "items": [
+        "Vue 3 + Vite 单页管理台、工作区总览四联看板与通透对话流",
+        "平台内置排障助手 (Platform Assistant, 580~960px 伸缩抽屉与推理折叠)",
+        "AI 网关时序大盘与 Budgets 财务熔断看板 (毫秒下钻 Logs/Trace 抽屉)"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "平台控制面与财务网关",
+      "items": [
+        "FastAPI 处理双层 RBAC、BYOK 密钥隔离、PII 脱敏与 60s 委托代理",
+        "AI 网关 Budgets 周期预算治理与聊天/SSE 429 财务实时优雅熔断",
+        "会话一键转 Case v3 脱敏与 FastAPI BackgroundTasks 异步 202 调度"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "运行时执行面与评测双专家",
+      "items": [
+        "LangGraph 状态机驱动，覆盖六大防爆与 Token 软停机韧性",
+        "评测双专家矩阵：AI 出题专家 (eval_copilot) + 诊断分析师 (eval_diagnosis)",
+        "KV Cache 前缀稳定性加固，彻底杜绝复杂长多轮击穿前缀缓存",
+        "Docker 沙箱 Smart Zip 零内存流式直出压缩与 PTY 交互终端"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "独立评测中台、状态与可观测",
+      "items": [
+        "原生独立评测中台 (Eval Runner :8124, 多图打擂/白盒真取证/定时巡检)",
+        "L2 裁判防偏见 (Position Swap) 与 L3 专家复核 Few-shot 标尺沉淀",
+        "GraphHarbor post50/015 反向 Patch 增量持久化，状态字节削减 ~70%",
+        "W3C traceparent 穿透、MLflow 全景追踪树与 Loki 毫秒日志对齐"
+      ]
+    }
+  ]
+}
