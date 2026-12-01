@@ -1690,29 +1690,20 @@ async def internal_diagnosis_trace(request: Request) -> dict[str, Any]:
     )
 
 
-@router.post("/internal/diagnosis-logs")
-async def internal_diagnosis_logs(request: Request) -> dict[str, Any]:
+async def _collect_diagnosis_logs(
+    request: Request,
+    *,
+    project_id: str,
+    run_id: str,
+    case_key: str | None,
+    detail: dict[str, Any],
+    source: str = "all",
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
+    """Fetch raw eval_run_logs and Loki/file logs for a run or specific case."""
     from datetime import UTC, datetime, timedelta
 
-    from platform_api.modules.evaluation.diagnosis_cleaner import clean_runtime_logs
     from platform_api.modules.observability.service import ObservabilityService
 
-    raw = await request.body()
-    _verify_internal_hmac(request, "diagnosis-logs", raw)
-    payload = json.loads(raw or b"{}")
-    project_id = str(payload["project_id"])
-    run_id = str(payload["run_id"])
-    case_key = str(payload.get("case_key") or "").strip() or None
-    level = str(payload.get("level") or "WARN_ERROR")
-    source = str(payload.get("source") or "all")
-    offset = int(payload.get("offset") or 0)
-
-    detail = await run_in_threadpool(
-        studio_service.get_run_detail,
-        request.app.state.db_session_factory,
-        project_id=project_id,
-        run_id=run_id,
-    )
     eval_logs: list[dict[str, Any]] = []
     if source in {"all", "eval_run_logs"}:
         logs_resp = await run_in_threadpool(
@@ -1791,6 +1782,37 @@ async def internal_diagnosis_logs(request: Request) -> dict[str, Any]:
                     loki_availability = "not_configured"
             except Exception as exc:  # noqa: BLE001
                 loki_availability = f"unavailable:{type(exc).__name__}"
+    return eval_logs, loki_logs, loki_availability
+
+
+@router.post("/internal/diagnosis-logs")
+async def internal_diagnosis_logs(request: Request) -> dict[str, Any]:
+    from platform_api.modules.evaluation.diagnosis_cleaner import clean_runtime_logs
+
+    raw = await request.body()
+    _verify_internal_hmac(request, "diagnosis-logs", raw)
+    payload = json.loads(raw or b"{}")
+    project_id = str(payload["project_id"])
+    run_id = str(payload["run_id"])
+    case_key = str(payload.get("case_key") or "").strip() or None
+    level = str(payload.get("level") or "WARN_ERROR")
+    source = str(payload.get("source") or "all")
+    offset = int(payload.get("offset") or 0)
+
+    detail = await run_in_threadpool(
+        studio_service.get_run_detail,
+        request.app.state.db_session_factory,
+        project_id=project_id,
+        run_id=run_id,
+    )
+    eval_logs, loki_logs, loki_availability = await _collect_diagnosis_logs(
+        request,
+        project_id=project_id,
+        run_id=run_id,
+        case_key=case_key,
+        detail=detail,
+        source=source,
+    )
 
     cleaned = clean_runtime_logs(eval_logs, loki_logs, level=level, max_entries=100)
     cleaned["run_id"] = run_id
@@ -1799,6 +1821,118 @@ async def internal_diagnosis_logs(request: Request) -> dict[str, Any]:
     ref_label = f"logs:{case_key or 'run'}:{level}"
     return studio_service._paginate_diagnosis_payload(
         ref_label, cleaned, offset=offset, limit=14000
+    )
+
+
+@router.post("/internal/diagnosis-case-packet")
+async def internal_diagnosis_case_packet(request: Request) -> dict[str, Any]:
+    from platform_api.modules.evaluation.diagnosis_cleaner import (
+        build_case_diagnosis_packet,
+    )
+
+    raw = await request.body()
+    _verify_internal_hmac(request, "diagnosis-case-packet", raw)
+    payload = json.loads(raw or b"{}")
+    project_id = str(payload["project_id"])
+    run_id = str(payload["run_id"])
+    case_key = str(payload["case_key"])
+    attempt_idx = int(payload.get("attempt_idx") or 1)
+    max_tool_output_chars = max(
+        600, min(2000, int(payload.get("max_tool_output_chars") or 1400))
+    )
+    max_packet_chars = max(
+        6000, min(24000, int(payload.get("max_packet_chars") or 24000))
+    )
+
+    detail = await run_in_threadpool(
+        studio_service.get_run_detail,
+        request.app.state.db_session_factory,
+        project_id=project_id,
+        run_id=run_id,
+    )
+    matches = [c for c in detail["cases"] if c["case_key"] == case_key]
+    case_rec = next(
+        (c for c in matches if int(c.get("attempt_idx") or 1) == attempt_idx), None
+    ) or (matches[0] if matches else None)
+    if case_rec is None:
+        raise NotFoundError(
+            code="eval_case_not_found", message=f"未找到用例 {case_key}。"
+        )
+
+    case_spec: dict[str, Any] | None = None
+    target_graph_id: str | None = detail["run"].get("target_graph_id")
+    target_graph_tools: list[str] = []
+    try:
+        ctx = await run_in_threadpool(
+            studio_service.get_diagnosis_case_context,
+            request.app.state.db_session_factory,
+            project_id=project_id,
+            run_id=run_id,
+            case_key=case_key,
+        )
+        target_graph_id = ctx.get("target_graph_id") or target_graph_id
+        target_graph_tools = list(ctx.get("target_graph_tools") or [])
+        if ctx.get("cases"):
+            case_spec = ctx["cases"][0]
+    except NotFoundError:
+        case_spec = None
+
+    async def _fetch_runtime_diags() -> list[dict[str, Any]]:
+        diags: list[dict[str, Any]] = []
+        thread_id = case_rec.get("thread_id")
+        trace_ids = [str(x) for x in (case_rec.get("trace_ids") or []) if x]
+        if not (thread_id and trace_ids):
+            return diags
+        try:
+            _run_info, target_pid, actor, gateway = await _load_eval_execution_context(
+                request, run_id
+            )
+
+            async def _get_one(rid: str) -> dict[str, Any] | None:
+                try:
+                    res = await gateway.get_thread_run_diagnostics(
+                        actor=actor,
+                        project_id=target_pid,
+                        thread_id=str(thread_id),
+                        run_id=rid,
+                        request_id=f"diag-pkt:{run_id}:{rid}",
+                    )
+                    return res if isinstance(res, dict) else None
+                except Exception:  # noqa: BLE001
+                    return None
+
+            gathered = await asyncio.gather(*(_get_one(rid) for rid in trace_ids[:3]))
+            diags.extend(res for res in gathered if res is not None)
+        except Exception:  # noqa: BLE001
+            pass
+        return diags
+
+    (
+        runtime_diagnostics,
+        (eval_logs, loki_logs, loki_availability),
+    ) = await asyncio.gather(
+        _fetch_runtime_diags(),
+        _collect_diagnosis_logs(
+            request,
+            project_id=project_id,
+            run_id=run_id,
+            case_key=case_key,
+            detail=detail,
+            source="all",
+        ),
+    )
+
+    return build_case_diagnosis_packet(
+        case_spec=case_spec,
+        case_record=case_rec,
+        target_graph_id=target_graph_id,
+        target_graph_tools=target_graph_tools,
+        eval_logs=eval_logs,
+        loki_logs=loki_logs,
+        runtime_diagnostics=runtime_diagnostics,
+        loki_availability=loki_availability,
+        max_tool_output_chars=max_tool_output_chars,
+        max_packet_chars=max_packet_chars,
     )
 
 
@@ -2469,12 +2603,22 @@ async def internal_thread_setup(request: Request) -> dict[str, Any]:
         upload_map["evaluation-workspace.txt"] = "Synthetic evaluation workspace.\n"
     fixture_paths: dict[str, str] = {}
     initial_artifacts: dict[str, str] = {}
+    failed_fixtures: list[dict[str, Any]] = []
     for name, raw_content in upload_map.items():
         try:
             data, content_type, is_binary = _decode_fixture_payload(
                 str(name), raw_content
             )
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            failed_fixtures.append(
+                {
+                    "file_name": str(name),
+                    "stage": "decode",
+                    "status_code": 400,
+                    "code": "invalid_fixture_payload",
+                    "message": str(exc),
+                }
+            )
             continue
         digest = hashlib.sha256(data).hexdigest()
 
@@ -2482,28 +2626,77 @@ async def internal_thread_setup(request: Request) -> dict[str, Any]:
             yield chunk
 
         try:
-            upload_fn = (
-                gateway.upload_thread_image
-                if content_type in _IMAGE_FIXTURE_MIMES
-                else gateway.upload_thread_file
-            )
-            ref = await upload_fn(
-                actor=actor,
-                project_id=target_pid,
-                thread_id=resolved_thread_id,
-                sha256=digest,
-                content_type=content_type,
-                content_length=len(data),
-                body=_body(),
-                file_name=str(name),
-            )
+            if content_type in _IMAGE_FIXTURE_MIMES:
+                ref = await gateway.upload_thread_image(
+                    actor=actor,
+                    project_id=target_pid,
+                    thread_id=resolved_thread_id,
+                    sha256=digest,
+                    content_type=content_type,
+                    content_length=len(data),
+                    body=_body(),
+                    file_name=str(name),
+                )
+            else:
+                ref = await gateway.upload_thread_file(
+                    actor=actor,
+                    project_id=target_pid,
+                    thread_id=resolved_thread_id,
+                    sha256=digest,
+                    content_type=content_type,
+                    content_length=len(data),
+                    body=_body(),
+                    file_name=str(name),
+                    raw=True,
+                )
             path = str(ref.get("path") or ref.get("file_path") or "")
-            if path:
-                fixture_paths[str(name)] = path
-                if not is_binary:
-                    initial_artifacts[path] = str(raw_content)
-        except Exception:  # noqa: BLE001
-            continue
+            if not path:
+                failed_fixtures.append(
+                    {
+                        "file_name": str(name),
+                        "stage": "upload",
+                        "status_code": 502,
+                        "code": "fixture_path_missing",
+                        "message": "upload succeeded without workspace path",
+                    }
+                )
+                continue
+            fixture_paths[str(name)] = path
+            if not is_binary:
+                initial_artifacts[path] = str(raw_content)
+        except PlatformApiError as exc:
+            failed_fixtures.append(
+                {
+                    "file_name": str(name),
+                    "stage": "upload",
+                    "status_code": exc.status_code,
+                    "code": exc.code,
+                    "message": exc.message,
+                }
+            )
+        except Exception as exc:  # noqa: BLE001
+            failed_fixtures.append(
+                {
+                    "file_name": str(name),
+                    "stage": "upload",
+                    "status_code": 500,
+                    "code": "fixture_upload_failed",
+                    "message": str(exc),
+                }
+            )
+    if failed_fixtures:
+        raise PlatformApiError(
+            status_code=422,
+            code="eval_fixture_setup_failed",
+            message="; ".join(
+                f"{item['file_name']}({item['code']}): {item['message']}"
+                for item in failed_fixtures
+            ),
+            extra={
+                "thread_id": resolved_thread_id,
+                "failed_fixtures": failed_fixtures,
+            },
+        )
     return {
         "thread_id": resolved_thread_id,
         "fixture_paths": fixture_paths,

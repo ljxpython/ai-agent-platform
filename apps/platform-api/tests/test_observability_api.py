@@ -78,3 +78,54 @@ async def test_observability_service_parse_loki(
     assert entry.event == "http.request.completed"
     assert "GET /health -> 200" in entry.summary
     assert entry.span_id == "dd806a17b393455b"
+
+
+def test_trace_logs_route_forwards_lookback_hours_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+
+    from platform_api.core.context.models import ActorContext
+    from platform_api.entrypoints.http.dependencies.context import get_actor_context
+    from platform_api.modules.observability import router as obs_router
+    from platform_api.modules.observability.models import TraceLogsResponse
+
+    captured: dict = {}
+
+    async def fake_authorized_logs(_request, _actor, project_id, trace_id, **kwargs):
+        captured["project_id"] = project_id
+        captured["trace_id"] = trace_id
+        captured.update(kwargs)
+        return TraceLogsResponse(trace_id=trace_id, total=0, logs=[])
+
+    monkeypatch.setattr(obs_router, "authorized_logs", fake_authorized_logs)
+    app = FastAPI()
+    app.include_router(obs_router.router)
+    app.dependency_overrides[get_actor_context] = lambda: ActorContext(user_id="u-1")
+
+    @app.middleware("http")
+    async def attach_ctx(request, call_next):
+        request.state.platform_context = SimpleNamespace(
+            project=SimpleNamespace(project_id="proj-1")
+        )
+        return await call_next(request)
+
+    tc = TestClient(app)
+    r_default = tc.get("/api/v1/observability/traces/tr-abc-123456/logs")
+    assert r_default.status_code == 200
+    assert captured["start"] == "" and captured["end"] == ""
+
+    r_6h = tc.get("/api/v1/observability/traces/tr-abc-123456/logs?hours=6")
+    assert r_6h.status_code == 200
+    start_dt = datetime.fromisoformat(captured["start"])
+    end_dt = datetime.fromisoformat(captured["end"])
+    assert abs((end_dt - start_dt) - timedelta(hours=6)) < timedelta(seconds=5)
+    assert end_dt.tzinfo == UTC
+
+    assert (
+        tc.get("/api/v1/observability/traces/tr-abc-123456/logs?hours=25").status_code
+        == 422
+    )

@@ -2,7 +2,11 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { ref } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import EvaluationExpertDrawer from "./EvaluationExpertDrawer.vue";
-import { useEvalExpertChat } from "../composables/useEvalExpertChat";
+import {
+  parseCandidateCases,
+  parseOptimizationPlans,
+  useEvalExpertChat,
+} from "../composables/useEvalExpertChat";
 import * as studioService from "@/services/evaluation/studio";
 
 vi.mock("@/stores/auth", () => ({ useAuthStore: () => ({ userAvatar: "" }) }));
@@ -647,5 +651,190 @@ describe("评测双专家工业级流式推理与抽屉渲染", () => {
       onChunk: () => {},
     });
     expect(result).toBe("准备调用工具核查：\n\n## ① 结论速览");
+  });
+
+  it("consumeExpertSseResponse 与抽屉在并行 task 期间显示分批剖析进度提示并在完成时清零", async () => {
+    const activities: Array<{ tools: string[]; tasks?: number }> = [];
+    const sse = sseResponse([
+      {
+        event: "updates",
+        data: {
+          model: {
+            messages: [
+              {
+                role: "assistant",
+                content: "",
+                tool_calls: Array.from({ length: 5 }, (_, idx) => ({
+                  id: `tc-${idx}`,
+                  name: "task",
+                  args: { subagent_type: "case_auditor" },
+                })),
+              },
+            ],
+          },
+        },
+      },
+    ]);
+    await studioService.consumeExpertSseResponse(sse, {
+      onChunk: () => {},
+      onToolActivity: (tools, meta) =>
+        activities.push({ tools, tasks: meta?.taskDispatches }),
+    });
+    expect(activities).toHaveLength(1);
+    expect(activities[0].tasks).toBe(5);
+    expect(activities[0].tools).toContain("task");
+
+    // 抽屉渲染流式并行剖析提示
+    vi.spyOn(studioService, "listExpertThreads").mockResolvedValue([]);
+    vi.spyOn(studioService, "createExpertThread").mockResolvedValue({
+      thread_id: "th-prog-1",
+    });
+    let resolveTurn!: (v: string) => void;
+    vi.spyOn(studioService, "streamExpertTurn").mockImplementation(
+      async (_pid, _tid, _payload, callbacks) => {
+        callbacks.onToolActivity?.(["task", "task", "task", "task", "task"], {
+          taskDispatches: 5,
+        });
+        return new Promise<string>((resolve) => {
+          resolveTurn = resolve;
+        });
+      },
+    );
+
+    const wrapper = mount(EvaluationExpertDrawer, {
+      props: {
+        show: true,
+        projectId: "proj-1",
+        kind: "eval_diagnosis",
+        refId: "run-prog-1",
+        defaultModelId: "deepseek:DeepSeek-V4-Pro",
+      },
+      global: {
+        stubs: {
+          BaseDrawer: { template: "<div><slot /></div>" },
+          BaseButton: { template: "<button><slot /></button>" },
+          BaseIcon: true,
+          BaseInput: true,
+          ChatModelSelector: true,
+          StateBanner: true,
+          StatusPill: true,
+          MarkdownContent: {
+            props: ["content"],
+            template: "<div class='md-out'>{{ content }}</div>",
+          },
+        },
+      },
+    });
+    await flushPromises();
+    const vm = wrapper.vm as unknown as {
+      submitPrompt: (t: string) => Promise<void>;
+    };
+    const p = vm.submitPrompt("分析本次 5 题失败用例");
+    await flushPromises();
+    expect(
+      wrapper.find('[data-testid="expert-streaming-progress"]').text(),
+    ).toContain("正在并行剖析 5 道失败用例");
+    expect(
+      wrapper.find('[data-testid="expert-tool-calls-bar"]').text(),
+    ).toContain("task");
+    resolveTurn("## ① 结论\n已完成 5 题并行归因。");
+    await p;
+    await flushPromises();
+    expect(wrapper.find(".md-out").text()).toContain("已完成 5 题并行归因");
+  });
+
+  it("parseOptimizationPlans 在 diff 字符串内部包含 ```json 反引号时仍完整解析方案卡片", () => {
+    const md = [
+      "五、验证方向与行动卡",
+      "",
+      "```json",
+      JSON.stringify({
+        optimization_plan: {
+          title: "DearFlow_抗干扰与工具自愈 v2",
+          root_cause_layer: "eval_artifact_issue",
+          summary: "夹具物化缺失与断言未编译",
+          action_items: [
+            {
+              area: "eval_fixture",
+              change: "把 fixture 内联到用户消息",
+              diff: 'After: 以 ```json 代码块内联到用户消息: {"app": "eval"}',
+            },
+          ],
+          tradeoffs: ["需同版本重跑"],
+          verification_focus: "glob 命中 broken_config.json",
+        },
+      }),
+      "```",
+    ].join("\n");
+
+    const parsed = parseOptimizationPlans(md);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.title).toBe("DearFlow_抗干扰与工具自愈 v2");
+    expect(parsed!.action_items[0].diff).toContain("```json");
+    expect(parsed!.tradeoffs).toEqual(["需同版本重跑"]);
+  });
+
+  it("parseCandidateCases 在 fixture 或题干内嵌 ```json 围栏时仍完整提取单题与数组候选卡片", () => {
+    const nestedArrayMd = [
+      "已为你生成 2 道高质量抗干扰评测题：",
+      "",
+      "```json",
+      JSON.stringify([
+        {
+          case_key: "df-nested-01",
+          split: "dev",
+          schema_version: "3",
+          required_capabilities: ["workspace_files"],
+          turns: [
+            {
+              role: "user",
+              content: "检查 {{sample.md}} 中的配置",
+            },
+          ],
+          fixture: {
+            "sample.md":
+              '示例片段：\n```json\n{"port": 2142}\n```\n请核对端口。',
+          },
+          expectations: { answer_contains: ["2142"] },
+          metrics: ["completion", "answer_contains"],
+        },
+        {
+          case_key: "df-nested-02",
+          split: "holdout",
+          turns: [{ role: "user", content: "输出关键数字 95800" }],
+          expectations: { answer_contains: ["95800"] },
+          metrics: ["completion", "answer_contains"],
+        },
+      ]),
+      "```",
+    ].join("\n");
+
+    const parsed = parseCandidateCases(nestedArrayMd);
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0].case_key).toBe("df-nested-01");
+    expect(parsed[0].required_capabilities).toEqual(["workspace_files"]);
+    expect(parsed[0].turns[0].fixture).toEqual({
+      "sample.md": '示例片段：\n```json\n{"port": 2142}\n```\n请核对端口。',
+    });
+    expect(parsed[1].case_key).toBe("df-nested-02");
+    expect(parsed[1].split).toBe("holdout");
+
+    const wrappedMd = [
+      "```json",
+      JSON.stringify({
+        cases: [
+          {
+            case_key: "df-wrapped-01",
+            turns: [{ role: "user", content: '```json\n{"a":1}\n``` 检查它' }],
+            metrics: ["completion"],
+          },
+        ],
+      }),
+      "```",
+    ].join("\n");
+    const parsedWrapped = parseCandidateCases(wrappedMd);
+    expect(parsedWrapped).toHaveLength(1);
+    expect(parsedWrapped[0].case_key).toBe("df-wrapped-01");
+    expect(String(parsedWrapped[0].turns[0].content)).toContain("```json");
   });
 });

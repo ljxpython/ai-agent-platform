@@ -643,6 +643,16 @@ class RuntimeUsageCallback(AsyncCallbackHandler):
             from runtime_service.gateway_budget.service import release
 
             for call_id, stop in list(self._gateway_leases.items()):
+                call = self._calls.get(call_id)
+                # 后台辅助任务（如异步 memory_extraction）可能晚于主图结束才完成模型调用，
+                # 此时不可提前删掉其活跃租约，由其自身的 _finish_call 写完金额后再释放，
+                # 否则连续下一轮对话/评测会在预算预检窗口被误判为 unverifiable (503)。
+                if (
+                    call is not None
+                    and call.get("outcome") == "started"
+                    and call.get("scope") == "auxiliary"
+                ):
+                    continue
                 stop.set()
                 try:
                     await asyncio.to_thread(release, self.identity, call_id)

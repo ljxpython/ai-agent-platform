@@ -604,6 +604,21 @@ def test_studio_lifecycle_readiness_non_sandbox_warning_and_internal_bridges(
     assert setup_res.status_code == 200
     assert setup_res.json()["thread_id"] == "th-eval-1"
     assert setup_res.json()["fixture_paths"]["in.csv"] == "/workspace/uploads/in.csv"
+    assert mock_gw.upload_thread_file.await_args.kwargs.get("raw") is True
+
+    # 当下游上传返回失败时，internal/thread-setup 必须快速暴露失败而非静默返回 200
+    mock_gw.upload_thread_file.side_effect = studio_router.PlatformApiError(
+        status_code=422,
+        code="invalid_document",
+        message="broken_config.json invalid syntax",
+    )
+    fail_setup = _signed_post(
+        "thread-setup",
+        {"run_id": run_id, "fixtures": {"broken_config.json": '{"a": 1,}'}},
+    )
+    assert fail_setup.status_code == 422
+    assert "broken_config.json" in fail_setup.text
+    mock_gw.upload_thread_file.side_effect = None
 
     ev_res = _signed_post(
         "thread-evidence",

@@ -4,14 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from deepagents.backends.state import StateBackend
+from deepagents.middleware.subagents import SubAgentMiddleware
 from langchain.agents import create_agent
-from langchain.agents.middleware import ToolCallLimitMiddleware
+from langchain.agents.middleware.tool_call_limit import ToolCallLimitMiddleware
 from langchain_core.runnables import RunnableConfig
 from langchain_openai import ChatOpenAI
 from langgraph.pregel import Pregel
 
 from runtime_service.errors import RuntimeAuthError
 from runtime_service.middlewares import (
+    DelegationConcurrencyMiddleware,
     ExecutionBudgetMiddleware,
     MessageQueueMiddleware,
     ModelCallTimeoutMiddleware,
@@ -19,6 +22,7 @@ from runtime_service.middlewares import (
     ModelResilienceMiddleware,
     PiiRedactionMiddleware,
     RuntimeConfigMiddleware,
+    SoftToolCallBudgetMiddleware,
     TimeoutWrapupMiddleware,
     TokenBudgetMiddleware,
     ToolOutputPruningMiddleware,
@@ -47,6 +51,9 @@ from runtime_service.services.eval_diagnosis.capabilities import TOOL_NAMES
 from runtime_service.services.eval_diagnosis.prompts import (
     DIAGNOSIS_SUMMARY_PROMPT,
     SYSTEM_PROMPT,
+)
+from runtime_service.services.eval_diagnosis.subagents import (
+    build_case_auditor_subagent,
 )
 from runtime_service.services.eval_diagnosis.tools import make_tools
 from runtime_service.services.eval_diagnosis.working_memory import (
@@ -135,6 +142,15 @@ async def get_agent(config: RunnableConfig) -> Pregel:
         pii = pii_config_for_facts(facts, configurable.get("thread_id"))
         budget = read_run_budget(config, required=facts.scope.operation == "run-create")
         startup.metadata["model_id"] = resolved.model_id
+        case_auditor_spec = build_case_auditor_subagent(
+            model=summary_model,
+            facts=facts,
+            startup_metadata=startup.metadata,
+            attempt_timeout_seconds=(
+                bundle.policy.attempt_timeout_seconds if bundle.policy.enabled else None
+            ),
+            pii=pii if pii.enabled else None,
+        )
         middleware = [
             TokenBudgetMiddleware(exit_behavior="end"),
             build_in_memory_summarization(
@@ -151,9 +167,20 @@ async def get_agent(config: RunnableConfig) -> Pregel:
             ),
             DiagnosisWorkingMemoryMiddleware(),
             ExecutionBudgetMiddleware(
-                run_limit=12, warning_calls=3, exit_behavior="end", graph_key=GRAPH_ID
+                run_limit=14, warning_calls=3, exit_behavior="end", graph_key=GRAPH_ID
             ),
-            ToolCallLimitMiddleware(run_limit=24, exit_behavior="end"),
+            SoftToolCallBudgetMiddleware(
+                run_limit=32, warning_calls=5, graph_key=GRAPH_ID
+            ),
+            ToolCallLimitMiddleware(
+                tool_name="task", run_limit=8, exit_behavior="continue"
+            ),
+            DelegationConcurrencyMiddleware(max_concurrent=3),
+            SubAgentMiddleware(
+                backend=StateBackend(),
+                subagents=[case_auditor_spec],
+                system_prompt=None,
+            ),
             TimeoutWrapupMiddleware(budget, graph_key=GRAPH_ID),
             *(
                 [

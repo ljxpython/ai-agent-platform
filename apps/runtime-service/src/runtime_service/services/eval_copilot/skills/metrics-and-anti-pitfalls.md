@@ -16,7 +16,9 @@
 
 2. **严格禁止的高危误配（防熔断坑）**：
    - **非知识库检索题（无 `search_knowledge`/RAG 意图），严禁勾选 `retrieved`、`Faithfulness`、`ContextualRecall`、`ContextualPrecision`！**（注：RAG 知识库检索类专项评测通常在知识库侧独立进行。）运行器在未采集到检索切片时会自动触发 `contexts_state != "recorded"` 熔断拒评并导致题目必败。
-   - 挂载了 `fixture` 原始数据时，强烈建议加上 `protected_unchanged`。
+   - **禁止在 `expectations.answer_contains` 中填写正则写法**（如 `"95[,]?800"`、`"\d+"`、`"(A|B)"`）：评测引擎执行标准化字面子串包含（自动兼容加粗与数字千位逗号），直接填写简洁关键字如 `["4.2%", "95800"]`；勾选 `answer_contains` 时必须提供非空列表。
+   - **禁止语义互斥配置**：`no_write`（或 `tool_constraints.forbidden` 包含 `write_file`）不得与非 `absent` 的 `expectations.artifacts` 同时启用；`tool_constraints.required` 与 `forbidden` 不得重叠。
+   - 挂载了 `fixture` 原始数据时，强烈建议加上 `protected_unchanged`；产出文件务必写到 `/workspace/work/`，避免写入 `/workspace/uploads/` 与上传保护冲突。
    - 配置了 `expectations.artifacts`（非 `absent`）时，必须同步勾选 `artifact_correct`。
    - 只允许使用 `list_target_capabilities` 返回的真实工具名编写 `tool_constraints`，严禁编造假工具名称。
 

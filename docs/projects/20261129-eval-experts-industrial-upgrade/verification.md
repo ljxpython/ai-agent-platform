@@ -75,3 +75,42 @@
 - **明确未覆盖范围（不属于本次阻塞）**：
   - 生产服务器 `sshmy1` 尚未部署本轮本地改造代码；
   - `test_platform_assistant_persistence.py` 的本地独立 PG 夹具（`ASSISTANT_LOCAL_POSTGRES_TEST=1`）未在本次单独复跑。
+
+---
+
+## 五、二期增量验收标准与阶段验证计划（Task 5–8）
+
+> 约定：本节记录 2026-12-01 新增的二期「诊断专家工具预算软收口与取证提效」验收要求；阶段验证（Phase 5）与二期整体验收（Final）独立记账，不与一期已验收结论混写，不把本地夹具单测冒充真实在线模型复测。
+
+### 1. 二期整体验收标准
+
+1. **预算软收尾不硬杀**：模拟或实测 `eval_diagnosis` 触发工具调用上限时，不再直接覆盖全文并向用户返回英文 `Tool call limit reached: run limit exceeded`，而是提前触发收敛预警并在上限前禁用工具完成简体中文总结输出。
+2. **双预算协同有效**：高并发并行工具调用场景下，模型步数预算与工具调用软预算任一逼近阈值均发出统一的 `runtime.budget.notice` 与收尾指令，不再互相遮蔽。
+3. **宏观排查低步数收敛**：`cluster_run_failures` 返回的 `failing_cases` 含失败原因/分值与错误摘要且载荷有界；`calculate` 支持批量表达式，常规日志与 `waterfall` 去噪紧凑化后降低翻页频率，询问“到底都为什么失败”可在显著更少的工具轮次内收敛。
+
+### 2. 二期阶段验证矩阵
+
+| 阶段 | 对应任务 | 最低验证命令 / 场景 | 当前状态 |
+|---|---|---|---|
+| Phase 5A：工具软预算与协同预警 | Task 5 | Runtime 工具软预算同步/异步单测 + `eval_diagnosis` 装配与协调回归 | 已通过（本地可控夹具，2026-12-01） |
+| Phase 5B：聚类摘要与载荷/批量工具优化 | Task 6、Task 7 | `test_evaluation_diagnosis.py`（聚类原因摘要、38 题载荷 `< 14000`、`repeat_count`）+ `test_eval_diagnosis.py` + `tests/observability` | 已通过（本地单元测试，2026-12-01） |
+| Phase 5C：二期联调验证与文档收口 | Task 8 | Runtime + Platform API 联合回归 + 真实大模型全栈/`sshmy1` 复测 + `python3 scripts/check_docs.py` | 部分通过（本地自动化回归、文档校验与 `sshmy1` 三服务同步重启已过；待用户在线实测） |
+| Phase 5D：跨助手软预算与链路诊断时间窗扩展 | Task 9 | Runtime（助手+双专家 `72 passed`）+ API 观测路由（`8 passed`）+ Web `TraceDiagnosticsPage.spec.ts`（`8 passed`）+ `vue-tsc`/`vite build` + `sshmy1` 三端部署 | 已通过（三端单测构建与 `sshmy1` 部署验活全通过） |
+
+### 3. 二期阶段验证记录（Phase 5，2026-12-01）
+
+- **范围与实现**：
+  - `runtime-service`：`execution_budget.py` 新增 `SoftToolCallBudgetMiddleware`（同步/异步 `before_model`/`wrap_model_call`/`after_model` 软预警、禁用工具强收尾及顽固请求兜底中文拒绝）并与 `ExecutionBudgetMiddleware` 共享 `_collect_budget_notices`/`runtime_budget_latches`/`runtime_budget_wrapup`；`eval_diagnosis/agent.py` 切至 `SoftToolCallBudgetMiddleware(run_limit=32, warning_calls=5)`；`eval_experts_common.py` + `eval_diagnosis/tools.py` 增加 `calculate(expressions=[...])`；`prompts.py` 约束直奔聚类与按需直读 `<=1` 篇 Skill；`trace_cleaner.py` 过滤快速非错中间件 `CHAIN` Span 并收敛 `waterfall[:50]` / `events[:15]`。
+  - `platform-api`：`diagnosis_cleaner.py` 为 `cluster_run_failures` 的 `failing_cases` 补齐脱敏截断 `failed_metric_reasons`（Top-3）与 `error_summary`，并增加按总字符上限动态保护（38 题重度失败全量聚类实测 `< 14000` 字符）；`clean_runtime_logs` 清理空 `None` 字段并统计 `repeat_count`。
+- **实际执行命令与结果**：
+  1. `apps/platform-api/.venv/bin/pytest "apps/platform-api/tests/test_evaluation_diagnosis.py" "apps/platform-api/tests/test_evaluation_studio.py" -q`：**`24 passed in 7.49s`**。
+  2. `apps/runtime-service/.venv/bin/pytest "apps/runtime-service/tests/middlewares/test_execution_budget.py" "apps/runtime-service/tests/services/eval_diagnosis/test_eval_diagnosis.py" "apps/runtime-service/tests/services/test_eval_experts.py" "apps/runtime-service/tests/test_platform_assistant.py" "apps/runtime-service/tests/services/reference_agent/test_middleware_order.py" -q`：**`81 passed in 8.65s`**。
+  3. `apps/runtime-service/.venv/bin/pytest "apps/runtime-service/tests/observability" -q`：**`191 passed in 41.71s`**。
+  4. `python3 "scripts/check_docs.py"`：**`Documentation checks passed.`**（稍后复检）。
+  5. 二期扩展回归（Task 9，`platform_assistant`、`eval_copilot` 与链路诊断中心）：
+     - `apps/runtime-service/.venv/bin/pytest "apps/runtime-service/tests/test_platform_assistant.py" "apps/runtime-service/tests/services/test_eval_experts.py" "apps/runtime-service/tests/services/eval_diagnosis/test_eval_diagnosis.py" "apps/runtime-service/tests/middlewares/test_execution_budget.py" -q`：**`72 passed in 12.48s`**。
+     - `apps/platform-api/.venv/bin/pytest "apps/platform-api/tests/test_observability_api.py" "apps/platform-api/tests/test_evaluation_diagnosis.py" -q`：**`8 passed in 3.44s`**。
+     - `pnpm --dir "apps/platform-web" test --run "src/modules/observability/pages/TraceDiagnosticsPage.spec.ts"`：**`8 passed`**；`pnpm --dir "apps/platform-web" build`（`vue-tsc --noEmit && vite build`）：退出码 `0`（生产部署包按 `sshmy1` `.env.production` 参数重编发布至 `/www/wwwroot/agent-platform`，`web_80=200`、`8123/ok` `{"ok":true}`、`agent-platform-api`/`agent-runtime-api`/`agent-runtime-worker` 均 `active` / `NRestarts=0`）。
+- **独立留存记录 / 未覆盖范围**：
+  - 前置扩跑 `test_execution_budget_composition.py` 时，既有未修改的 `showcase_demo/agent.py:206` 存在 `AttributeError: 'LocalWorkspaceBackend' object has no attribute 'root'` 失败（不属于本次二期改动范围）；
+  - 本次验证覆盖三端单测构建及 `sshmy1` 服务启动/端口/导入验活；真实大模型长对话效果待用户在 `sshmy1` 实测反馈。

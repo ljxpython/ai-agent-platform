@@ -137,6 +137,15 @@ def safe_calculate(expression: str) -> str:
         ) from exc
 
 
+def safe_calculate_batch(expressions: list[str]) -> list[dict[str, str]]:
+    """Evaluate a list of arithmetic expressions cleanly in a single tool call."""
+
+    return [
+        {"expression": str(expr), "result": safe_calculate(str(expr))}
+        for expr in expressions[:20]
+    ]
+
+
 def list_bundled_skills(package_name: str) -> list[dict[str, str]]:
     """List bundled Markdown skills under `<package_name>/skills/`."""
 

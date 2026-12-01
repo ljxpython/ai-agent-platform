@@ -3,8 +3,8 @@
 下结论前必须完成 **三层剥离**，严禁把基建故障或考题写法缺陷当成被测 Agent 能力问题：
 
 ## 1. 第一层剥离：基建故障（`infra_error`）与题库瑕疵（`eval_artifact_issue`）
-- **`infra_error`**：若 `runtime_diagnostics.model_errors` 含上游 429/502/超时、启动阶段失败或 `fetch_agent_runtime_logs` 出现沙箱/网络故障，归为 `infra_error`，给出熔断/降级/超时配置建议。
-- **`eval_artifact_issue`（仅排查，不擅改题）**：调用 `inspect_case_definition_and_capabilities(run_id, case_key)` 核对冻结考题：
+- **`infra_error`**：若单题全貌包 `read_case_diagnosis_packet` 的 `infra_and_error_signals`（含 `model_errors` 与前置提取的高危日志）出现上游 429/502/503/超时或沙箱故障，归为 `infra_error`，给出熔断/降级/限流/超时配置建议。
+- **`eval_artifact_issue`（仅排查，不擅改题）**：核对 `eval_rubric` 中的冻结考题定义与 `target_graph_tools`（或主大师统一调用 `inspect_case_definition_and_capabilities(run_id)` 核验）：
   - 若 `tool_constraints` 写了目标 Graph 不存在的工具名、非 RAG 题误配 `Faithfulness`/`retrieved`（导致 `contexts_state != "recorded"`）、或 `expected_answer`/正则过于死板误伤等价正确输出，**明确指出这是考题自身配置问题**，提示用户前往出题专家修正，**不要为了假失败去瞎改被测 Agent**。
 
 ## 2. 第二层定性：三层能力 Gap 归因（白皮书标准）

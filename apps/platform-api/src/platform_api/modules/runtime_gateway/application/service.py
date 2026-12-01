@@ -1465,6 +1465,7 @@ class RuntimeGatewayService:
         content_length: int,
         body: AsyncIterator[bytes],
         file_name: str | None = None,
+        raw: bool = False,
     ) -> dict[str, Any]:
         sha256 = clean_str(sha256).lower()
         if len(sha256) != 64 or any(c not in "0123456789abcdef" for c in sha256):
@@ -1540,6 +1541,7 @@ class RuntimeGatewayService:
             content_length=content_length,
             body=body,
             file_name=file_name,
+            **({"raw": True} if raw else {}),
         )
 
         version = ref.get("version") if isinstance(ref, dict) else None

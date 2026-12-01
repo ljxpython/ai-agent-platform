@@ -97,7 +97,14 @@ def test_diagnosis_skills_capabilities_and_tools():
     )()
     tools = diagnosis_tools.make_tools(fake_facts)
     names = {t.name for t in tools}
-    assert set(TOOL_NAMES) == names
+    assert "read_case_diagnosis_packet" in names
+    assert "task" in TOOL_NAMES
+    assert set(TOOL_NAMES) - {"task"} == names
+    auditor_tools = diagnosis_tools.make_case_auditor_tools(fake_facts)
+    assert {t.name for t in auditor_tools} == {
+        "read_case_diagnosis_packet",
+        "fetch_cleaned_agent_trace",
+    }
 
     plan_tool = next(t for t in tools if t.name == "emit_optimization_plan")
     res = plan_tool.invoke(
@@ -111,6 +118,11 @@ def test_diagnosis_skills_capabilities_and_tools():
     assert res["optimization_plan"]["title"] == "增加主动澄清守卫"
     calc_tool = next(t for t in tools if t.name == "calculate")
     assert calc_tool.invoke({"expression": "round((10 - 4) / 10, 2)"}) == "0.6"
+    batch_res = calc_tool.invoke({"expressions": ["round((10 - 4) / 10, 2)", "25 * 2"]})
+    assert batch_res["results"] == [
+        {"expression": "round((10 - 4) / 10, 2)", "result": "0.6"},
+        {"expression": "25 * 2", "result": "50.0"},
+    ]
     # Invalid expression must be caught by handle_tool_error instead of crashing the graph.
     err_out = calc_tool.invoke({"expression": "foo + bar"})
     assert "calculate_invalid_expression" in str(err_out)
@@ -226,6 +238,38 @@ def test_trace_cleaner_folds_history_redacts_and_detects_loops():
     assert detail["found"] is True
     assert "sk-1234567890abcdef" not in detail["content"]
 
+    middleware_glue = NS(
+        span_id="sp-mw",
+        parent_id="sp-root",
+        name="ExecutionBudgetMiddleware.before_model",
+        span_type="CHAIN",
+        status=NS(status_code="OK", description=""),
+        start_time_ns=1_000_000_000,
+        end_time_ns=1_020_000_000,
+        attributes={},
+        inputs={},
+        outputs={},
+        events=[],
+    )
+    fast_child_chain = NS(
+        span_id="sp-fc",
+        parent_id="sp-root",
+        name="model",
+        span_type="CHAIN",
+        status=NS(status_code="OK", description=""),
+        start_time_ns=1_030_000_000,
+        end_time_ns=1_040_000_000,
+        attributes={},
+        inputs={},
+        outputs={},
+        events=[],
+    )
+    cleaned_glue = clean_mlflow_spans(
+        trace_info, [sp1, middleware_glue, fast_child_chain], focus="waterfall"
+    )
+    assert cleaned_glue["cleaning_stats"]["dropped_noise_count"] == 2
+    assert [w["span_id"] for w in cleaned_glue["waterfall"]] == ["sp-1"]
+
 
 def test_diagnosis_prompts_skills_and_probe_delta_channel():
     from langgraph.channels import DeltaChannel
@@ -239,13 +283,15 @@ def test_diagnosis_prompts_skills_and_probe_delta_channel():
     assert isinstance(graph.channels["messages"], DeltaChannel)
     assert graph.channels["messages"].snapshot_frequency == 50
     assert "简体中文" in SYSTEM_PROMPT
+    assert "read_case_diagnosis_packet" in SYSTEM_PROMPT
+    assert "case_auditor" in SYSTEM_PROMPT
     assert "error_stage" in SYSTEM_PROMPT
-    assert "safe_error_summary" in SYSTEM_PROMPT
     assert "SESSION INTENT" in DIAGNOSIS_SUMMARY_PROMPT
     assert "{messages}" in DIAGNOSIS_SUMMARY_PROMPT
     skill_text = diagnosis_tools.read_diagnosis_skill_content("trace-and-log-analysis")
     assert "error_stage" in skill_text
     assert "safe_error_summary" in skill_text
+    assert "read_case_diagnosis_packet" in skill_text
 
 
 def test_diagnosis_enables_pro_reasoning_and_industrial_middlewares(monkeypatch):
@@ -338,6 +384,8 @@ def test_diagnosis_enables_pro_reasoning_and_industrial_middlewares(monkeypatch)
     assert "DiagnosisWorkingMemoryMiddleware" in names
     assert "ToolOutputPruningMiddleware" in names
     assert "RuntimeModelRetryMiddleware" in names
+    assert "DelegationConcurrencyMiddleware" in names
+    assert "SubAgentMiddleware" in names
     resilience = next(
         m
         for m in captured["middleware"]
@@ -355,8 +403,22 @@ def test_diagnosis_enables_pro_reasoning_and_industrial_middlewares(monkeypatch)
         for m in captured["middleware"]
         if type(m).__name__ == "ExecutionBudgetMiddleware"
     )
-    assert exec_budget.run_limit == 12
+    assert exec_budget.run_limit == 14
     assert exec_budget.warning_calls == 3
+    task_limit = next(
+        m
+        for m in captured["middleware"]
+        if type(m).__name__ == "ToolCallLimitMiddleware"
+    )
+    assert task_limit.tool_name == "task"
+    assert task_limit.run_limit == 8
+    tool_budget = next(
+        m
+        for m in captured["middleware"]
+        if type(m).__name__ == "SoftToolCallBudgetMiddleware"
+    )
+    assert tool_budget.run_limit == 32
+    assert tool_budget.warning_calls == 5
 
 
 def test_diagnosis_working_memory_and_context_overflow_recovery():
@@ -507,3 +569,335 @@ def test_summarize_group_runs_tool_and_scope_prompt(monkeypatch):
         }
     )
     assert accepted["optimization_plan"]["title"] == "调整 df-resil-01 断言"
+
+
+def test_delegation_concurrency_middleware_throttles_parallel_tasks():
+    from types import SimpleNamespace
+
+    from runtime_service.middlewares import DelegationConcurrencyMiddleware
+
+    mw = DelegationConcurrencyMiddleware(max_concurrent=3)
+    in_flight = 0
+    peak_in_flight = 0
+
+    async def _run():
+        async def _fake_handler(_req):
+            nonlocal in_flight, peak_in_flight
+            in_flight += 1
+            peak_in_flight = max(peak_in_flight, in_flight)
+            await asyncio.sleep(0.02)
+            in_flight -= 1
+            return "ok"
+
+        tasks = [
+            mw.awrap_tool_call(
+                SimpleNamespace(tool_call={"name": "task", "args": {"i": idx}}),
+                _fake_handler,
+            )
+            for idx in range(5)
+        ]
+        results = await asyncio.gather(*tasks)
+        assert results == ["ok"] * 5
+        assert peak_in_flight == 3
+
+    asyncio.run(_run())
+
+
+def test_case_auditor_subagent_budget_and_structured_report(monkeypatch):
+    from types import SimpleNamespace
+
+    from langchain_core.messages import AIMessage, HumanMessage
+    from support import BindableFakeMessagesChatModel
+
+    from runtime_service.services.eval_diagnosis.schemas import parse_case_audit_report
+    from runtime_service.services.eval_diagnosis.subagents import (
+        build_case_auditor_subagent,
+    )
+
+    def fake_post(action: str, path: str, payload: dict):
+        assert action == "diagnosis-case-packet"
+        assert path == "/api/evaluation/internal/diagnosis-case-packet"
+        return {
+            "eval_rubric": {
+                "case_key": payload["case_key"],
+                "metrics": [
+                    {
+                        "name": "TaskCompletion",
+                        "passed": False,
+                        "score": 0.0,
+                        "reason": "请求 429 中断",
+                    }
+                ],
+            },
+            "agent_execution_transcript": {"conversation_turns": [], "tool_events": []},
+            "infra_and_error_signals": {
+                "has_infra_anomaly": True,
+                "model_errors": [{"status_code": 429, "message": "Too Many Requests"}],
+                "high_risk_logs": [{"level": "ERROR", "message": "HTTP 429"}],
+            },
+            "compact_metrics_summary": {"total_duration_ms": 1500},
+            "packet_meta": {"truncated": False},
+        }
+
+    monkeypatch.setattr(
+        "runtime_service.services.eval_diagnosis.tools.safe_eval_internal_post",
+        fake_post,
+    )
+    facts = SimpleNamespace(principal=SimpleNamespace(project_id="proj-1"))
+
+    report_json = json.dumps(
+        {
+            "case_key": "df-resil-03",
+            "root_cause_layer": "infra_error",
+            "judge_validity": "accurate",
+            "broken_turn": "第 1 轮模型请求遭遇 HTTP 429 限流中断",
+            "evidence_quotes": [
+                "裁判 reason: 请求 429 中断",
+                "model_errors: HTTP 429 Too Many Requests",
+            ],
+            "minimal_fix_target": "为上游网关增加退避重试与并发限流保护",
+        },
+        ensure_ascii=False,
+    )
+    sub_model = BindableFakeMessagesChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "read_case_diagnosis_packet",
+                        "args": {"run_id": "run-1", "case_key": "df-resil-03"},
+                        "id": "call-pkt-1",
+                    }
+                ],
+            ),
+            AIMessage(content=f"```json\n{report_json}\n```"),
+        ]
+    )
+    spec = build_case_auditor_subagent(model=sub_model, facts=facts)
+    out = spec["runnable"].invoke(
+        {"messages": [HumanMessage(content="核查 run_id=run-1, case_key=df-resil-03")]}
+    )
+    parsed = parse_case_audit_report(out["messages"][-1].content)
+    assert parsed["case_key"] == "df-resil-03"
+    assert parsed["root_cause_layer"] == "infra_error"
+    assert parsed["judge_validity"] == "accurate"
+
+
+def test_eval_diagnosis_adaptive_routing_direct_vs_parallel_map_reduce(monkeypatch):
+    from types import SimpleNamespace
+
+    from deepagents.backends.state import StateBackend
+    from deepagents.middleware.subagents import SubAgentMiddleware
+    from langchain.agents import create_agent
+    from langchain.agents.middleware.tool_call_limit import ToolCallLimitMiddleware
+    from langchain_core.messages import AIMessage, HumanMessage
+    from support import BindableFakeMessagesChatModel
+
+    from runtime_service.middlewares import DelegationConcurrencyMiddleware
+    from runtime_service.services.eval_diagnosis.prompts import SYSTEM_PROMPT
+    from runtime_service.services.eval_diagnosis.subagents import (
+        build_case_auditor_subagent,
+    )
+    from runtime_service.services.eval_diagnosis.tools import make_tools
+
+    assert "N <= 2" in SYSTEM_PROMPT
+    assert "3 <= N <= 6" in SYSTEM_PROMPT
+    assert "N > 6" in SYSTEM_PROMPT
+    assert "case_auditor" in SYSTEM_PROMPT
+
+    dispatched_cases: list[str] = []
+
+    def fake_post(action: str, path: str, payload: dict):
+        if action == "diagnosis-cluster":
+            n = 1 if payload["run_id"] == "run-small" else 5
+            return {
+                "run_id": payload["run_id"],
+                "total_case_attempts": n,
+                "failing_cases": [
+                    {
+                        "case_key": f"case-{i + 1}",
+                        "status": "failed",
+                        "estimated_packet_chars": 2400,
+                    }
+                    for i in range(n)
+                ],
+            }
+        if action == "diagnosis-case-packet":
+            dispatched_cases.append(payload["case_key"])
+            return {
+                "eval_rubric": {"case_key": payload["case_key"], "metrics": []},
+                "agent_execution_transcript": {
+                    "conversation_turns": [],
+                    "tool_events": [],
+                },
+                "infra_and_error_signals": {"has_infra_anomaly": False},
+                "compact_metrics_summary": {},
+                "packet_meta": {"truncated": False},
+            }
+        raise AssertionError(f"unexpected call: {action}")
+
+    monkeypatch.setattr(
+        "runtime_service.services.eval_diagnosis.tools.safe_eval_internal_post",
+        fake_post,
+    )
+    facts = SimpleNamespace(principal=SimpleNamespace(project_id="proj-1"))
+
+    # Case A: 1 failing case -> direct read_case_diagnosis_packet, 0 task calls
+    small_model = BindableFakeMessagesChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "analyze_run_failures",
+                        "args": {"run_id": "run-small"},
+                        "id": "c-cluster-1",
+                    }
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "read_case_diagnosis_packet",
+                        "args": {"run_id": "run-small", "case_key": "case-1"},
+                        "id": "c-pkt-1",
+                    }
+                ],
+            ),
+            AIMessage(content="单题直通诊断完成：case-1 原因已定位。"),
+        ]
+    )
+    # Build lightweight subagent runnable using shared fake responses for Case B later
+    dummy_sub = build_case_auditor_subagent(
+        model=BindableFakeMessagesChatModel(responses=[AIMessage(content="{}")]),
+        facts=facts,
+    )
+    small_lead = create_agent(
+        model=small_model,
+        tools=make_tools(facts),
+        middleware=[
+            ToolCallLimitMiddleware(
+                tool_name="task", run_limit=8, exit_behavior="continue"
+            ),
+            DelegationConcurrencyMiddleware(max_concurrent=3),
+            SubAgentMiddleware(
+                backend=StateBackend(), subagents=[dummy_sub], system_prompt=None
+            ),
+        ],
+    )
+    small_out = asyncio.run(
+        small_lead.ainvoke({"messages": [HumanMessage(content="分析 run-small")]})
+    )
+    assert "单题直通诊断完成" in small_out["messages"][-1].content
+    assert dispatched_cases == ["case-1"]
+
+    # Case B: 5 failing cases -> parallel 5 task dispatches, all bounded by max_concurrent=3
+    dispatched_cases.clear()
+    concurrent_now = 0
+    concurrent_peak = 0
+
+    class AsyncTrackingSubModel(BindableFakeMessagesChatModel):
+        async def _agenerate(self, messages, stop=None, run_manager=None, **kwargs):
+            nonlocal concurrent_now, concurrent_peak
+            concurrent_now += 1
+            concurrent_peak = max(concurrent_peak, concurrent_now)
+            await asyncio.sleep(0.02)
+            try:
+                return super()._generate(
+                    messages, stop=stop, run_manager=run_manager, **kwargs
+                )
+            finally:
+                concurrent_now -= 1
+
+    # Subagent gets 1 packet request + 1 structured JSON output for each of 5 parallel calls
+    sub_responses = []
+    for i in range(5):
+        ck = f"case-{i + 1}"
+        sub_responses.append(
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "read_case_diagnosis_packet",
+                        "args": {"run_id": "run-5", "case_key": ck},
+                        "id": f"sub-pkt-{i}",
+                    }
+                ],
+            )
+        )
+        sub_responses.append(
+            AIMessage(
+                content=json.dumps(
+                    {
+                        "case_key": ck,
+                        "root_cause_layer": "reasoning_gap",
+                        "judge_validity": "accurate",
+                        "broken_turn": "第 1 轮",
+                        "evidence_quotes": ["q1"],
+                        "minimal_fix_target": "Prompt 补充约束",
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        )
+
+    sub_spec = build_case_auditor_subagent(
+        model=AsyncTrackingSubModel(responses=sub_responses), facts=facts
+    )
+    big_lead_model = BindableFakeMessagesChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "analyze_run_failures",
+                        "args": {"run_id": "run-5"},
+                        "id": "b-cluster-1",
+                    }
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "task",
+                        "args": {
+                            "subagent_type": "case_auditor",
+                            "description": f"run_id=run-5 case_key=case-{i + 1}",
+                        },
+                        "id": f"b-task-{i}",
+                    }
+                    for i in range(5)
+                ],
+            ),
+            AIMessage(content="5 题全覆盖并行剖析 + Reduce 汇总完成。"),
+        ]
+    )
+    big_lead = create_agent(
+        model=big_lead_model,
+        tools=make_tools(facts),
+        middleware=[
+            ToolCallLimitMiddleware(
+                tool_name="task", run_limit=8, exit_behavior="continue"
+            ),
+            DelegationConcurrencyMiddleware(max_concurrent=3),
+            SubAgentMiddleware(
+                backend=StateBackend(), subagents=[sub_spec], system_prompt=None
+            ),
+        ],
+    )
+    big_out = asyncio.run(
+        big_lead.ainvoke({"messages": [HumanMessage(content="分析 run-5")]})
+    )
+    assert "5 题全覆盖并行剖析" in big_out["messages"][-1].content
+    assert len(dispatched_cases) == 5
+    assert sorted(dispatched_cases) == [
+        "case-1",
+        "case-2",
+        "case-3",
+        "case-4",
+        "case-5",
+    ]
+    assert 1 <= concurrent_peak <= 3

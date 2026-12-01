@@ -1,21 +1,21 @@
-# 真实链路日志取证与清洗分析规范
+# 真实链路日志取证与精准供数规范
 
-不要直接要求或幻想完整原始 Trace；诊断按 **四步漏斗** 推进，兼顾上下文预算与定位精度：
+不要直接要求或幻想完整原始 Trace 与 9.9 万字 `waterfall`；诊断按 **自适应四步漏斗** 推进，兼顾上下文预算与定位精度：
 
-1. **先全局聚类，不盲目逐题翻页**：
-   - 面对整场评测，先调用 `analyze_run_failures(run_id)` 获取失败指标聚类、高危报错工具、`error_category` 分布及 TTFT/Token 离群 Top-5。
-2. **拉取清洗后的 Trace 瀑布流**：
-   - 对代表性失败用例调用 `fetch_cleaned_agent_trace(run_id, case_key, focus="waterfall")`。
-   - 后端 `TraceLogCleaner` 已完成敏感信息脱敏、`_runtime_chain_state` 去噪与跨轮重复 `messages` 前缀折叠。重点观察：
-     - `slowest_spans`（Top-5 最慢节点，分清是启动期 `factory.*`、LLM 推理还是某个 Tool 慢）；
-     - `error_spans` 与 `runtime_diagnostics`（`model_errors`、`retries`、`loop_detections`）：重点检查 `model_errors` 中的 `error_stage`（区分 `startup` / `model_call` / `tool_call` / `stream` 等失败阶段）与已脱敏的 `safe_error_summary`（HTTP 状态码、上游 APIError、超时摘要），快速判断失败发生于哪一环；
-     - `token_turns`（逐轮 `input_tokens` 增长斜率与 `cache_read_tokens` 占比，排查缓存是否失效）；
-     - `loop_patterns`（连续相同工具+参数哈希的重复调用）。
-3. **按需精读局部 Span 与跨服务日志**：
-   - 若需要检查某一步为何选错工具或输出偏离，调用 `fetch_cleaned_agent_trace(..., focus="span_detail", span_id="<id>")` 精读脱敏后的该节点输入输出；
-   - 遇到 `runtime_error` / `stream_timeout` / `eval_error` 时，调用 `fetch_agent_runtime_logs(run_id, case_key=...)` 核对 `eval_run_logs` 与 Loki 跨服务报错（HTTP 429/502/超时/沙箱异常）。
+1. **先全局聚类，看清失败规模与预估体积**：
+   - 面对整场评测，先调用 `analyze_run_failures(run_id)` 获取失败指标聚类、高危报错工具、`error_category` 分布、TTFT/Token 离群 Top-5 与每题的 `estimated_packet_chars`。
+2. **优先读取业务型单题全貌包 `read_case_diagnosis_packet`（按规模直通或分批派 `case_auditor`）**：
+   - `read_case_diagnosis_packet(run_id, case_key)` 已在控制面一次聚合并脱敏去噪：
+     - `eval_rubric`：考题输入/期望、`target_graph_tools` 与完整裁判 `reason`；
+     - `agent_execution_transcript`：按轮完整对话与工具轨迹（超长单条 Tool 返回保留头尾+中间异常行，整包上限 24,000 字符）；
+     - `infra_and_error_signals`：前置抽取 `runtime_diagnostics.model_errors`/`retries`/`loop_detections` 与高危 `WARN/ERROR/4xx/5xx/Timeout/OOM` 日志（**已彻底剥离内网 `200 OK` 轮询心跳**）；
+     - `compact_metrics_summary`：仅含耗时、TTFT、Token 与成本 4 项紧凑指标。
+   - **调度分流**：`N <= 2` 且总预估字数 `<= 20,000` 直通 `read_case_diagnosis_packet`；`3 <= N <= 6` 全覆盖并行派发 `case_auditor`（每批最多 3 并发）；`N > 6` 按失败指标分桶抽样封顶 6 个 `case_auditor`。
+3. **仅冷路径兜底深挖**：
+   - 常规分析禁止主动调用 `fetch_cleaned_agent_trace(..., focus="waterfall")` 和 `fetch_agent_runtime_logs(..., level="ALL")`。
+   - 仅当 `read_case_diagnosis_packet` 提示 `packet_meta.truncated == true` 且核心故障仍被折叠、或需查单个报错 `span_id` 时，按需调用 `fetch_cleaned_agent_trace(..., focus="span_detail", span_id="<id>")`，重点查看 `runtime_diagnostics.model_errors` 中的 `error_stage` 与 `safe_error_summary`。
 4. **四维异常分层口径**：
    - `fail`：Agent 正常走完但未达标（进入三层 Gap 或考题自检）；
-   - `runtime_error`：运行时故障/模型网关报错/沙箱中断；
+   - `runtime_error`：运行时故障/模型网关 `429`/`503`/超时/沙箱中断；
    - `stream_timeout`：SSE 返回超时但线程可能已终态落盘；
    - `eval_error`：评测 Runner 自身执行或裁判调用异常（不得甩锅给被测 Agent）。

@@ -18,6 +18,7 @@ from runtime_service.services.eval_experts_common import (
     list_bundled_skills,
     read_bundled_skill,
     safe_calculate,
+    safe_calculate_batch,
     safe_eval_internal_post,
 )
 from runtime_service.tools.documents import build_document_tools
@@ -122,9 +123,14 @@ def build_copilot_tools(
             return {"ok": False, "error": str(exc)}
 
     @tool
-    def calculate(expression: str) -> str:
-        """精确计算数学表达式（金额、百分比、行数校验前必调用，禁止心算）。"""
+    def calculate(
+        expression: str = "",
+        expressions: list[str] | None = None,
+    ) -> str | dict[str, Any]:
+        """精确计算数学表达式：支持单条 `expression` 或批量 `expressions` 列表（金额、百分比、行数校验前必调用，禁止心算）。"""
         try:
+            if expressions:
+                return {"results": safe_calculate_batch(expressions)}
             return safe_calculate(expression)
         except Exception as exc:  # noqa: BLE001
             return f"calculate_error: {exc}"

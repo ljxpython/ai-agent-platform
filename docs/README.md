@@ -32,6 +32,8 @@
 
 → **[knowledge/ai-harness-theory.md](knowledge/ai-harness-theory.md)** AI Harness 理论篇
 → **[knowledge/ai-harness-practice.md](knowledge/ai-harness-practice.md)** AI Harness 实战篇
+→ **[knowledge/eval-diagnosis-troubleshooting-playbook.md](knowledge/eval-diagnosis-troubleshooting-playbook.md)** AI 评测专家四层排障实战手册（含 Trace/日志/源码闭环复盘）
+→ **[knowledge/agent-structured-card-ui-pattern.md](knowledge/agent-structured-card-ui-pattern.md)** AI 专家结构化交互卡片与抽屉前端实战（Tool + 词法状态机 + Vue 卡片）
 
 ### 🔍 查历史项目 / 决策背景
 

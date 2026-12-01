@@ -392,8 +392,8 @@ describe("EvaluationStudioPage", () => {
     expect(wrapper.text()).toContain("AI 诊断分析师 · Eval Diagnosis");
     expect(wrapper.text()).toContain("用例 G-MULT-01");
     expect(wrapper.text()).toContain("对比基线 #run-base");
-    expect(wrapper.text()).toContain("全局失败聚类与三层归因");
-    expect(wrapper.text()).toContain("深挖 G-MULT-01 真实链路");
+    expect(wrapper.text()).toContain("自适应全局聚类与三层归因");
+    expect(wrapper.text()).toContain("精诊 G-MULT-01 全貌包");
 
     // Restore history thread containing optimization card.
     await wrapper.find('[data-testid="expert-history-btn"]').trigger("click");

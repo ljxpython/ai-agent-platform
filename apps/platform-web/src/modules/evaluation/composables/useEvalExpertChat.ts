@@ -37,6 +37,7 @@ export interface ExpertMessage {
   content: string;
   reasoning?: string;
   toolCalls?: string[];
+  toolProgress?: string;
   attachments?: string[];
   candidates?: CaseUpsertPayload[];
   optimizationPlan?: OptimizationPlanCard | null;
@@ -97,13 +98,63 @@ function normalizeOptimizationItem(raw: unknown): OptimizationActionItem {
   };
 }
 
+function extractJsonCandidates(markdown: string): string[] {
+  const candidates: string[] = [];
+  const starts: number[] = [];
+  const fenceOpenRe = /```(?:json)?\s*([[{])/gi;
+  let match: RegExpExecArray | null;
+  while ((match = fenceOpenRe.exec(markdown)) !== null) {
+    starts.push(match.index + match[0].length - 1);
+  }
+  const rawObjectRe = /\{\s*"(?:optimization_plan|case_key|cases|case)"\s*:/g;
+  while ((match = rawObjectRe.exec(markdown)) !== null) {
+    if (!starts.includes(match.index)) {
+      starts.push(match.index);
+    }
+  }
+  starts.sort((a, b) => a - b);
+
+  for (const start of starts) {
+    const openChar = markdown[start];
+    const closeChar = openChar === "[" ? "]" : "}";
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = start; i < markdown.length; i += 1) {
+      const ch = markdown[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === "\\") {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === openChar) {
+        depth += 1;
+      } else if (ch === closeChar) {
+        depth -= 1;
+        if (depth === 0) {
+          candidates.push(markdown.slice(start, i + 1));
+          break;
+        }
+      }
+    }
+  }
+  return candidates;
+}
+
 export function parseOptimizationPlans(
   markdown: string,
 ): OptimizationPlanCard | null {
-  const blocks = [...markdown.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)];
+  const blocks = extractJsonCandidates(markdown);
   for (let i = blocks.length - 1; i >= 0; i -= 1) {
     try {
-      const raw = JSON.parse(blocks[i][1].trim());
+      const raw = JSON.parse(blocks[i].trim());
       const plan =
         raw && typeof raw === "object" && raw.optimization_plan
           ? raw.optimization_plan
@@ -136,7 +187,7 @@ export function parseOptimizationPlans(
         };
       }
     } catch {
-      // Ignore non-JSON fenced blocks.
+      // Ignore malformed JSON blocks.
     }
   }
   return null;
@@ -147,38 +198,86 @@ export interface ExpertChatHooks {
   onTrialRunUpdated?: () => void;
 }
 
-function parseCandidateCases(markdown: string): CaseUpsertPayload[] {
-  const blocks = [...markdown.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)];
-  const parsed: CaseUpsertPayload[] = [];
-  for (const m of blocks) {
+export function parseCandidateCases(markdown: string): CaseUpsertPayload[] {
+  const blocks = extractJsonCandidates(markdown);
+  const byKey = new Map<string, CaseUpsertPayload>();
+  for (const block of blocks) {
     try {
-      const raw = JSON.parse(m[1].trim());
-      const items = Array.isArray(raw) ? raw : [raw];
-      for (const item of items) {
-        if (!item || typeof item !== "object" || !item.case_key) continue;
-        parsed.push({
-          case_key: String(item.case_key),
+      const raw = JSON.parse(block.trim());
+      let items: unknown[];
+      if (Array.isArray(raw)) {
+        items = raw;
+      } else if (raw && typeof raw === "object" && Array.isArray(raw.cases)) {
+        items = raw.cases;
+      } else if (
+        raw &&
+        typeof raw === "object" &&
+        raw.case &&
+        typeof raw.case === "object"
+      ) {
+        items = [raw.case];
+      } else {
+        items = [raw];
+      }
+      for (const entry of items) {
+        if (!entry || typeof entry !== "object") continue;
+        const item = entry as Record<string, unknown>;
+        if (!item.case_key) continue;
+        const caseKey = String(item.case_key).trim();
+        if (!caseKey) continue;
+        const turns: Array<Record<string, unknown>> = Array.isArray(item.turns)
+          ? item.turns
+              .filter(
+                (t): t is Record<string, unknown> =>
+                  !!t && typeof t === "object",
+              )
+              .map((t) => ({ ...t }))
+          : item.question
+            ? [{ role: "user", content: String(item.question) }]
+            : [];
+        if (
+          item.fixture &&
+          typeof item.fixture === "object" &&
+          !Array.isArray(item.fixture) &&
+          turns.length > 0 &&
+          !turns[0].fixture
+        ) {
+          turns[0] = { ...turns[0], fixture: item.fixture };
+        }
+        const payload: CaseUpsertPayload = {
+          case_key: caseKey,
           split: item.split === "holdout" ? "holdout" : "dev",
-          turns: Array.isArray(item.turns)
-            ? item.turns
-            : item.question
-              ? [{ role: "user", content: String(item.question) }]
-              : [],
-          simulation: item.simulation ?? null,
+          ...(item.schema_version
+            ? { schema_version: String(item.schema_version) }
+            : {}),
+          ...(Array.isArray(item.required_capabilities)
+            ? { required_capabilities: item.required_capabilities.map(String) }
+            : {}),
+          turns,
+          simulation:
+            item.simulation && typeof item.simulation === "object"
+              ? (item.simulation as Record<string, unknown>)
+              : null,
           expectations:
             item.expectations && typeof item.expectations === "object"
-              ? item.expectations
+              ? (item.expectations as Record<string, unknown>)
               : item.ground_truth
                 ? { expected_answer: String(item.ground_truth) }
                 : {},
-          metrics: Array.isArray(item.metrics) ? item.metrics : ["completion"],
-        });
+          metrics: Array.isArray(item.metrics)
+            ? (item.metrics as Array<Record<string, unknown> | string>)
+            : ["completion"],
+          ...(item.metadata && typeof item.metadata === "object"
+            ? { metadata: item.metadata as Record<string, unknown> }
+            : {}),
+        };
+        byKey.set(caseKey, payload);
       }
     } catch {
-      // Ignore non-JSON fenced code blocks.
+      // Ignore malformed JSON candidates.
     }
   }
-  return parsed;
+  return Array.from(byKey.values());
 }
 
 export function useEvalExpertChat(
@@ -414,8 +513,29 @@ export function useEvalExpertChat(
     return {
       onChunk: (fullText: string, reasoning?: string) => {
         assistantMsg.content = fullText;
+        if (fullText.trim()) {
+          assistantMsg.toolProgress = undefined;
+        }
         if (reasoning !== undefined) {
           assistantMsg.reasoning = reasoning;
+        }
+        messages.value = [...messages.value];
+      },
+      onToolActivity: (tools: string[], meta?: { taskDispatches?: number }) => {
+        const nextCalls = new Set(assistantMsg.toolCalls ?? []);
+        for (const name of tools) {
+          if (name) nextCalls.add(name);
+        }
+        assistantMsg.toolCalls = [...nextCalls];
+        if (meta?.taskDispatches && meta.taskDispatches > 0) {
+          assistantMsg.toolProgress = `正在并行剖析 ${meta.taskDispatches} 道失败用例（case_auditor 每批 ≤ 3 并发）...`;
+        } else if (tools.includes("read_case_diagnosis_packet")) {
+          assistantMsg.toolProgress =
+            "正在读取单题业务诊断包 CaseDiagnosisPacket...";
+        } else if (tools.includes("analyze_run_failures")) {
+          assistantMsg.toolProgress = "正在聚合并评估本场失败用例规模...";
+        } else if (tools.length > 0) {
+          assistantMsg.toolProgress = `正在调用工具: ${tools.join(" / ")}...`;
         }
         messages.value = [...messages.value];
       },
@@ -705,6 +825,7 @@ export function useEvalExpertChat(
         baselineLastContent,
       );
     } finally {
+      assistantMsg.toolProgress = undefined;
       activeAbortController = null;
       activeExpertRunId = null;
       streaming.value = false;
@@ -790,6 +911,7 @@ export function useEvalExpertChat(
         baselineLastContent,
       );
     } finally {
+      targetMsg.toolProgress = undefined;
       activeAbortController = null;
       activeExpertRunId = null;
       streaming.value = false;

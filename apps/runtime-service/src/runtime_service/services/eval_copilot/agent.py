@@ -6,7 +6,6 @@ from collections.abc import Mapping
 from typing import Any
 
 from langchain.agents import create_agent
-from langchain.agents.middleware import ToolCallLimitMiddleware
 from langchain_core.runnables import RunnableConfig
 from langchain_openai import ChatOpenAI
 from langgraph.pregel import Pregel
@@ -20,6 +19,7 @@ from runtime_service.middlewares import (
     ModelResilienceMiddleware,
     PiiRedactionMiddleware,
     RuntimeConfigMiddleware,
+    SoftToolCallBudgetMiddleware,
     TimeoutWrapupMiddleware,
     TokenBudgetMiddleware,
     ToolOutputPruningMiddleware,
@@ -191,7 +191,9 @@ async def get_agent(config: RunnableConfig) -> Pregel:
             ExecutionBudgetMiddleware(
                 run_limit=32, exit_behavior="end", graph_key=graph_id
             ),
-            ToolCallLimitMiddleware(run_limit=48, exit_behavior="end"),
+            SoftToolCallBudgetMiddleware(
+                run_limit=48, warning_calls=6, graph_key=graph_id
+            ),
             TimeoutWrapupMiddleware(budget, graph_key=graph_id),
             *(
                 [

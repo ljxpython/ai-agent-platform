@@ -2013,6 +2013,7 @@ COPILOT_KNOWN_METRICS: frozenset[str] = frozenset(
         "Faithfulness",
         "ContextualRecall",
         "ContextualPrecision",
+        "GEval",
         "ConversationalGEval",
         "KnowledgeRetention",
         "ToolCorrectness",

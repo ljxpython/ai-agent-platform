@@ -9,10 +9,42 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
+from uuid import uuid4
 
 import httpx
 
 from eval_runner.targets.sse_probe import SseProbeResult, probe_sse_stream
+
+
+def _extract_http_error_detail(resp: httpx.Response | None, fallback: Exception) -> tuple[int | None, str]:
+    """Extract structured HTTP status, error code, message and request_id from platform error responses."""
+    if resp is None:
+        return None, f"[{type(fallback).__name__}] {str(fallback) or 'http_request_failed'}"
+    status = resp.status_code
+    code = ""
+    message = ""
+    req_id = resp.headers.get("x-request-id") or ""
+    try:
+        data = resp.json()
+        if isinstance(data, dict):
+            err_obj = data.get("error") if isinstance(data.get("error"), dict) else data
+            code = str(err_obj.get("code") or data.get("code") or "")
+            message = str(err_obj.get("message") or data.get("detail") or data.get("message") or "")
+    except Exception:  # noqa: BLE001
+        try:
+            message = (resp.text or "").strip()[:300]
+        except Exception:  # noqa: BLE001
+            message = ""
+    parts = [f"[http_{status}]"]
+    if code:
+        parts.append(code + (":" if message else ""))
+    if message:
+        parts.append(message)
+    elif not code:
+        parts.append(resp.reason_phrase or "HTTP error")
+    if req_id:
+        parts.append(f"(request_id={req_id})")
+    return status, " ".join(parts)
 
 
 @dataclass
@@ -171,6 +203,8 @@ class AgentTargetDriver:
 class InternalExecutionClient:
     """Drive target Agents via platform-api internal HMAC SSE execution proxy."""
 
+    _RETRY_DELAYS = (1.0, 2.0, 4.0)
+
     def __init__(
         self,
         base_url: str,
@@ -178,11 +212,13 @@ class InternalExecutionClient:
         *,
         timeout: float = 180.0,
         clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
     ):
         self.base_url = base_url.rstrip("/")
         self.internal_secret = internal_secret
         self.timeout = timeout
         self.clock = clock
+        self.sleep = sleep
 
     def execute_turn(
         self,
@@ -194,7 +230,11 @@ class InternalExecutionClient:
         context_overrides: dict[str, Any] | None = None,
         idempotency_key: str | None = None,
     ) -> tuple[str | None, SseProbeResult]:
-        payload_dict: dict[str, Any] = {"run_id": run_id}
+        effective_idem = idempotency_key or f"eval:{run_id}:{uuid4()}"
+        payload_dict: dict[str, Any] = {
+            "run_id": run_id,
+            "idempotency_key": effective_idem,
+        }
         if content:
             payload_dict["content"] = content
         if thread_id:
@@ -203,8 +243,6 @@ class InternalExecutionClient:
             payload_dict["command"] = command
         if context_overrides:
             payload_dict["context"] = context_overrides
-        if idempotency_key:
-            payload_dict["idempotency_key"] = idempotency_key
         body = json.dumps(
             payload_dict,
             ensure_ascii=False,
@@ -213,44 +251,78 @@ class InternalExecutionClient:
         headers = sign_internal_payload(self.internal_secret, "execute-turn", body)
         started = self.clock()
         resolved_thread_id = thread_id
-        try:
-            with httpx.Client(timeout=self.timeout, trust_env=False) as client:
-                with client.stream(
-                    "POST",
-                    f"{self.base_url}/api/evaluation/internal/execute-turn",
-                    content=body,
-                    headers=headers,
-                ) as resp:
-                    resolved_thread_id = resp.headers.get("x-eval-thread-id") or resolved_thread_id
-                    resp.raise_for_status()
-                    probe = probe_sse_stream(
-                        resp.iter_lines(),
-                        started_monotonic=started,
-                        clock=self.clock,
-                    )
-                    return resolved_thread_id, probe
-        except httpx.TimeoutException:
-            elapsed = max(0, int(round((self.clock() - started) * 1000)))
-            return resolved_thread_id, SseProbeResult(
-                ttft_ms=None,
-                duration_ms=elapsed,
-                first_event_ms=None,
-                final_text="",
-                terminal_status="error",
-                error_category="stream_timeout",
-            )
-        except httpx.HTTPError:
-            elapsed = max(0, int(round((self.clock() - started) * 1000)))
-            return resolved_thread_id, SseProbeResult(
-                ttft_ms=None,
-                duration_ms=elapsed,
-                first_event_ms=None,
-                final_text="",
-                terminal_status="error",
-                error_category="runtime_error",
-            )
 
-    def _post_internal_json(self, purpose: str, payload: dict[str, Any], timeout: float = 20.0) -> dict[str, Any] | None:
+        last_error_category = "runtime_error"
+        last_error_message = ""
+        for attempt in range(len(self._RETRY_DELAYS) + 1):
+            try:
+                with httpx.Client(timeout=self.timeout, trust_env=False) as client:
+                    with client.stream(
+                        "POST",
+                        f"{self.base_url}/api/evaluation/internal/execute-turn",
+                        content=body,
+                        headers=headers,
+                    ) as resp:
+                        resolved_thread_id = (
+                            resp.headers.get("x-eval-thread-id") or resolved_thread_id
+                        )
+                        if resp.status_code >= 400:
+                            try:
+                                resp.read()
+                            except Exception:  # noqa: BLE001
+                                pass
+                            resp.raise_for_status()
+                        probe = probe_sse_stream(
+                            resp.iter_lines(),
+                            started_monotonic=started,
+                            clock=self.clock,
+                        )
+                        return resolved_thread_id, probe
+            except httpx.TimeoutException as exc:
+                last_error_category = "stream_timeout"
+                last_error_message = (
+                    f"[timeout] {type(exc).__name__}: {str(exc) or 'stream timeout'}"
+                )
+                break
+            except httpx.HTTPStatusError as exc:
+                status, last_error_message = _extract_http_error_detail(
+                    exc.response, exc
+                )
+                last_error_category = "runtime_error"
+                # 仅对建流前置 503（如预算账务暂不可核实或上游短暂不可用）做有界退避重试；429 预算超限绝不重试
+                if status == 503 and attempt < len(self._RETRY_DELAYS):
+                    self.sleep(self._RETRY_DELAYS[attempt])
+                    continue
+                break
+            except httpx.HTTPError as exc:
+                last_error_category = "runtime_error"
+                _, last_error_message = _extract_http_error_detail(
+                    getattr(exc, "response", None), exc
+                )
+                if attempt < len(self._RETRY_DELAYS):
+                    self.sleep(self._RETRY_DELAYS[attempt])
+                    continue
+                break
+
+        elapsed = max(0, int(round((self.clock() - started) * 1000)))
+        return resolved_thread_id, SseProbeResult(
+            ttft_ms=None,
+            duration_ms=elapsed,
+            first_event_ms=None,
+            final_text="",
+            terminal_status="error",
+            error_category=last_error_category,
+            error_message=last_error_message,
+        )
+
+    def _post_internal_json(
+        self,
+        purpose: str,
+        payload: dict[str, Any],
+        timeout: float = 20.0,
+        *,
+        return_error: bool = False,
+    ) -> dict[str, Any] | None:
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
         headers = sign_internal_payload(self.internal_secret, purpose, body)
         try:
@@ -263,7 +335,17 @@ class InternalExecutionClient:
                 resp.raise_for_status()
                 data = resp.json()
                 return data if isinstance(data, dict) else None
-        except httpx.HTTPError:
+        except httpx.HTTPStatusError as exc:
+            if return_error:
+                status, detail = _extract_http_error_detail(exc.response, exc)
+                return {"error": detail, "status_code": status}
+            return None
+        except httpx.HTTPError as exc:
+            if return_error:
+                status, detail = _extract_http_error_detail(
+                    getattr(exc, "response", None), exc
+                )
+                return {"error": detail, "status_code": status}
             return None
 
     def thread_setup(
@@ -283,6 +365,7 @@ class InternalExecutionClient:
                 "ensure_workspace": ensure_workspace,
             },
             timeout=30.0,
+            return_error=True,
         )
 
     def thread_evidence(

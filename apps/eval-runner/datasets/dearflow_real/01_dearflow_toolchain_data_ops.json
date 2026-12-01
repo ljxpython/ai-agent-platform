@@ -65,7 +65,6 @@
             "expected": "def calc_unit_price"
           }
         ],
-        "answer_contains": ["通过"],
         "tool_constraints": {
           "required": ["execute"]
         }

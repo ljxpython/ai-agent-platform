@@ -8,8 +8,12 @@ from runtime_service.middlewares.conversation_offloading import (
     is_conversation_maintenance,
     resolve_tool_output_limit,
 )
+from runtime_service.middlewares.delegation import DelegationConcurrencyMiddleware
 from runtime_service.middlewares.documents import DocumentToolsMiddleware
-from runtime_service.middlewares.execution_budget import ExecutionBudgetMiddleware
+from runtime_service.middlewares.execution_budget import (
+    ExecutionBudgetMiddleware,
+    SoftToolCallBudgetMiddleware,
+)
 from runtime_service.middlewares.filesystem import (
     ImageReferenceFilesystemMiddleware,
     ResultFilesystemMiddleware,
@@ -68,6 +72,7 @@ __all__ = [
     "TokenBudgetMiddleware",
     "PlanModeMiddleware",
     "ExecutionBudgetMiddleware",
+    "SoftToolCallBudgetMiddleware",
     "LoopDetectionMiddleware",
     "loop_detection_enabled",
     "loop_observation_enabled",
@@ -89,6 +94,7 @@ __all__ = [
     "RuntimeConfigMiddleware",
     "sanitize_tool_call_messages",
     "MessageQueueMiddleware",
+    "DelegationConcurrencyMiddleware",
     "DocumentToolsMiddleware",
     "ConversationOffloadingMiddleware",
     "context_management_enabled",

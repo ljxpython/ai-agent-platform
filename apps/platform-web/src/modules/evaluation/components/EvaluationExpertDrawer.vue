@@ -226,31 +226,31 @@ const quickPrompts = computed(() => {
     ];
   }
   const focusCaseText = props.caseKey
-    ? `请对 run_id=${props.refId} 的用例 case_key=${props.caseKey} 调用 fetch_cleaned_agent_trace（waterfall）与 fetch_agent_runtime_logs 拉取脱敏清洗后的真实链路 Span 和运行日志，结合优化 Skill 给出具体 Agent 改造方案`
-    : `请先对 run_id=${props.refId} 调用 analyze_run_failures 做全局失败聚类，再挑选最典型失败用例调用 fetch_cleaned_agent_trace 获取清洗后的真实链路瀑布流，给出可落地的 Agent 优化建议`;
+    ? `请直接调用 read_case_diagnosis_packet(run_id=${props.refId}, case_key=${props.caseKey}) 获取该题的完整考题标尺、裁判 reason、清洗后的多轮对话及 429/503 高危日志信号，按三层归因给出可落地的 Agent 改造方案`
+    : `请先调用 analyze_run_failures(run_id=${props.refId}) 查看失败规模与预估字符数，并按自适应规则（<=2 题直读 read_case_diagnosis_packet；>=3 题并行派发 case_auditor 逐题取证再 Reduce 汇总）定位根因并给出具体优化方案`;
   const compareText = props.baselineRunId
     ? `请调用 compare_eval_runs 对比 baseline_run_id=${props.baselineRunId} 与 candidate_run_id=${props.refId}，定位退化原因与性能/Token变化，并给出针对性的 Agent 优化建议与权衡分析`
     : `请调用 list_suite_run_history 查看 run_id=${props.refId} 所属评测集的近期走势，如有多场记录请对比最近一次变化并分析质量与成本趋势`;
   return [
     {
       icon: "🔍",
-      title: "全局失败聚类与三层归因",
-      desc: "analyze_run_failures + 优化 Skill 诊断",
-      text: `请先读取诊断技能清单并调用 analyze_run_failures(run_id=${props.refId}) 做全局失败聚类，结合 read_evidence 区分 infra_error、考题配置误伤与三层能力 Gap，给出具体优化方案`,
+      title: "自适应全局聚类与三层归因",
+      desc: "聚类评估 + 单题诊断包 / 并行侦探",
+      text: `请先调用 analyze_run_failures(run_id=${props.refId}) 做全局失败聚类，按失败规模直读或并行派发 case_auditor 获取单题 CaseDiagnosisPacket，区分 infra_error、考题配置误伤与三层能力 Gap 后给出具体优化方案`,
     },
     {
       icon: "🧵",
       title: props.caseKey
-        ? `深挖 ${props.caseKey} 真实链路`
-        : "真实 Trace 瀑布与日志清洗诊断",
-      desc: "脱敏清洗 MLflow Span + 跨服务日志",
+        ? `精诊 ${props.caseKey} 全貌包`
+        : "多题自适应全貌剖析",
+      desc: "考题标尺 + 清洗轨迹 + 429/503 信号",
       text: focusCaseText,
     },
     {
       icon: "⚡",
       title: "TTFT / Token / 前缀缓存优化",
       desc: "定位慢节点与上下文膨胀拐点",
-      text: `请分析 run_id=${props.refId} 的 TTFT、端到端耗时与 Token 消耗，读取代表性用例的 fetch_cleaned_agent_trace 定位慢 Span 与缓存失效点，并按 latency-cost-and-model-routing 指南给优化方案`,
+      text: `请分析 run_id=${props.refId} 的 TTFT、端到端耗时与 Token 消耗（先看聚类与代表题 read_case_diagnosis_packet 的 compact_metrics_summary；确有慢节点瓶颈时再按需查看代表题 fetch_cleaned_agent_trace 耗时热点），并按 latency-cost-and-model-routing 指南给优化方案`,
     },
     {
       icon: "🆚",
@@ -881,8 +881,11 @@ const trialFinished = computed(() =>
                   />
                 </div>
                 <span
+                  data-testid="expert-streaming-progress"
                   class="text-[11px] text-gray-400 dark:text-dark-400 font-medium"
-                  >正在读取规范/资料并调用工具处理...</span
+                  >{{
+                    msg.toolProgress || "正在读取规范/资料并调用工具处理..."
+                  }}</span
                 >
               </div>
 

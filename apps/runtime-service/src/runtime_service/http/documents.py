@@ -61,6 +61,7 @@ async def upload_thread_file(
     thread_id: str,
     sha256: str,
     request: Request,
+    raw: bool = Query(default=False),
     authorization: str | None = Header(default=None),
 ) -> dict:
     root = await _auth(thread_id, authorization, "workspace-file-upload")
@@ -88,6 +89,7 @@ async def upload_thread_file(
             sha256,
             mime,
             request.query_params.get("file_name"),
+            raw=raw,
         )
         await asyncio.to_thread(AttachmentReceipts(root).record, ref)
         return ref

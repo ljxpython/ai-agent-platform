@@ -187,19 +187,43 @@ def _span_token_usage(attrs: dict[str, Any]) -> dict[str, int] | None:
     return out or None
 
 
-def _is_noise_span(name: str, span_type: str, duration_ms: float, status: str) -> bool:
+def _is_noise_span(
+    name: str,
+    span_type: str,
+    duration_ms: float,
+    status: str,
+    *,
+    parent_id: str | None = None,
+) -> bool:
     if status.upper() == "ERROR":
         return False
-    if (
-        span_type.upper() == "CHAIN"
-        and duration_ms < 2.0
-        and name
-        in {
-            "ChannelWrite",
-            "RunnableSequence",
-            "RunnableLambda",
-            "_write",
-        }
+    if span_type.upper() != "CHAIN":
+        return False
+    if duration_ms < 2.0 and name in {
+        "ChannelWrite",
+        "RunnableSequence",
+        "RunnableLambda",
+        "RunnableCallable",
+        "RunnablePassthrough",
+        "_write",
+    }:
+        return True
+    if parent_id is not None and (
+        duration_ms < 15.0
+        or (
+            duration_ms < 50.0
+            and any(
+                marker in name
+                for marker in (
+                    "before_model",
+                    "after_model",
+                    "wrap_model_call",
+                    "before_agent",
+                    "after_agent",
+                    "PatchToolCallsMiddleware",
+                )
+            )
+        )
     ):
         return True
     return False
@@ -338,7 +362,7 @@ def clean_mlflow_spans(
             if isinstance(s_ns, int) and min_start and s_ns >= min_start
             else 0.0
         )
-        if _is_noise_span(name, stype, dur_ms, status_code):
+        if _is_noise_span(name, stype, dur_ms, status_code, parent_id=pid):
             dropped_noise_count += 1
             continue
 
@@ -374,9 +398,9 @@ def clean_mlflow_spans(
 
         for ev in getattr(sp, "events", None) or ():
             ev_name = str(getattr(ev, "name", "") or "")
-            if ev_name:
+            if ev_name and len(events_summary) < 15:
                 ev_attrs, r_ev, _ = _sanitize_value(
-                    dict(getattr(ev, "attributes", None) or {}), max_chars=300
+                    dict(getattr(ev, "attributes", None) or {}), max_chars=200
                 )
                 redacted_count += r_ev
                 events_summary.append(
@@ -391,7 +415,7 @@ def clean_mlflow_spans(
 
         entry = {
             "span_id": sid,
-            "parent_id": pid,
+            **({"parent_id": pid} if pid else {}),
             "name": name,
             "span_type": stype,
             "status": status_code,
@@ -479,6 +503,6 @@ def clean_mlflow_spans(
         "error_spans": error_spans[:15],
         "loop_patterns": loop_patterns,
         "token_turns": token_turns[:30],
-        "events": events_summary[:30],
-        "waterfall": waterfall[:80] if focus == "waterfall" else error_spans[:30],
+        "events": events_summary[:15],
+        "waterfall": waterfall[:50] if focus == "waterfall" else error_spans[:30],
     }

@@ -151,6 +151,41 @@ describe("TraceDiagnosticsPage (Native Timeline Edition)", () => {
         headers: {
           "x-project-id": "proj-obs-999",
         },
+        params: {
+          hours: 6,
+        },
+      },
+    );
+  });
+
+  it("switches lookback hours window and re-fetches logs", async () => {
+    vi.mocked(platformHttpClient.get).mockResolvedValue({
+      data: {
+        trace_id: "tr-test-window-1",
+        total: 0,
+        services: [],
+        logs: [],
+      },
+    } as any);
+
+    mockRoute.query = { traceId: "tr-test-window-1" };
+    const wrapper = renderPage();
+    await new Promise((r) => setTimeout(r, 50));
+
+    const btn24h = wrapper
+      .findAll("button")
+      .find((btn) => btn.text().trim() === "24h");
+    expect(btn24h).toBeDefined();
+    await btn24h?.trigger("click");
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(platformHttpClient.get).toHaveBeenLastCalledWith(
+      "/api/v1/observability/traces/tr-test-window-1/logs",
+      {
+        headers: {},
+        params: {
+          hours: 24,
+        },
       },
     );
   });

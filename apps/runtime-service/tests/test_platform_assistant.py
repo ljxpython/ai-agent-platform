@@ -708,6 +708,14 @@ def test_build_agent_mounts_resilience_pruning_summarization_and_flash_reasoning
         if type(m).__name__ == "ToolOutputPruningMiddleware"
     )
     assert pruning.trigger_tokens is not None and pruning.trigger_tokens > 0
+    assert "ToolCallLimitMiddleware" not in names
+    tool_budget = next(
+        m
+        for m in captured["middleware"]
+        if type(m).__name__ == "SoftToolCallBudgetMiddleware"
+    )
+    assert tool_budget.run_limit == 30
+    assert tool_budget.warning_calls == 5
 
 
 def test_context_overflow_triggers_summarization_fallback_and_keeps_goal():

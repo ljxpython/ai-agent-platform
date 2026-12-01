@@ -1490,7 +1490,12 @@ function scanToolOutcomesFromValues(
     onCasesMutated?: () => void;
     onTrialRun?: (runId: string) => void;
     onTrialRunUpdated?: () => void;
+    onToolActivity?: (
+      tools: string[],
+      meta?: { taskDispatches?: number },
+    ) => void;
   },
+  options?: { emitToolRequests?: boolean },
 ) {
   if (!payload || typeof payload !== "object") return;
   const msgs = (payload as { messages?: unknown }).messages;
@@ -1499,6 +1504,33 @@ function scanToolOutcomesFromValues(
     if (!item || typeof item !== "object") continue;
     const msg = item as Record<string, unknown>;
     const role = String(msg.role ?? msg.type ?? "").toLowerCase();
+    if (
+      options?.emitToolRequests &&
+      (role === "assistant" || role === "ai") &&
+      Array.isArray(msg.tool_calls) &&
+      msg.tool_calls.length > 0
+    ) {
+      const requestedTools: string[] = [];
+      let taskCount = 0;
+      for (const rawTc of msg.tool_calls) {
+        if (!rawTc || typeof rawTc !== "object") continue;
+        const tc = rawTc as Record<string, unknown>;
+        const name = String(tc.name ?? "").trim();
+        const tcId = String(tc.id ?? "");
+        const key = tcId
+          ? `req:${tcId}`
+          : `req:${name}:${requestedTools.length}`;
+        if (!name || seenToolCallIds.has(key)) continue;
+        seenToolCallIds.add(key);
+        requestedTools.push(name);
+        if (name === "task") taskCount += 1;
+      }
+      if (requestedTools.length > 0) {
+        callbacks.onToolActivity?.(requestedTools, {
+          ...(taskCount > 0 ? { taskDispatches: taskCount } : {}),
+        });
+      }
+    }
     if (role !== "tool") continue;
     const callId = String(msg.tool_call_id ?? msg.id ?? "");
     const dedupKey =
@@ -1549,6 +1581,10 @@ export interface ExpertStreamCallbacks {
   onCasesMutated?: () => void;
   onTrialRun?: (runId: string) => void;
   onTrialRunUpdated?: () => void;
+  onToolActivity?: (
+    tools: string[],
+    meta?: { taskDispatches?: number },
+  ) => void;
 }
 
 export async function consumeExpertSseResponse(
@@ -1756,7 +1792,9 @@ export async function consumeExpertSseResponse(
       }
       for (const nodeVal of Object.values(data as Record<string, unknown>)) {
         if (nodeVal && typeof nodeVal === "object") {
-          scanToolOutcomesFromValues(nodeVal, seenToolOutcomes, callbacks);
+          scanToolOutcomesFromValues(nodeVal, seenToolOutcomes, callbacks, {
+            emitToolRequests: true,
+          });
         }
       }
     }

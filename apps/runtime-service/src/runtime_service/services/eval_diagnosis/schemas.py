@@ -2,7 +2,85 @@
 
 from __future__ import annotations
 
-from typing import TypedDict
+import json
+import re
+from typing import Any, Literal, TypedDict
+
+ROOT_CAUSE_LAYERS: frozenset[str] = frozenset(
+    {
+        "eval_artifact_issue",
+        "infra_error",
+        "data_gap",
+        "retrieval_gap",
+        "reasoning_gap",
+    }
+)
+JUDGE_VALIDITIES: frozenset[str] = frozenset(
+    {"accurate", "too_strict", "standard_mismatch"}
+)
+
+
+class CaseAuditReport(TypedDict):
+    """Structured per-case audit contract returned by case_auditor subagents."""
+
+    case_key: str
+    root_cause_layer: Literal[
+        "eval_artifact_issue",
+        "infra_error",
+        "data_gap",
+        "retrieval_gap",
+        "reasoning_gap",
+    ]
+    judge_validity: Literal["accurate", "too_strict", "standard_mismatch"]
+    broken_turn: str
+    evidence_quotes: list[str]
+    minimal_fix_target: str
+
+
+def parse_case_audit_report(raw: str | dict[str, Any]) -> CaseAuditReport:
+    """Parse and validate a JSON CaseAuditReport string or dict emitted by case_auditor."""
+    data: Any
+    if isinstance(raw, dict):
+        data = raw
+    else:
+        text = str(raw or "").strip()
+        fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.S)
+        if fenced:
+            text = fenced.group(1)
+        elif "{" in text and "}" in text:
+            text = text[text.find("{") : text.rfind("}") + 1]
+        data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError("CaseAuditReport must be a JSON object")
+    case_key = str(data.get("case_key") or "").strip()
+    if not case_key:
+        raise ValueError("CaseAuditReport missing case_key")
+    layer = str(data.get("root_cause_layer") or "").strip()
+    if layer not in ROOT_CAUSE_LAYERS:
+        raise ValueError(f"Invalid root_cause_layer: {layer!r}")
+    validity = str(data.get("judge_validity") or "").strip()
+    if validity not in JUDGE_VALIDITIES:
+        raise ValueError(f"Invalid judge_validity: {validity!r}")
+    broken_turn = str(data.get("broken_turn") or "").strip()
+    quotes_raw = data.get("evidence_quotes")
+    quotes = (
+        [str(q).strip() for q in quotes_raw if str(q).strip()]
+        if isinstance(quotes_raw, list)
+        else []
+    )
+    if not broken_turn or not quotes:
+        raise ValueError("CaseAuditReport missing broken_turn or evidence_quotes")
+    minimal_fix = str(data.get("minimal_fix_target") or "").strip()
+    if not minimal_fix:
+        raise ValueError("CaseAuditReport missing minimal_fix_target")
+    return {
+        "case_key": case_key,
+        "root_cause_layer": layer,  # type: ignore[typeddict-item]
+        "judge_validity": validity,  # type: ignore[typeddict-item]
+        "broken_turn": broken_turn,
+        "evidence_quotes": quotes[:5],
+        "minimal_fix_target": minimal_fix,
+    }
 
 
 class OptimizationActionItem(TypedDict, total=False):

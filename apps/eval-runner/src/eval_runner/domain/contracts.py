@@ -113,6 +113,7 @@ class Case(StrictModel):
     business_rules: list[str] = Field(default_factory=list)
     expectations: dict[str, Any] = Field(default_factory=dict)
     metrics: list[MetricSpec] = Field(default_factory=list)
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("metrics", mode="before")
     @classmethod

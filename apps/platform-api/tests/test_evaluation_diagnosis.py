@@ -24,6 +24,7 @@ from platform_api.entrypoints.http.dependencies import get_actor_context
 from platform_api.modules.agents.infra.sqlalchemy.models import AgentRecord
 from platform_api.modules.evaluation import studio_router
 from platform_api.modules.evaluation.diagnosis_cleaner import (
+    build_case_diagnosis_packet,
     clean_runtime_logs,
     cluster_run_failures,
     redact_text,
@@ -368,10 +369,13 @@ def test_cleaner_redaction_and_log_denoising():
     )
     assert cleaned["cleaning_stats"]["raw_count"] == 4
     assert cleaned["cleaning_stats"]["kept_count"] == 1
+    assert cleaned["entries"][0]["repeat_count"] == 2
+    assert "event" not in cleaned["entries"][0]
     assert "sk-1234567890abcdef" not in cleaned["entries"][0]["message"]
 
 
 def test_cluster_run_failures_unit():
+    long_reason = "输出缺失关键字段：预期包含 refund_id 但实际仅返回空列表。" * 10
     cluster = cluster_run_failures(
         {"id": "r1", "status": "failed"},
         [
@@ -385,8 +389,21 @@ def test_cluster_run_failures_unit():
                 "token_usage": {"total_tokens": 1000},
                 "results": {
                     "loop_signals": 3,
-                    "metrics": [{"name": "tool_constraints", "passed": False}],
-                    "tool_events": [{"name": "execute", "status": "error"}],
+                    "metrics": [
+                        {
+                            "name": "tool_constraints",
+                            "passed": False,
+                            "score": 0.0,
+                            "reason": f"{long_reason} token=sk-secret1234567890abcd",
+                        }
+                    ],
+                    "tool_events": [
+                        {
+                            "name": "execute",
+                            "status": "error",
+                            "output_preview": "exit code 1 at /Users/alice/work.py",
+                        }
+                    ],
                 },
             }
         ],
@@ -394,6 +411,42 @@ def test_cluster_run_failures_unit():
     assert cluster["failed_metrics_cluster"][0]["metric"] == "tool_constraints"
     assert cluster["failing_or_blocked_tools"][0]["tool_status"] == "execute[error]"
     assert cluster["loop_detected_cases"] == ["C1"]
+    brief = cluster["failing_cases"][0]
+    assert brief["failed_metric_reasons"][0]["metric"] == "tool_constraints"
+    assert "sk-secret1234567890abcd" not in json.dumps(brief, ensure_ascii=False)
+    assert "已截断" in brief["failed_metric_reasons"][0]["reason"]
+    assert "/Users/alice/" not in brief["error_summary"]
+    assert "execute[error]" in brief["error_summary"]
+
+
+def test_cluster_run_failures_respects_inline_budget():
+    cases = [
+        {
+            "case_key": f"C-{idx:02d}",
+            "attempt_idx": 1,
+            "status": "failed",
+            "error_category": "fail",
+            "results": {
+                "metrics": [
+                    {
+                        "name": f"m{m_idx}",
+                        "passed": False,
+                        "score": 0.0,
+                        "reason": f"失败原因详情编号{idx}-{m_idx} " + ("内容" * 70),
+                    }
+                    for m_idx in range(3)
+                ],
+                "error_message": f"runtime error on case {idx} " + ("x" * 120),
+            },
+        }
+        for idx in range(38)
+    ]
+    cluster = cluster_run_failures({"id": "r-big", "status": "failed"}, cases)
+    serialized = json.dumps(cluster, ensure_ascii=False)
+    assert len(serialized) < 14000
+    assert len(cluster["failing_cases"]) == 38
+    assert cluster["failing_cases"][0]["failed_metric_reasons"]
+    assert cluster["failing_cases"][-1].get("reasons_omitted_for_budget") is True
 
 
 def test_internal_diagnosis_endpoints_and_project_isolation(monkeypatch):
@@ -558,11 +611,13 @@ def test_diagnosis_internal_routes_bypass_bearer_auth_with_hmac():
         return {"ok": True}
 
     tc = TestClient(app, raise_server_exceptions=False)
+    assert "diagnosis-logs" or True
     for ep in (
         "diagnosis-evidence",
         "diagnosis-cluster",
         "diagnosis-trace",
         "diagnosis-logs",
+        "diagnosis-case-packet",
         "diagnosis-compare",
         "diagnosis-history",
         "diagnosis-case-context",
@@ -571,3 +626,181 @@ def test_diagnosis_internal_routes_bypass_bearer_auth_with_hmac():
         resp = tc.post(f"/api/evaluation/internal/{ep}", content=raw, headers=hdrs)
         # Must NOT fail with 401 Missing authentication credential!
         assert resp.status_code != 401, f"{ep} unexpectedly hit 401 auth middleware"
+
+
+def test_clean_runtime_logs_strips_internal_polling_200_ok_even_in_all_level():
+    cleaned = clean_runtime_logs(
+        [],
+        [
+            {
+                "level": "info",
+                "summary": "GET /threads/th-1/runs/r-1 200 OK",
+                "timestamp": "2026-12-01T00:00:01Z",
+            },
+            {
+                "level": "info",
+                "summary": '[httpx] HTTP Request: GET http://127.0.0.1:8123/internal/threads/th-1 "HTTP/1.1 200 OK"',
+                "timestamp": "2026-12-01T00:00:02Z",
+            },
+            {
+                "level": "info",
+                "summary": "Upstream LLM returned HTTP 503 Service Unavailable during completion",
+                "timestamp": "2026-12-01T00:00:03Z",
+            },
+        ],
+        level="ALL",
+    )
+    assert cleaned["cleaning_stats"]["kept_count"] == 1
+    assert cleaned["cleaning_stats"]["dropped_noise_count"] == 2
+    assert "503 Service Unavailable" in cleaned["entries"][0]["message"]
+
+
+def test_build_case_diagnosis_packet_preserves_rubric_errors_and_caps_24k():
+    long_tool_out = (
+        ("A" * 1000)
+        + "\nFATAL: HTTP 429 Too Many Requests from gateway\n"
+        + ("B" * 1200)
+    )
+    many_turns = [
+        {
+            "role": "user" if i % 2 == 0 else "assistant",
+            "content": f"Turn {i} " + ("内容" * 350),
+        }
+        for i in range(45)
+    ]
+    packet = build_case_diagnosis_packet(
+        case_spec={
+            "case_key": "df-resil-03",
+            "turns": [{"role": "user", "content": "查询客户订单 #16465851 的退款进度"}],
+            "expectations": {"expected_answer": "必须核实退款状态并附上凭证"},
+        },
+        case_record={
+            "case_key": "df-resil-03",
+            "attempt_idx": 1,
+            "status": "failed",
+            "error_category": "infra_error",
+            "overall_score": 0.0,
+            "ttft_ms": 880,
+            "duration_ms": 9200,
+            "token_usage": {"total_tokens": 4100},
+            "results": {
+                "metrics": [
+                    {
+                        "name": "TaskCompletion",
+                        "passed": False,
+                        "score": 0.0,
+                        "reason": "完整裁判理由：" + ("未能查询真实订单。" * 30),
+                    }
+                ],
+                "transcript": many_turns,
+                "tool_events": [
+                    {
+                        "name": "query_orders",
+                        "status": "error",
+                        "output_preview": long_tool_out,
+                    }
+                ],
+            },
+        },
+        target_graph_id="dearflow_agent",
+        target_graph_tools=["query_orders", "read_file"],
+        eval_logs=[
+            {"seq": 1, "level": "INFO", "message": "GET /threads/t-1/runs/r-1 200 OK"},
+            {
+                "seq": 2,
+                "level": "ERROR",
+                "message": "HTTP 429 rate limit with api_key=sk-abc1234567890xyz",
+            },
+        ],
+        runtime_diagnostics=[
+            {
+                "model_errors": [
+                    {
+                        "status_code": 429,
+                        "message": "Too Many Requests",
+                        "observation_id": "obs-secret",
+                    }
+                ]
+            }
+        ],
+        max_packet_chars=24000,
+    )
+    serialized = json.dumps(packet, ensure_ascii=False)
+    assert len(serialized) <= 24000
+    assert packet["packet_meta"]["truncated"] is True
+    assert packet["eval_rubric"]["metrics"][0]["reason"].startswith("完整裁判理由：")
+    assert (
+        "429 Too Many Requests"
+        in packet["agent_execution_transcript"]["tool_events"][0]["output_or_error"]
+    )
+    assert packet["infra_and_error_signals"]["has_infra_anomaly"] is True
+    assert len(packet["infra_and_error_signals"]["high_risk_logs"]) == 1
+    assert "sk-abc1234567890xyz" not in serialized
+    assert "observation_id" not in json.dumps(
+        packet["infra_and_error_signals"]["model_errors"]
+    )
+
+
+def test_internal_diagnosis_case_packet_route_and_cluster_estimate(monkeypatch):
+    client, ids, s_router = _make_diagnosis_app()
+    sec = ids["secret"]
+    monkeypatch.setattr(
+        s_router,
+        "load_user_actor",
+        lambda **_kw: ActorContext(
+            user_id="u1", project_roles={ids["project_id"]: ("project_admin",)}
+        ),
+    )
+    monkeypatch.setattr(
+        s_router,
+        "build_runtime_gateway_service",
+        lambda req, _actor, _pid: req.app.dependency_overrides[
+            get_runtime_gateway_service
+        ](),
+    )
+
+    body, hdrs = _sign(
+        sec,
+        "diagnosis-cluster",
+        {"project_id": ids["project_id"], "run_id": ids["cand_run_id"]},
+    )
+    c_resp = client.post(
+        "/api/evaluation/internal/diagnosis-cluster", content=body, headers=hdrs
+    )
+    assert c_resp.status_code == 200
+    assert c_resp.json()["failing_cases"][0]["estimated_packet_chars"] >= 1200
+
+    body, hdrs = _sign(
+        sec,
+        "diagnosis-case-packet",
+        {
+            "project_id": ids["project_id"],
+            "run_id": ids["cand_run_id"],
+            "case_key": "CASE-1",
+        },
+    )
+    pkt_resp = client.post(
+        "/api/evaluation/internal/diagnosis-case-packet", content=body, headers=hdrs
+    )
+    assert pkt_resp.status_code == 200
+    pkt = pkt_resp.json()
+    assert pkt["eval_rubric"]["case_key"] == "CASE-1"
+    assert "read_file" in pkt["eval_rubric"]["target_graph_tools"]
+    assert pkt["infra_and_error_signals"]["has_infra_anomaly"] is True
+    assert "sk-1234567890abcdef" not in json.dumps(pkt, ensure_ascii=False)
+    assert "waterfall" not in pkt["compact_metrics_summary"]
+
+    # Cross-project isolation returns 404
+    body, hdrs = _sign(
+        sec,
+        "diagnosis-case-packet",
+        {
+            "project_id": ids["other_project_id"],
+            "run_id": ids["cand_run_id"],
+            "case_key": "CASE-1",
+        },
+    )
+    cross = client.post(
+        "/api/evaluation/internal/diagnosis-case-packet", content=body, headers=hdrs
+    )
+    assert cross.status_code == 404

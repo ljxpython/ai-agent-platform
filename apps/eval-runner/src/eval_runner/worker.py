@@ -106,6 +106,7 @@ def build_platform_executors(
         final_answer = ""
         terminal_status = "success"
         error_category = "none"
+        turn_errors: list[str] = []
         stream_recovered = False
 
         sim_judge: PlatformJudgeLLM | None = None
@@ -124,9 +125,18 @@ def build_platform_executors(
                     sim_judge = None
             sim_session = DynamicSimulationSession(case, judge=sim_judge)
 
+        initial_fixtures: dict[str, Any] = {}
+        meta_fixture = case.metadata.get("fixture") if isinstance(case.metadata, dict) else None
+        if isinstance(meta_fixture, dict):
+            initial_fixtures.update(meta_fixture)
+        if isinstance(case.fixture, dict):
+            initial_fixtures.update(case.fixture)
+        if static_turns and isinstance(static_turns[0].fixture, dict):
+            initial_fixtures.update(static_turns[0].fixture)
+
         expected_art_paths = _expected_artifact_paths(case)
         needs_workspace = bool(
-            case.fixture
+            initial_fixtures
             or expected_art_paths
             or (
                 case.simulation is not None
@@ -134,13 +144,27 @@ def build_platform_executors(
             )
             or any(m.name in {"artifact_correct", "protected_unchanged", "approval"} for m in case.metrics)
         )
-        if case.fixture or needs_workspace:
+        if initial_fixtures or needs_workspace:
             setup_res = exec_client.thread_setup(
                 run_id=run_id,
-                fixtures=case.fixture,
-                ensure_workspace=needs_workspace and not case.fixture,
+                fixtures=initial_fixtures,
+                ensure_workspace=needs_workspace and not initial_fixtures,
             )
-            if isinstance(setup_res, dict) and setup_res.get("thread_id"):
+            if not isinstance(setup_res, dict) or setup_res.get("error"):
+                err_msg = (
+                    str(setup_res.get("error"))
+                    if isinstance(setup_res, dict) and setup_res.get("error")
+                    else "thread_setup returned empty response"
+                )
+                return Evidence(
+                    case_key=case.case_key,
+                    attempt_idx=attempt_idx,
+                    final_answer="",
+                    terminal_status="error",
+                    error_category="runtime_error",
+                    errors=[f"[setup_failed] {err_msg}"],
+                )
+            if setup_res.get("thread_id"):
                 thread_id = str(setup_res["thread_id"])
                 fixture_paths.update(setup_res.get("fixture_paths") or {})
                 initial_artifacts.update(setup_res.get("initial_artifacts") or {})
@@ -153,7 +177,7 @@ def build_platform_executors(
 
         max_rounds = case.simulation.max_turns if case.simulation is not None else len(static_turns)
         next_prompt = static_turns[0].content
-        pending_fixtures: dict[str, str] = dict(static_turns[0].fixture)
+        pending_fixtures: dict[str, str] = {}
 
         for turn_idx in range(max_rounds):
             if pending_fixtures:
@@ -162,11 +186,20 @@ def build_platform_executors(
                     thread_id=thread_id,
                     fixtures=pending_fixtures,
                 )
-                if isinstance(up, dict):
-                    if up.get("thread_id") and not thread_id:
-                        thread_id = str(up["thread_id"])
-                    fixture_paths.update(up.get("fixture_paths") or {})
-                    initial_artifacts.update(up.get("initial_artifacts") or {})
+                if not isinstance(up, dict) or up.get("error"):
+                    err_msg = (
+                        str(up.get("error"))
+                        if isinstance(up, dict) and up.get("error")
+                        else "delayed thread_setup returned empty response"
+                    )
+                    terminal_status = "error"
+                    error_category = "runtime_error"
+                    turn_errors.append(f"[setup_failed] {err_msg}")
+                    break
+                if up.get("thread_id") and not thread_id:
+                    thread_id = str(up["thread_id"])
+                fixture_paths.update(up.get("fixture_paths") or {})
+                initial_artifacts.update(up.get("initial_artifacts") or {})
                 pending_fixtures = {}
 
             resolved_prompt = _replace_fixture_placeholders(next_prompt, fixture_paths)
@@ -334,6 +367,8 @@ def build_platform_executors(
             if probe.terminal_status != "success":
                 terminal_status = probe.terminal_status
                 error_category = probe.error_category if probe.error_category != "none" else "runtime_error"
+                if probe.error_message:
+                    turn_errors.append(probe.error_message)
                 if sim_session is not None:
                     sim_session.stop_reason = (
                         error_category if error_category != "none" else probe.terminal_status
@@ -479,6 +514,7 @@ def build_platform_executors(
             cost_usd=agent_cost_usd,
             terminal_status=terminal_status,
             error_category=error_category,
+            errors=turn_errors,
         )
 
     def _score_l2(case: Case, evidence: Evidence) -> list[dict[str, Any]]:

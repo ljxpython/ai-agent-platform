@@ -27,6 +27,7 @@ _KNOWN_METRICS = frozenset(
         "Faithfulness",
         "ContextualRecall",
         "ContextualPrecision",
+        "GEval",
         "ConversationalGEval",
         "KnowledgeRetention",
         "ToolCorrectness",
@@ -61,6 +62,38 @@ _INTERRUPT_KEYS = frozenset(
 _RAG_METRICS = frozenset(
     {"retrieved", "Faithfulness", "ContextualRecall", "ContextualPrecision"}
 )
+_REGEX_SYNTAX_RE = re.compile(
+    r"\[[^\]]*\]|\\[dDwWsSbB]|\\[.+*?()|[\]{}^$]|(?:\]|\))[?*+{]|(?<![\s])[|](?![\s])|^\^|\$$"
+)
+_COMMA_NUMBER_RE = re.compile(r"\b\d{1,3}(?:,\d{3})+\b")
+
+
+def _collect_declared_fixtures(
+    data: dict[str, Any], turns: list[Any], sim: Any
+) -> set[str]:
+    declared: set[str] = set()
+    for container in (
+        data.get("fixture"),
+        (data.get("metadata") or {}).get("fixture")
+        if isinstance(data.get("metadata"), dict)
+        else None,
+    ):
+        if isinstance(container, dict):
+            declared.update(str(k) for k in container)
+    for t in turns:
+        if isinstance(t, dict) and isinstance(t.get("fixture"), dict):
+            declared.update(str(k) for k in t["fixture"])
+    if isinstance(sim, dict):
+        delayed = sim.get("delayed_fixtures")
+        if isinstance(delayed, list):
+            for entry in delayed:
+                if isinstance(entry, dict) and isinstance(entry.get("files"), dict):
+                    declared.update(str(k) for k in entry["files"])
+        elif isinstance(delayed, dict):
+            for files in delayed.values():
+                if isinstance(files, dict):
+                    declared.update(str(k) for k in files)
+    return declared
 
 
 def _allowed_tools_for_graph(graph_id: str) -> set[str]:
@@ -191,6 +224,7 @@ def validate_case_draft(
     exp = data.get("expectations") if isinstance(data.get("expectations"), dict) else {}
     arts = exp.get("artifacts")
     has_non_absent_art = False
+    uploads_overwrite = False
     if isinstance(arts, list):
         for idx, spec in enumerate(arts):
             if not isinstance(spec, dict) or not spec.get("path"):
@@ -201,6 +235,36 @@ def validate_case_draft(
                 errors.append(f"unsupported_artifact_kind:{kind}")
             if kind != "absent":
                 has_non_absent_art = True
+                if (
+                    str(spec.get("path") or "")
+                    .strip()
+                    .startswith("/workspace/uploads/")
+                ):
+                    uploads_overwrite = True
+
+    answer_contains = exp.get("answer_contains")
+    if "answer_contains" in metric_names:
+        if not isinstance(answer_contains, list) or not answer_contains:
+            errors.append("answer_contains_required_when_metric_enabled")
+        else:
+            for idx, phrase in enumerate(answer_contains):
+                if not isinstance(phrase, str) or not phrase.strip():
+                    errors.append(
+                        f"answer_contains_item_must_be_non_empty_string:{idx}"
+                    )
+                    continue
+                if _REGEX_SYNTAX_RE.search(phrase):
+                    errors.append(
+                        f"answer_contains_looks_like_regex:{idx}:{phrase}（评测引擎仅支持标准化字面子串匹配，禁止填写正则；金额请直接写纯数字如 '95800'）"
+                    )
+                elif _COMMA_NUMBER_RE.search(phrase):
+                    warnings.append(
+                        f"answer_contains 第 {idx} 项 '{phrase}' 含千位逗号；建议统一写成无逗号纯数字（引擎也会对数字千位逗号做标准化兼容）。"
+                    )
+    elif isinstance(answer_contains, list) and answer_contains:
+        warnings.append(
+            "expectations 配置了 answer_contains，但 metrics 未勾选 answer_contains，该期望不会生效。"
+        )
 
     tc = (
         exp.get("tool_constraints")
@@ -220,16 +284,37 @@ def validate_case_draft(
         if bad_tools:
             errors.append(f"unknown_tools_for_{graph_id}:{','.join(bad_tools)}")
 
-    declared_fixtures: set[str] = set()
-    if isinstance(data.get("fixture"), dict):
-        declared_fixtures.update(str(k) for k in data["fixture"])
-    for t in turns:
-        if isinstance(t, dict) and isinstance(t.get("fixture"), dict):
-            declared_fixtures.update(str(k) for k in t["fixture"])
-    if isinstance(sim, dict) and isinstance(sim.get("delayed_fixtures"), list):
-        for entry in sim["delayed_fixtures"]:
-            if isinstance(entry, dict) and isinstance(entry.get("files"), dict):
-                declared_fixtures.update(str(k) for k in entry["files"])
+    required_tools = (
+        {str(x) for x in (tc.get("required") or []) if x}
+        if isinstance(tc.get("required"), list)
+        else set()
+    )
+    forbidden_tools = (
+        {str(x) for x in (tc.get("forbidden") or []) if x}
+        if isinstance(tc.get("forbidden"), list)
+        else set()
+    )
+    tool_overlap = sorted(required_tools & forbidden_tools)
+    if tool_overlap:
+        errors.append(
+            f"conflicting_required_and_forbidden_tools:{','.join(tool_overlap)}"
+        )
+
+    req_caps = (
+        {str(c) for c in data.get("required_capabilities") or [] if c}
+        if isinstance(data.get("required_capabilities"), list)
+        else set()
+    )
+    if (
+        "no_write" in metric_names
+        or "no_write" in req_caps
+        or "write_file" in forbidden_tools
+    ) and has_non_absent_art:
+        errors.append(
+            "conflicting_write_restriction_with_artifacts（no_write 或禁用 write_file 时不能同时期望写入物理产物）"
+        )
+
+    declared_fixtures = _collect_declared_fixtures(data, turns, sim)
 
     prompt_text = " ".join(
         [str(t.get("content") or "") for t in turns if isinstance(t, dict)]
@@ -250,6 +335,14 @@ def validate_case_draft(
 
     if declared_fixtures and "protected_unchanged" not in metric_names:
         warnings.append("建议加上 protected_unchanged 保护初始测试夹具不被篡改。")
+    if "protected_unchanged" in metric_names and not declared_fixtures:
+        warnings.append(
+            "勾选了 protected_unchanged，但未声明任何测试夹具（fixture / delayed_fixtures）。"
+        )
+    if uploads_overwrite:
+        warnings.append(
+            "expectations.artifacts 路径位于 /workspace/uploads/，可能与 protected_unchanged 冲突；产出文件建议写到 /workspace/work/。"
+        )
     if has_non_absent_art and "artifact_correct" not in metric_names:
         errors.append("期望了 artifacts 物理产物，必须勾选 artifact_correct。")
     if isinstance(sim, dict) and "ConversationalGEval" not in metric_names:

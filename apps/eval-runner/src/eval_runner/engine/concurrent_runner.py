@@ -142,6 +142,23 @@ class ConcurrentEvalRunner:
                         "judge_cost_usd": judge_cost,
                         "availability": a_usage.get("availability"),
                     }
+                results_payload: dict[str, Any] = {
+                    "metrics": all_metrics,
+                    "loop_signals": evidence.loop_signals,
+                    "final_answer": evidence.final_answer,
+                    "expected_answer": case.expectations.get("expected_answer")
+                    or case.expectations.get("rubric"),
+                    "tool_events": evidence.tool_events,
+                    "artifacts": evidence.artifacts,
+                    "retrieved_contexts": evidence.retrieved_contexts,
+                    "contexts_state": evidence.contexts_state,
+                    "approval_snapshots": evidence.approval_snapshots,
+                    "simulation": (evidence.checks or {}).get("simulation"),
+                    "transcript": (evidence.checks or {}).get("transcript") or evidence.tool_events,
+                    "timing_breakdown": timing_breakdown,
+                }
+                if evidence.errors:
+                    results_payload["error"] = "; ".join(evidence.errors)
                 row = {
                     "case_key": case.case_key,
                     "attempt_idx": attempt_idx,
@@ -159,21 +176,7 @@ class ConcurrentEvalRunner:
                         if evidence.error_category != "none"
                         else ("none" if all_passed else "fail")
                     ),
-                    "results": {
-                        "metrics": all_metrics,
-                        "loop_signals": evidence.loop_signals,
-                        "final_answer": evidence.final_answer,
-                        "expected_answer": case.expectations.get("expected_answer")
-                        or case.expectations.get("rubric"),
-                        "tool_events": evidence.tool_events,
-                        "artifacts": evidence.artifacts,
-                        "retrieved_contexts": evidence.retrieved_contexts,
-                        "contexts_state": evidence.contexts_state,
-                        "approval_snapshots": evidence.approval_snapshots,
-                        "simulation": (evidence.checks or {}).get("simulation"),
-                        "transcript": (evidence.checks or {}).get("transcript") or evidence.tool_events,
-                        "timing_breakdown": timing_breakdown,
-                    },
+                    "results": results_payload,
                 }
                 log_lvl = "INFO" if status == "completed" else ("WARN" if status == "failed" else "ERROR")
                 self.emit_log(

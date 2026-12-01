@@ -198,3 +198,86 @@ def test_dear_artifact_types_errors_and_scope(monkeypatch, tmp_path):
             )
 
     asyncio.run(run())
+
+
+def test_raw_fixture_upload_allows_broken_json_only_when_raw_enabled(
+    monkeypatch, tmp_path
+):
+    import hashlib
+    import time
+
+    import jwt
+
+    from runtime_service.runtime.resolver import runtime_context_hash
+
+    monkeypatch.setenv("PLATFORM_RUNTIME_DELEGATION_SECRET", SECRET)
+    monkeypatch.setenv("PLATFORM_RUNTIME_DELEGATION_ISSUER", "runtime-test")
+    monkeypatch.setenv("PLATFORM_RUNTIME_DELEGATION_AUDIENCE", "runtime-service")
+    monkeypatch.setenv("RUNTIME_WORKSPACE_ROOT", str(tmp_path / "dear"))
+    monkeypatch.setenv("RUNTIME_SHOWCASE_WORKSPACE_ROOT", str(tmp_path / "showcase"))
+
+    now = int(time.time())
+    token = jwt.encode(
+        {
+            "type": "runtime_delegation",
+            "delegation_version": 2,
+            "sub": "user-a",
+            "tenant_id": "tenant-a",
+            "project_id": "project-a",
+            "role": "developer",
+            "permissions": ["runtime.tool.read", "runtime.tool.write"],
+            "policy_version": "policy-1",
+            "allowed_model_ids": ["deepseek:deepseek-chat"],
+            "tool_overrides": {},
+            "tool_policy_version": "test-tools-v2",
+            "iat": now,
+            "exp": now + 60,
+            "iss": "runtime-test",
+            "aud": "runtime-service",
+            "scope": {
+                "tenant_id": "tenant-a",
+                "project_id": "project-a",
+                "thread_id": "thread-json-1",
+                "assistant_id": "dearflow_agent",
+                "operation": "workspace-file-upload",
+            },
+            "context_hash": runtime_context_hash(None),
+        },
+        SECRET,
+        algorithm="HS256",
+    )
+    broken_json = (
+        b'{\n  "app": "eval-studio",\n  "port": 2142,\n  "enabled": true,\n}\n'
+    )
+    digest = hashlib.sha256(broken_json).hexdigest()
+
+    async def run():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={
+                "Authorization": "Bearer " + token,
+                "Content-Type": "application/json",
+            },
+        ) as client:
+            # 1) 常规上传保持严格 JSON 校验（422）
+            strict_res = await client.put(
+                f"/internal/threads/thread-json-1/files/uploads/{digest}",
+                params={"file_name": "broken_config.json"},
+                content=broken_json,
+            )
+            assert strict_res.status_code == 422
+            assert strict_res.json()["detail"]["code"] == "invalid_document"
+
+            # 2) 受控评测 raw=true 允许保持 .json 物理扩展名落盘
+            raw_res = await client.put(
+                f"/internal/threads/thread-json-1/files/uploads/{digest}",
+                params={"file_name": "broken_config.json", "raw": "true"},
+                content=broken_json,
+            )
+            assert raw_res.status_code == 200, raw_res.text
+            payload = raw_res.json()
+            assert payload["path"].endswith(".json")
+            assert payload["file_name"] == "broken_config.json"
+
+    asyncio.run(run())

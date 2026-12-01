@@ -5,6 +5,15 @@
 
 ---
 
+## [坑] 主图 `_finish_collection` 提前释放后台 `auxiliary` 租约引发连续请求 `503 unverifiable`
+
+- **场景：** 主对话或连续评测执行期间，主图结束后在后台异步运行 `auxiliary` 调用（如 `memory_extraction`，通过 `usage_only_config` 复用主图 `RuntimeUsageCallback` 与 `gateway_budget` 守卫）。
+- **错误：** 主图 `on_chain_end(run_id == _root)` 调用 `_finish_collection()` 时遍历 `_gateway_leases` 一律调用 `release()` 删除数据库租约；此时仍在运行且 `amount IS NULL` 的后台模型调用失去租约保护，导致 `ledger.status()` 命中 `l.expires_at IS NULL` 并使后续请求触发 `BUDGET_ACCOUNTING_UNAVAILABLE (503)`。
+- **正确：** `_finish_collection()` 必须跳过仍处于 `outcome == "started"` 且 `scope == "auxiliary"` 的活跃后台调用租约，保留其 `keep_alive` 心跳并交由该调用自身 `_finish_call()` 在写完 `estimated_cost_usd` 后再释放；仅回收主图未收尾的孤儿租约。
+- **日期：** 2026-12-01，用户批准沉淀；证据见 [出题大师与 eval-runner 加固方案](../projects/20261201-eval-copilot-and-runner-hardening/README.md)。
+
+---
+
 ## [坑] 工作记忆/动态目录写进 `system_message` 与无阈值历史裁剪连续击穿 KV Cache 前缀
 
 - **场景：** 为多轮智能体（如 `platform_assistant`、`eval_copilot`、`eval_diagnosis`）接入工作记忆锚点、实时权限目录与 `ToolOutputPruningMiddleware` 防止上下文溢出。

@@ -1154,3 +1154,193 @@ def test_format_actual_output_aggregates_multi_turn_assistant_replies():
     assert "[第 1 轮助手回复]\n全天约 5000-9000 颗" in out
     assert "[第 2 轮助手回复]\n地球约 7.5e18 颗" in out
     assert "[第 3 轮助手回复]\n最后一轮：撒哈拉 920 万平方公里" in out
+
+
+def test_answer_contains_normalizes_thousands_commas_bold_and_fullwidth():
+    case = Case(
+        case_key="df-resil-01",
+        turns=[Turn(role="user", content="计算净营收")],
+        expectations={"answer_contains": ["4.2%", "95800"]},
+        metrics=[MetricSpec(name="answer_contains", threshold=1.0, hard_gate=True)],
+    )
+    ok_ev = Evidence(
+        case_key="df-resil-01",
+        final_answer="经核查退货率为 4.2%，净营收为 **95,800** 元（全角写法：９５，８００）。",
+    )
+    res_ok = evaluate_l1_rules(case, ok_ev)
+    assert res_ok[0].passed is True and res_ok[0].score == 1.0
+
+    bad_ev = Evidence(
+        case_key="df-resil-01",
+        final_answer="退货率 4.2%，净营收 95,801。",
+    )
+    res_bad = evaluate_l1_rules(case, bad_ev)
+    assert res_bad[0].passed is False and res_bad[0].score == 0.0
+
+
+def test_internal_execution_client_retries_503_with_same_idem_and_preserves_error(monkeypatch):
+    from eval_runner.targets.platform_client import InternalExecutionClient
+    import eval_runner.targets.platform_client as pc_mod
+
+    seen_idem: list[str] = []
+    sleeps: list[float] = []
+
+    class _FakeResp:
+        def __init__(self, status_code: int, body: dict | None = None, lines: list[str] | None = None):
+            self.status_code = status_code
+            self._body = body or {}
+            self._lines = lines or []
+            self.headers = {"x-eval-thread-id": "th-retry-1", "x-request-id": "req-xyz"}
+            self.reason_phrase = "Service Unavailable" if status_code == 503 else "Too Many Requests"
+            self.text = json.dumps(self._body)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return self.text.encode()
+
+        def json(self):
+            return self._body
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                import httpx
+
+                req = httpx.Request("POST", "http://127.0.0.1:2142/api/evaluation/internal/execute-turn")
+                raise httpx.HTTPStatusError("err", request=req, response=self)
+
+        def iter_lines(self):
+            return iter(self._lines)
+
+    outcomes = [
+        _FakeResp(503, {"error": {"code": "BUDGET_ACCOUNTING_UNAVAILABLE", "message": "预算账务暂不可核实"}}),
+        _FakeResp(503, {"error": {"code": "BUDGET_ACCOUNTING_UNAVAILABLE", "message": "预算账务暂不可核实"}}),
+        _FakeResp(200, lines=["event: values", 'data: {"messages":[{"role":"assistant","content":"重试成功"}]}', ""]),
+    ]
+
+    class _FakeHttpClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def stream(self, _method, _url, *, content, headers):
+            seen_idem.append(json.loads(content.decode())["idempotency_key"])
+            return outcomes.pop(0)
+
+    monkeypatch.setattr(pc_mod.httpx, "Client", _FakeHttpClient)
+    client = InternalExecutionClient("http://127.0.0.1:2142", "sec", sleep=sleeps.append)
+    tid, probe = client.execute_turn(run_id="run-1", content="hello")
+    assert tid == "th-retry-1"
+    assert probe.terminal_status == "success"
+    assert probe.final_text == "重试成功"
+    assert sleeps == [1.0, 2.0]
+    assert len(set(seen_idem)) == 1
+
+    # 429 预算超限绝不重试，并透传错误正文
+    sleeps.clear()
+    outcomes[:] = [
+        _FakeResp(429, {"error": {"code": "BUDGET_LIMIT_EXCEEDED", "message": "预算已用尽"}}),
+    ]
+    _, probe_429 = client.execute_turn(run_id="run-1", content="hello")
+    assert probe_429.terminal_status == "error"
+    assert sleeps == []
+    assert "[http_429]" in probe_429.error_message
+    assert "BUDGET_LIMIT_EXCEEDED" in probe_429.error_message
+    assert "req-xyz" in probe_429.error_message
+
+
+def test_worker_merges_fixtures_fails_fast_on_setup_error_and_surfaces_error(monkeypatch):
+    from eval_runner import worker as worker_mod
+
+    setup_calls: list[dict] = []
+    exec_calls: list[str] = []
+
+    class _FakeExecClient:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def thread_setup(self, **kwargs):
+            setup_calls.append(kwargs)
+            if "broken_config.json" in (kwargs.get("fixtures") or {}):
+                return {"error": "[http_422] eval_fixture_setup_failed: broken_config.json", "status_code": 422}
+            return {
+                "thread_id": "th-merged-1",
+                "fixture_paths": {"q4.csv": "/workspace/uploads/q4.csv"},
+                "initial_artifacts": {"/workspace/uploads/q4.csv": "id,amount\n1,10\n"},
+            }
+
+        def execute_turn(self, **kwargs):
+            exec_calls.append(kwargs.get("content", ""))
+            return kwargs.get("thread_id"), type(
+                "Probe",
+                (),
+                {
+                    "run_id": None,
+                    "ttft_ms": None,
+                    "first_token_ms": None,
+                    "first_thinking_ms": None,
+                    "first_tool_call_ms": None,
+                    "duration_ms": 420,
+                    "final_text": "",
+                    "terminal_status": "error",
+                    "error_category": "runtime_error",
+                    "error_message": "[http_503] BUDGET_ACCOUNTING_UNAVAILABLE: retry exhausted",
+                    "interrupts": None,
+                },
+            )()
+
+        def thread_evidence(self, **_kwargs):
+            return {"state": {"values": {"messages": []}}, "artifacts": {}, "diagnostics": []}
+
+        def get_thread_usage(self, **_kwargs):
+            return None
+
+    monkeypatch.setattr(worker_mod, "InternalExecutionClient", _FakeExecClient)
+    exec_fn, _ = worker_mod.build_platform_executors(
+        base_url="http://127.0.0.1:2142",
+        internal_secret="sec",
+        run_id="run-1",
+        target_project_id="proj-1",
+    )
+
+    # 1) turns[0].fixture 与 metadata.fixture 合并为单次 thread_setup，且不触发 ensure_workspace=True
+    bad_case = Case(
+        case_key="df-resil-03",
+        turns=[Turn(role="user", content="修 {{broken_config.json}}", fixture={"broken_config.json": "{bad"})],
+        metrics=[MetricSpec(name="completion"), MetricSpec(name="protected_unchanged")],
+    )
+    ev_setup_fail = exec_fn(bad_case, 1)
+    assert len(setup_calls) == 1
+    assert setup_calls[0]["ensure_workspace"] is False
+    assert "broken_config.json" in setup_calls[0]["fixtures"]
+    assert ev_setup_fail.terminal_status == "error"
+    assert "[setup_failed]" in ev_setup_fail.errors[0]
+    assert exec_calls == []
+
+    # 2) execute_turn 报错透传至 ConcurrentEvalRunner results["error"]
+    case_503 = Case(
+        case_key="df-resil-02",
+        turns=[Turn(role="user", content="查 {{q4.csv}}")],
+        metadata={"fixture": {"q4.csv": "id,amount\n1,10\n"}},
+        metrics=[MetricSpec(name="completion")],
+    )
+    runner = ConcurrentEvalRunner(concurrency=1)
+    batch = runner.run_batch(cases=[(case_503, 1)], execute_fn=exec_fn)
+    assert batch["cases"][0]["status"] == "error"
+    assert "BUDGET_ACCOUNTING_UNAVAILABLE" in batch["cases"][0]["results"]["error"]
+
+
+def test_deepeval_metrics_includes_generic_geval():
+    from eval_runner.scorers.deepeval_adapter import DEEPEVAL_METRICS
+
+    assert "GEval" in DEEPEVAL_METRICS
+    assert "ConversationalGEval" in DEEPEVAL_METRICS

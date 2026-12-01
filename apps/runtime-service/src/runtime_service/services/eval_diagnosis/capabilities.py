@@ -5,6 +5,7 @@ from __future__ import annotations
 TOOL_NAMES: tuple[str, ...] = (
     "list_diagnosis_skills",
     "read_diagnosis_skill",
+    "read_case_diagnosis_packet",
     "read_evidence",
     "analyze_run_failures",
     "summarize_group_runs",
@@ -15,4 +16,5 @@ TOOL_NAMES: tuple[str, ...] = (
     "list_suite_run_history",
     "calculate",
     "emit_optimization_plan",
+    "task",
 )

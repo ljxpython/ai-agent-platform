@@ -12,9 +12,13 @@ from langchain.agents.middleware.model_call_limit import (
     ModelCallLimitMiddleware,
     ModelCallLimitState,
 )
+from langchain.agents.middleware.tool_call_limit import (
+    ToolCallLimitMiddleware,
+    ToolCallLimitState,
+)
 from langchain.agents.middleware.types import PrivateStateAttr
 from langchain.agents.structured_output import ToolStrategy
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.channels import UntrackedValue
 from langgraph.config import get_config
 from langgraph.errors import GraphBubbleUp
@@ -33,6 +37,19 @@ WRAPUP_INSTRUCTION = (
     "Do not perform unapproved writes or claim unfinished work is complete."
 )
 
+TOOL_APPROACHING_INSTRUCTION = (
+    "【最高优先级预算提醒：工具调用次数即将见底】\n"
+    "当前运行剩余工具调用额度已不多，禁止继续扩查新用例、禁止无意义的日志翻页或分散多次计算；"
+    "请立即收束调查，必要时一次性整合调用关键工具后，立刻整理并输出完整简体中文结论与优化建议。"
+)
+
+TOOL_WRAPUP_INSTRUCTION = (
+    "【最高优先级强制收尾：工具调用额度已用尽】\n"
+    "本轮已禁用全部工具调用，这是最后一次收尾回复机会。"
+    "严禁输出任何工具调用意图或英文错误借口，必须严格基于对话中已经获取到的真实证据，"
+    "用简体中文输出完整的结论报告、已核实证据锚点与未覆盖边界。"
+)
+
 
 class GraphBudgetState(TypedDict):
     remaining_steps: Annotated[int, PrivateStateAttr, RemainingStepsManager]
@@ -45,6 +62,10 @@ class GraphBudgetState(TypedDict):
 
 
 class ExecutionBudgetState(ModelCallLimitState, GraphBudgetState):
+    pass
+
+
+class ToolBudgetState(ToolCallLimitState, GraphBudgetState):
     pass
 
 
@@ -104,23 +125,23 @@ def emit_budget_notice(notice, runtime, *, writer=None) -> None:
         )
 
 
-def add_wrapup_instruction(request: ModelRequest) -> ModelRequest:
+def add_wrapup_instruction(
+    request: ModelRequest, instruction: str = WRAPUP_INSTRUCTION
+) -> ModelRequest:
     message = request.system_message
     content = message.content if message is not None else ""
     if isinstance(content, list):
         if any(
-            WRAPUP_INSTRUCTION
+            instruction
             in (block if isinstance(block, str) else str(block.get("text", "")))
             for block in content
         ):
             return request
-        content = [*content, {"type": "text", "text": WRAPUP_INSTRUCTION}]
-    elif WRAPUP_INSTRUCTION in content:
+        content = [*content, {"type": "text", "text": instruction}]
+    elif instruction in content:
         return request
     else:
-        content = (
-            f"{content}\n\n{WRAPUP_INSTRUCTION}" if content else WRAPUP_INSTRUCTION
-        )
+        content = f"{content}\n\n{instruction}" if content else instruction
     from langchain_core.messages import SystemMessage
 
     system_message = (
@@ -129,6 +150,47 @@ def add_wrapup_instruction(request: ModelRequest) -> ModelRequest:
         else SystemMessage(content=content)
     )
     return request.override(system_message=system_message)
+
+
+def _collect_budget_notices(
+    state: Mapping[str, Any],
+    runtime,
+    *,
+    entries: tuple[tuple[str, int | None, int], ...],
+    warning_calls: int,
+    unit: str,
+    prefix: str,
+    scope: str,
+    graph_key: str,
+    writer: Callable | None,
+    reached: bool,
+):
+    latches = set(state.get("runtime_budget_latches", ()))
+    notices = []
+    for budget_scope, limit, used in entries:
+        if limit is None:
+            continue
+        remaining = max(0, limit - used)
+        if (reached and used < limit) or (not reached and remaining > warning_calls):
+            continue
+        code = f"{prefix}_{'reached' if reached else 'approaching'}"
+        key = f"{budget_scope}:{code}"
+        notice = build_budget_notice(
+            code=code,
+            budget_scope=budget_scope,
+            unit=unit,
+            scope=scope,
+            graph_key=graph_key,
+            limit=limit,
+            used=used,
+            remaining=remaining,
+        )
+        if key not in latches:
+            emit_budget_notice(notice, runtime, writer=writer)
+            latches.add(key)
+        if notice is not None:
+            notices.append(notice)
+    return latches, notices
 
 
 def disable_tool_calls(request: ModelRequest) -> ModelRequest:
@@ -218,37 +280,21 @@ class ExecutionBudgetMiddleware(ModelCallLimitMiddleware):
         self.wrapup_requested = wrapup_requested
 
     def _model_notices(self, state, runtime, *, reached: bool):
-        latches = set(state.get("runtime_budget_latches", ()))
-        notices = []
-        for budget_scope, limit, used in (
-            ("thread", self.thread_limit, state.get("thread_model_call_count", 0)),
-            ("run", self.run_limit, state.get("run_model_call_count", 0)),
-        ):
-            if limit is None:
-                continue
-            remaining = max(0, limit - used)
-            if (reached and used < limit) or (
-                not reached and remaining > self.warning_calls
-            ):
-                continue
-            code = f"model_call_limit_{'reached' if reached else 'approaching'}"
-            key = f"{budget_scope}:{code}"
-            notice = build_budget_notice(
-                code=code,
-                budget_scope=budget_scope,
-                unit="model_calls",
-                scope=self.scope,
-                graph_key=self.graph_key,
-                limit=limit,
-                used=used,
-                remaining=remaining,
-            )
-            if key not in latches:
-                emit_budget_notice(notice, runtime, writer=self.writer)
-                latches.add(key)
-            if notice is not None:
-                notices.append(notice)
-        return latches, notices
+        return _collect_budget_notices(
+            state,
+            runtime,
+            entries=(
+                ("thread", self.thread_limit, state.get("thread_model_call_count", 0)),
+                ("run", self.run_limit, state.get("run_model_call_count", 0)),
+            ),
+            warning_calls=self.warning_calls,
+            unit="model_calls",
+            prefix="model_call_limit",
+            scope=self.scope,
+            graph_key=self.graph_key,
+            writer=self.writer,
+            reached=reached,
+        )
 
     @hook_config(can_jump_to=["end"])
     def before_model(self, state, runtime):
@@ -353,10 +399,160 @@ class ExecutionBudgetMiddleware(ModelCallLimitMiddleware):
         return update
 
 
+class SoftToolCallBudgetMiddleware(ToolCallLimitMiddleware):
+    """Tool-call budget middleware that warns early and forces a final Chinese delivery turn instead of hard-ending."""
+
+    state_schema = ToolBudgetState  # type: ignore[assignment]
+
+    def __init__(
+        self,
+        *,
+        tool_name: str | None = None,
+        run_limit: int | None = None,
+        thread_limit: int | None = None,
+        warning_calls: int = 5,
+        scope: Literal["primary", "subagent"] = "primary",
+        graph_key: str = "agent",
+        writer: Callable | None = None,
+    ) -> None:
+        super().__init__(
+            tool_name=tool_name,
+            thread_limit=thread_limit,
+            run_limit=run_limit,
+            exit_behavior="continue",
+        )
+        if type(warning_calls) is not int or warning_calls < 0:
+            raise ValueError("budget warning margins must be non-negative integers")
+        self.warning_calls = warning_calls
+        self.scope = scope
+        self.graph_key = graph_key
+        self.writer = writer
+
+    def _tool_entries(
+        self, state: Mapping[str, Any]
+    ) -> tuple[tuple[str, int | None, int], ...]:
+        key = self.tool_name or "__all__"
+        thread_counts = state.get("thread_tool_call_count") or {}
+        run_counts = state.get("run_tool_call_count") or {}
+        return (
+            ("thread", self.thread_limit, int(thread_counts.get(key, 0))),
+            ("run", self.run_limit, int(run_counts.get(key, 0))),
+        )
+
+    def _is_exhausted(self, state: Mapping[str, Any]) -> bool:
+        return any(
+            limit is not None and used >= limit
+            for _, limit, used in self._tool_entries(state)
+        )
+
+    def _is_approaching(self, state: Mapping[str, Any]) -> bool:
+        return any(
+            limit is not None and 0 < limit - used <= self.warning_calls
+            for _, limit, used in self._tool_entries(state)
+        )
+
+    def _tool_notices(self, state: Mapping[str, Any], runtime, *, reached: bool):
+        return _collect_budget_notices(
+            state,
+            runtime,
+            entries=self._tool_entries(state),
+            warning_calls=self.warning_calls,
+            unit="tool_calls",
+            prefix="tool_call_limit",
+            scope=self.scope,
+            graph_key=self.graph_key,
+            writer=self.writer,
+            reached=reached,
+        )
+
+    def before_model(self, state, runtime):
+        if self._is_exhausted(state):
+            latches, _ = self._tool_notices(state, runtime, reached=True)
+            return {"runtime_budget_latches": latches, "runtime_budget_wrapup": True}
+        if self._is_approaching(state):
+            latches, _ = self._tool_notices(state, runtime, reached=False)
+            return {"runtime_budget_latches": latches, "runtime_budget_wrapup": True}
+        return None
+
+    def _delivery_request(self, request: ModelRequest) -> ModelRequest:
+        if self._is_exhausted(request.state):
+            return add_wrapup_instruction(
+                disable_tool_calls(request), TOOL_WRAPUP_INSTRUCTION
+            )
+        if self._is_approaching(request.state):
+            return add_wrapup_instruction(request, TOOL_APPROACHING_INSTRUCTION)
+        if request.state.get("runtime_budget_wrapup"):
+            return add_wrapup_instruction(request)
+        return request
+
+    def wrap_model_call(self, request, handler):
+        return handler(self._delivery_request(request))
+
+    async def awrap_model_call(self, request, handler):
+        return await handler(self._delivery_request(request))
+
+    @hook_config(can_jump_to=["end"])
+    def after_model(self, state, runtime):
+        prior_exhausted = self._is_exhausted(state)
+        last_ai = next(
+            (
+                msg
+                for msg in reversed(state.get("messages", []))
+                if isinstance(msg, AIMessage)
+            ),
+            None,
+        )
+        if (
+            prior_exhausted
+            and last_ai is not None
+            and getattr(last_ai, "tool_calls", None)
+        ):
+            latches, notices = self._tool_notices(state, runtime, reached=True)
+            return {
+                "jump_to": "end",
+                "runtime_budget_latches": latches,
+                "messages": [
+                    AIMessage(
+                        id=last_ai.id,
+                        content="工具调用额度已耗尽；收尾响应仍请求工具，已拒绝执行。本次任务尚未完成。",
+                        additional_kwargs={"runtime_budget_notice": notices[0]}
+                        if notices
+                        else {},
+                    )
+                ],
+            }
+        update = super().after_model(state, runtime)
+        if update is None:
+            return None
+        if update.get("messages"):
+            update["messages"] = [
+                msg.model_copy(
+                    update={
+                        "content": "工具调用已达本轮上限，该次调用未执行；请立即停止扩查并基于已有证据输出最终简体中文总结。"
+                    }
+                )
+                if isinstance(msg, ToolMessage)
+                else msg
+                for msg in update["messages"]
+            ]
+        merged = {**state, **update}
+        if self._is_exhausted(merged) or self._is_approaching(merged):
+            update["runtime_budget_wrapup"] = True
+        return update
+
+    @hook_config(can_jump_to=["end"])
+    async def aafter_model(self, state, runtime):
+        return self.after_model(state, runtime)
+
+
 __all__ = [
     "ExecutionBudgetMiddleware",
     "ExecutionBudgetState",
     "GraphBudgetState",
+    "SoftToolCallBudgetMiddleware",
+    "TOOL_APPROACHING_INSTRUCTION",
+    "TOOL_WRAPUP_INSTRUCTION",
+    "ToolBudgetState",
     "add_wrapup_instruction",
     "build_budget_notice",
     "check_graph_budget",

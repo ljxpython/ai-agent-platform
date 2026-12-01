@@ -96,6 +96,7 @@ def register_auth_context_middleware(app: FastAPI, settings: Settings) -> None:
         ("POST", "/api/evaluation/internal/diagnosis-cluster"),
         ("POST", "/api/evaluation/internal/diagnosis-trace"),
         ("POST", "/api/evaluation/internal/diagnosis-logs"),
+        ("POST", "/api/evaluation/internal/diagnosis-case-packet"),
         ("POST", "/api/evaluation/internal/diagnosis-compare"),
         ("POST", "/api/evaluation/internal/diagnosis-history"),
         ("POST", "/api/evaluation/internal/diagnosis-case-context"),

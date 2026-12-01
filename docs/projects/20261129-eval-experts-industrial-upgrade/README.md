@@ -22,12 +22,14 @@
 - **双专家全面升级**：补齐语言/思考控制、重试与上下文四层防线、`probe` 与执行图 State 对齐、以及 `error_stage` / `safe_error_summary` 联动排障。
 - **前端流式与渲染统一**：复用 `transcript.ts` 消除 `studio.ts` 重复解析逻辑，支持多轮不丢帧、`reasoning` 折叠及 `respondExpertInterrupt` 双专家结构化卡片渲染。
 
-**当前状态：** 已完成（done；Task 1–4 实施、三端自动化单测与构建、以及本地全栈三 Agent `/browser` 端到端实测全部通过；尚未部署生产）。唯一任务进度来源见 [tasks.md](tasks.md)。
+**当前状态：** 部分完成（partial；一期 `Task 1–4` 已完成验收并随主线部署上线；二期「诊断专家预算软收口与取证提效」`Task 5–7` 本地实现及 Runtime `272` 项 / API `24` 项自动化回归已通过，`Task 8` 真实模型全栈/`sshmy1` 复测待授权发布或联调后完成）。唯一任务进度来源见 [tasks.md](tasks.md)。
+
+> **关联排查实战文档**：[AI 评测专家排障实战手册：从前端报错到 Trace、日志与源码契约的四层定位法](../../knowledge/eval-diagnosis-troubleshooting-playbook.md)
 
 ## 文档导航
 
 | 文档 | 用途 |
 |---|---|
-| [plan.md](plan.md) | 架构复用设计、双专家差异化取舍、待确认边界与文件影响清单 |
-| [tasks.md](tasks.md) | 唯一任务清单、验收条件、涉及位置与实施进展 |
+| [plan.md](plan.md) | 架构复用设计、双专家差异化取舍、二期优化方案与待确认边界 |
+| [tasks.md](tasks.md) | 唯一任务清单、验收条件、涉及位置与实施进展（一期 Task 1–4 + 二期 Task 5–8） |
 | [verification.md](verification.md) | 阶段验证计划、跨服务契约与端到端整体验收标准 |

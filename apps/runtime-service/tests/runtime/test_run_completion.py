@@ -85,3 +85,37 @@ def test_projection_is_pure_and_uses_only_final_safe_codes():
 def test_invalid_trusted_callback_claim_rejected(value):
     with pytest.raises(RuntimeAuthError):
         _optional_callback_context({"callback_context": value})
+
+
+def test_finish_collection_preserves_active_auxiliary_budget_lease(monkeypatch):
+    import threading
+    from uuid import uuid4
+
+    from runtime_service.gateway_budget import service as gb_svc
+    from runtime_service.observability.usage import RuntimeUsageCallback
+
+    released: list[str] = []
+    monkeypatch.setattr(gb_svc, "release", lambda _id, cid: released.append(str(cid)))
+
+    cb = object.__new__(RuntimeUsageCallback)
+    cb.identity = {"tenant_id": "t1", "project_id": "p1", "run_id": "r1"}
+    cb.gateway_budget = True
+    cb.token_budget = None
+    aux_stop = threading.Event()
+    primary_stop = threading.Event()
+    aux_id = uuid4()
+    prim_id = uuid4()
+    cb._gateway_leases = {aux_id: aux_stop, prim_id: primary_stop}
+    cb._calls = {
+        aux_id: {"scope": "auxiliary", "outcome": "started"},
+        prim_id: {"scope": "primary", "outcome": "completed"},
+    }
+    cb._write = lambda *_a, **_kw: asyncio.sleep(0)
+
+    asyncio.run(cb._finish_collection(False))
+
+    assert str(prim_id) in released
+    assert str(aux_id) not in released
+    assert primary_stop.is_set() is True
+    assert aux_stop.is_set() is False
+    assert aux_id in cb._gateway_leases

@@ -671,14 +671,19 @@ class LangGraphRuntimeGatewayUpstream:
         content_length: int,
         body: AsyncIterator[bytes],
         file_name: str | None = None,
+        raw: bool = False,
     ) -> dict[str, Any]:
-        params = {"file_name": file_name} if file_name else None
+        params: dict[str, Any] = {}
+        if file_name:
+            params["file_name"] = file_name
+        if raw:
+            params["raw"] = "true"
         return await self._http.upload_file(
             f"/internal/threads/{thread_id}/files/uploads/{sha256}",
             body=body,
             content_type=content_type,
             content_length=content_length,
-            params=params,
+            params=params or None,
         )
 
     async def read_thread_file(

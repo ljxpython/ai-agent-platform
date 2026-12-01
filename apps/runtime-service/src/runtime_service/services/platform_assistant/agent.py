@@ -5,7 +5,7 @@ import json
 import re
 from collections.abc import Mapping
 
-from langchain.agents.middleware import AgentMiddleware, ToolCallLimitMiddleware
+from langchain.agents.middleware import AgentMiddleware
 from langchain_openai import ChatOpenAI
 
 from runtime_service.errors import RuntimeAuthError
@@ -17,6 +17,7 @@ from runtime_service.middlewares import (
     ModelResilienceMiddleware,
     PiiRedactionMiddleware,
     RuntimeConfigMiddleware,
+    SoftToolCallBudgetMiddleware,
     TimeoutWrapupMiddleware,
     TokenBudgetMiddleware,
     ToolOutputPruningMiddleware,
@@ -216,7 +217,9 @@ async def build_agent(config, startup):
         ExecutionBudgetMiddleware(
             run_limit=20, exit_behavior="end", graph_key="platform_assistant"
         ),
-        ToolCallLimitMiddleware(run_limit=30, exit_behavior="error"),
+        SoftToolCallBudgetMiddleware(
+            run_limit=30, warning_calls=5, graph_key="platform_assistant"
+        ),
         TimeoutWrapupMiddleware(budget, graph_key="platform_assistant"),
         *(
             [

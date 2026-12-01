@@ -18,6 +18,7 @@ from runtime_service.services.eval_experts_common import (
     list_bundled_skills,
     read_bundled_skill,
     safe_calculate,
+    safe_calculate_batch,
 )
 from runtime_service.services.eval_experts_common import (
     safe_eval_internal_post as _common_safe_eval_internal_post,
@@ -69,6 +70,24 @@ def make_tools(facts: Any):
     def read_diagnosis_skill(topic: str) -> str:
         """按主题读取诊断与 Agent 优化指南（如 trace-and-log-analysis、prompt-and-instruction-tuning、tool-and-execution-hardening、rag-data-and-retrieval-tuning、latency-cost-and-model-routing）。"""
         return read_diagnosis_skill_content(topic)
+
+    @tool
+    def read_case_diagnosis_packet(
+        run_id: str,
+        case_key: str,
+        attempt_idx: int = 1,
+    ) -> dict[str, Any]:
+        """一次性读取单个评测用例的精炼业务全貌包（CaseDiagnosisPacket）：包含考题标尺与完整裁判 reason、去噪截断的多轮对话与工具轨迹、前置抽取的 429/503/超时高危异常日志与 4 项紧凑指标（不含万字 waterfall 与 200 OK 心跳噪声）。"""
+        return safe_eval_internal_post(
+            "diagnosis-case-packet",
+            "/api/evaluation/internal/diagnosis-case-packet",
+            {
+                "project_id": project_id,
+                "run_id": run_id,
+                "case_key": case_key,
+                "attempt_idx": attempt_idx,
+            },
+        )
 
     @tool
     def read_evidence(
@@ -211,8 +230,13 @@ def make_tools(facts: Any):
         )
 
     @tool
-    def calculate(expression: str) -> str:
-        """安全数学计算器：用于精确核算退化幅度、Token 降幅、缓存命中率或耗时占比，严禁心算。"""
+    def calculate(
+        expression: str = "",
+        expressions: list[str] | None = None,
+    ) -> str | dict[str, Any]:
+        """安全数学计算器：支持单条 `expression` 或批量 `expressions` 列表（一次算完多个退化幅度/百分比/均值，严禁拆多次调用），严禁心算。"""
+        if expressions:
+            return {"results": safe_calculate_batch(expressions)}
         return safe_calculate(expression)
 
     @tool
@@ -249,6 +273,7 @@ def make_tools(facts: Any):
     tools = [
         list_diagnosis_skills,
         read_diagnosis_skill,
+        read_case_diagnosis_packet,
         read_evidence,
         analyze_run_failures,
         summarize_group_runs,
@@ -263,3 +288,13 @@ def make_tools(facts: Any):
     for item in tools:
         item.handle_tool_error = True
     return tools
+
+
+CASE_AUDITOR_TOOL_NAMES: frozenset[str] = frozenset(
+    {"read_case_diagnosis_packet", "fetch_cleaned_agent_trace"}
+)
+
+
+def make_case_auditor_tools(facts: Any):
+    """Build strictly isolated single-case read-only tools for the case_auditor subagent."""
+    return [t for t in make_tools(facts) if t.name in CASE_AUDITOR_TOOL_NAMES]

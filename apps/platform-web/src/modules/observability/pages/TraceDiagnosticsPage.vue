@@ -59,6 +59,8 @@ const activeTraceId = computed(
 
 // 视图 Tab 切换：native（极速大厂时间轴） / grafana（Explore 深度透视）
 const currentTab = ref<ViewTab>("native");
+const lookbackHours = ref<1 | 6 | 24>(6);
+const LOOKBACK_OPTIONS: readonly (1 | 6 | 24)[] = [1, 6, 24];
 
 const loading = ref(false);
 const traceData = ref<TraceLogsData | null>(null);
@@ -97,7 +99,7 @@ const exploreEmbedUrl = computed(() => {
   const exploreParam = JSON.stringify({
     datasource: "Loki",
     queries: [{ refId: "A", expr: logExpr }],
-    range: { from: "now-6h", to: "now" },
+    range: { from: `now-${lookbackHours.value}h`, to: "now" },
   });
   const theme = themeStore.mode === "dark" ? "dark" : "light";
   return `${grafanaOrigin.value}/explore?orgId=1&kiosk=1&theme=${theme}&left=${encodeURIComponent(exploreParam)}`;
@@ -110,7 +112,7 @@ const exploreExternalUrl = computed(() => {
   const exploreParam = JSON.stringify({
     datasource: "Loki",
     queries: [{ refId: "A", expr: logExpr }],
-    range: { from: "now-6h", to: "now" },
+    range: { from: `now-${lookbackHours.value}h`, to: "now" },
   });
   return `${grafanaOrigin.value}/explore?orgId=1&left=${encodeURIComponent(exploreParam)}`;
 });
@@ -223,7 +225,10 @@ async function fetchTraceLogs(traceId: string) {
   try {
     const res = await platformHttpClient.get<TraceLogsData>(
       `/api/v1/observability/traces/${encodeURIComponent(traceId)}/logs`,
-      { headers },
+      {
+        headers,
+        params: { hours: lookbackHours.value },
+      },
     );
     traceData.value = res.data;
   } catch (err: unknown) {
@@ -253,6 +258,15 @@ function handleSearchTrace() {
       traceId: trimmed || undefined,
     },
   });
+}
+
+function selectLookbackHours(hours: 1 | 6 | 24) {
+  if (lookbackHours.value === hours) return;
+  lookbackHours.value = hours;
+  if (activeTraceId.value) {
+    void fetchTraceLogs(activeTraceId.value);
+  }
+  if (currentTab.value === "grafana") resetIframe();
 }
 
 function handleClearTrace() {
@@ -474,7 +488,27 @@ onUnmounted(() => {
       </div>
 
       <!-- 视角切换 Tab 切换器（双剑合璧） -->
-      <div class="flex items-center gap-2 self-start sm:self-auto">
+      <div class="flex items-center gap-2 flex-wrap self-start sm:self-auto">
+        <div
+          class="inline-flex p-0.5 bg-white/80 dark:bg-dark-900/80 border border-gray-200 dark:border-dark-700 rounded-lg shadow-2xs"
+          role="group"
+          aria-label="日志回溯时间范围"
+        >
+          <button
+            v-for="h in LOOKBACK_OPTIONS"
+            :key="h"
+            type="button"
+            class="px-2 py-1 text-xs font-medium rounded-md transition-all"
+            :class="
+              lookbackHours === h
+                ? 'bg-sky-100 dark:bg-sky-900/60 text-sky-700 dark:text-sky-300 font-semibold'
+                : 'text-gray-500 dark:text-dark-400 hover:text-gray-800 dark:hover:text-white'
+            "
+            @click="selectLookbackHours(h)"
+          >
+            {{ h }}h
+          </button>
+        </div>
         <div
           class="inline-flex p-0.5 bg-white/80 dark:bg-dark-900/80 border border-gray-200 dark:border-dark-700 rounded-lg shadow-2xs"
         >

@@ -7,6 +7,7 @@ import io
 import json
 import re
 import string
+import unicodedata
 from typing import Any
 
 from eval_runner.domain.contracts import Case, Evidence, MetricResult, MetricSpec
@@ -14,6 +15,18 @@ from eval_runner.domain.contracts import Case, Evidence, MetricResult, MetricSpe
 _EVIDENCE_GATED_RULES = frozenset(
     {"no_write", "tool_budget", "tool_constraints", "clarification_requested", "retrieved"}
 )
+_BOLD_MD_RE = re.compile(r"\*{2,}([^*\n]+?)\*{2,}|_{2,}([^_\n]+?)_{2,}")
+_THOUSANDS_COMMA_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
+
+
+def normalize_answer_text(text: str) -> str:
+    """Apply controlled normalization for literal answer checks (half-width, bold markers, numeric thousands commas)."""
+    normalized = unicodedata.normalize("NFKC", str(text or ""))
+    normalized = _BOLD_MD_RE.sub(
+        lambda m: m.group(1) if m.group(1) is not None else (m.group(2) or ""),
+        normalized,
+    )
+    return _THOUSANDS_COMMA_RE.sub("", normalized)
 
 
 def _is_subset(expected: Any, actual: Any) -> bool:
@@ -276,7 +289,13 @@ def evaluate_l1_rules(case: Case, evidence: Evidence) -> list[MetricResult]:
             )
         elif name == "answer_contains":
             phrases = exp.get("answer_contains") or []
-            missing = [p for p in phrases if p not in evidence.final_answer]
+            norm_answer = normalize_answer_text(evidence.final_answer)
+            missing = [
+                p
+                for p in phrases
+                if str(p) not in evidence.final_answer
+                and normalize_answer_text(str(p)) not in norm_answer
+            ]
             ok = not missing
             results.append(
                 MetricResult(

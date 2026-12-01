@@ -17,6 +17,7 @@ DEEPEVAL_METRICS = {
     "BusinessFacts",
     "EvidenceBoundary",
     "RecommendationGrounding",
+    "GEval",
     "ConversationalGEval",
     "KnowledgeRetention",
     "StepEfficiency",
@@ -118,7 +119,9 @@ def _build_criteria(
     if spec_name in {"ToolCorrectness", "ArgumentCorrectness", "StepEfficiency"}:
         executed_count = sum(1 for e in evidence.tool_events if e.get("status") == "executed")
         parts.append(f"真实工具执行总次数={executed_count}，工具序列：\n{_format_tool_trace(evidence)}")
-    if spec_name in {"ConversationalGEval", "KnowledgeRetention"}:
+    if spec_name in {"ConversationalGEval", "KnowledgeRetention"} or (
+        spec_name == "GEval" and case.simulation is not None
+    ):
         tr = _format_transcript(evidence)
         if tr:
             parts.append(f"完整多轮对话与中断轨迹：\n{tr}")

@@ -167,6 +167,77 @@ def test_copilot_validates_l2_anti_bias_metric_params():
     assert "too_many_few_shot_examples:BusinessFacts:max_3" in too_many["errors"]
 
 
+def test_copilot_validates_answer_contains_metadata_fixture_and_conflicts():
+    # 1) answer_contains 必须非空且禁止正则元字符
+    missing_ac = validate_case_draft(
+        {
+            "case_key": "COP-AC-EMPTY",
+            "turns": [{"role": "user", "content": "计算总额"}],
+            "metrics": ["completion", "answer_contains"],
+        }
+    )
+    assert missing_ac["valid"] is False
+    assert "answer_contains_required_when_metric_enabled" in missing_ac["errors"]
+
+    regex_ac = validate_case_draft(
+        {
+            "case_key": "COP-AC-REGEX",
+            "turns": [{"role": "user", "content": "计算净营收"}],
+            "expectations": {"answer_contains": ["4.2%", "95[,]?800"]},
+            "metrics": ["completion", "answer_contains"],
+        }
+    )
+    assert regex_ac["valid"] is False
+    assert any(
+        "answer_contains_looks_like_regex:1:95[,]?800" in e for e in regex_ac["errors"]
+    )
+
+    # 2) metadata.fixture 与 dict 形式 delayed_fixtures 不误报未声明占位符
+    legacy_fixture = validate_case_draft(
+        {
+            "case_key": "df-resil-01",
+            "turns": [
+                {"role": "user", "content": "核查 {{metrics_2026.json}} 并输出 95800"}
+            ],
+            "expectations": {"answer_contains": ["4.2%", "95800"]},
+            "metrics": ["completion", "answer_contains", "protected_unchanged"],
+            "metadata": {"fixture": {"metrics_2026.json": "{}"}},
+        }
+    )
+    assert legacy_fixture == {"valid": True, "errors": []}
+
+    # 3) 语义互斥与上传路径覆写检查
+    conflict = validate_case_draft(
+        {
+            "case_key": "COP-CONFLICT-1",
+            "required_capabilities": ["no_write"],
+            "turns": [{"role": "user", "content": "修复配置"}],
+            "expectations": {
+                "artifacts": [
+                    {
+                        "path": "/workspace/uploads/config.json",
+                        "kind": "json_subset",
+                        "expected": {"ok": True},
+                    }
+                ],
+                "tool_constraints": {
+                    "required": ["read_file"],
+                    "forbidden": ["read_file", "write_file"],
+                },
+            },
+            "metrics": ["completion", "artifact_correct", "protected_unchanged"],
+        }
+    )
+    assert conflict["valid"] is False
+    assert "conflicting_required_and_forbidden_tools:read_file" in conflict["errors"]
+    assert any(
+        "conflicting_write_restriction_with_artifacts" in e for e in conflict["errors"]
+    )
+    warnings_joined = " ".join(conflict.get("warnings") or [])
+    assert "未声明任何测试夹具" in warnings_joined
+    assert "/workspace/uploads/" in warnings_joined
+
+
 def test_copilot_session_to_case_skill_and_snapshot_tool(monkeypatch):
     from types import SimpleNamespace as NS
 
@@ -212,6 +283,15 @@ def test_copilot_session_to_case_skill_and_snapshot_tool(monkeypatch):
         },
     }
     assert res["snapshots"][0]["thread_id"] == "th-123"
+    assert tools["calculate"].invoke({"expression": "10 + 5"}) == "15.0"
+    batch_calc = tools["calculate"].invoke({"expressions": ["10 + 5", "100 / 4"]})
+    assert batch_calc["results"] == [
+        {"expression": "10 + 5", "result": "15.0"},
+        {"expression": "100 / 4", "result": "25.0"},
+    ]
+    assert str(tools["calculate"].invoke({"expression": "bad_expr"})).startswith(
+        "calculate_error:"
+    )
 
 
 def test_copilot_probe_uses_delta_channel_and_authoritative_capabilities():
@@ -324,6 +404,14 @@ def test_copilot_enables_pro_reasoning_and_industrial_middlewares(monkeypatch):
     assert "ToolOutputPruningMiddleware" in names
     assert "RuntimeModelRetryMiddleware" in names
     assert "HumanInTheLoopMiddleware" in names
+    assert "ToolCallLimitMiddleware" not in names
+    tool_budget = next(
+        m
+        for m in captured["middleware"]
+        if type(m).__name__ == "SoftToolCallBudgetMiddleware"
+    )
+    assert tool_budget.run_limit == 48
+    assert tool_budget.warning_calls == 6
     resilience = next(
         m
         for m in captured["middleware"]

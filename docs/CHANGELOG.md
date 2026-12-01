@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 升级 AI 诊断专家（`eval_diagnosis`）精确供数与自适应多智能体架构（本地已完成，待真模型联调实测）：新增统一业务全貌包接口 `POST /api/evaluation/internal/diagnosis-case-packet`（`read_case_diagnosis_packet`），一次性提供考题标尺与完整裁判 `reason`、去噪脱敏与头尾+异常行保留的多轮对话轨迹、前置提取的 `429`/`503`/超时高危异常（彻底剥离内网 `GET /threads/... 200 OK` 轮询心跳）及 4 项紧凑运行摘要；下沉公共 `DelegationConcurrencyMiddleware(max_concurrent=3)` 并构建物理隔离的 `flash` 单题侦探子智能体 `case_auditor`，实现 `<=2` 题直通、`3~6` 题全覆盖分批并行与 `>6` 题分桶抽样（封顶 6 题）及前端抽屉实时并行剖析进度展示。
+
 - 优化平台助手（`platform_assistant`）与评测双专家（`eval_copilot` / `eval_diagnosis`）的上下文前缀稳定性（KV Cache 命中保障）：将每轮更新的工作记忆锚点与权限目录移出 `system_message` 改为临近最新用户消息前临时注入、冻结同轮工具循环前缀并消除首轮冗余前缀，同时为历史工具输出裁剪增加基于窗口容量的触发阈值，避免常规多轮会话与长工具链中反复击穿前缀缓存。
 
 - AI 出题专家（`eval_copilot`）与 AI 诊断专家（`eval_diagnosis`）工业级改造完成（本地全栈三 Agent `/browser` 实测通过，待部署）：统一沉淀共享无磁盘摘要、可配置领域工作记忆与评测内部客户端基础设施；完成 `eval_copilot` 六模块拆解与 `graph_tools()` 动态工具权威校验；双专家开启深度思考模式（`pro`）、单模型韧性重试、四层上下文防溢出自愈、简体中文约束与 `error_stage`/`safe_error_summary` 联动，并为 `eval_diagnosis` 增加并行抽样与收敛预算门禁防止长流超时；前端抽取共享 `ReasoningCollapse.vue` 折叠思考过程，修复 `studio.ts`/`usePlatformAssistantSession.ts` 中 LangChain `content-block-finish` 导致的文本重复累加与 `values` 跨轮覆盖及 `respondExpertInterrupt` 结构化方案卡漏解析缺陷。
@@ -24,6 +26,10 @@
 - 复杂评测分批读取Trace并按需展示原文，重型任务限制内存并检查主机余量，日志保留正文关联；已合main并完成两小时稳定性及联合验收。正式EvalFlow已加载，Runtime内部状态引用在独立环境验证，正式Agent未重载该采集改动。
 
 ### Fixed
+
+- 加固 AI 出题大师与独立评测执行断言全链路（本地已完成，待部署）：为 `eval_copilot` 的 `validate_case_draft` 补齐 `answer_contains` 非空与正则写法拦截、兼容 `metadata.fixture` 与语义互斥检验，并升级前端 `parseCandidateCases` 为词法状态机防止内嵌代码块时卡片丢失；升级 `eval-runner` 的 `answer_contains` 支持加粗/全角/数字千位逗号轻标准化与 Turn 0 夹具统一归集；为内部评测夹具新增受控 `raw=true` 上传通道防止刻意损坏的 `.json` 触发 `422` 并取消 `internal/thread-setup` 静默吞错；为 `execute-turn` 补齐同幂等键 `503` 有界退避重试（绝不重试 `429`）与完整错误正文透传；同时修复后台异步 `memory_extraction` 调用租约在主图结束时被 `_finish_collection` 提前清除导致连续评测间歇误报 `503 BUDGET_ACCOUNTING_UNAVAILABLE` 的深层竞态。
+
+- 修复 AI 诊断专家（`eval_diagnosis`）、AI 出题专家（`eval_copilot`）与平台内置助手（`platform_assistant`）因工具调用触及上限而被硬截断或抛错中断的问题（已全量部署 `sshmy1`）：全部接入可预警并强制禁工具收尾输出简体中文总结的软预算机制，同时为评测双专家补齐批量数学计算、全局失败聚类原因摘要与紧凑日志/Trace 清洗；同步为「链路诊断中心」极速时间轴新增 `1h / 6h / 24h`（默认 `6h`）时间回溯窗口切换。
 
 - 修复非 HTTPS 访问环境下聊天顶栏 Thread ID、轨迹 Trace ID 与诊断复制按钮静默失效的问题（降级兼容浏览器剪贴板写入），并在用量与成本面板顶部补充完整 Run ID 一键复制按钮；修复平台助手在收到非完整 36 位 UUID 参数时工具未捕获 `ValueError` 导致运行中断的缺陷（前端及 Thread 检索能力已部署，详情见项目记录）。
 

@@ -24,8 +24,11 @@ from langgraph.managed.is_last_step import RemainingStepsManager
 from support import BindableFakeMessagesChatModel
 
 from runtime_service.middlewares.execution_budget import (
+    TOOL_APPROACHING_INSTRUCTION,
+    TOOL_WRAPUP_INSTRUCTION,
     WRAPUP_INSTRUCTION,
     ExecutionBudgetMiddleware,
+    SoftToolCallBudgetMiddleware,
 )
 
 
@@ -522,3 +525,131 @@ def test_notification_control_flow_is_not_swallowed(monkeypatch):
                 writer=interrupted_writer,
             )
         assert error.value is original
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_soft_tool_call_budget_warns_disables_tools_and_delivers_wrapup(asynchronous):
+    notices: list[dict] = []
+    prompts: list[str | None] = []
+    tool_bindings: list[list[str]] = []
+    ran: list[str] = []
+
+    @tool
+    def probe(step: str) -> str:
+        """Probe step."""
+        ran.append(step)
+        return f"ok:{step}"
+
+    class Capture(AgentMiddleware):
+        def wrap_model_call(self, request, handler):
+            prompts.append(
+                request.system_message.content if request.system_message else None
+            )
+            tool_bindings.append([getattr(t, "name", str(t)) for t in request.tools])
+            return handler(request)
+
+        async def awrap_model_call(self, request, handler):
+            prompts.append(
+                request.system_message.content if request.system_message else None
+            )
+            tool_bindings.append([getattr(t, "name", str(t)) for t in request.tools])
+            return await handler(request)
+
+    model = BindableFakeMessagesChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "probe", "args": {"step": "1"}, "id": "t1"},
+                    {"name": "probe", "args": {"step": "2"}, "id": "t2"},
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "probe", "args": {"step": "3"}, "id": "t3"},
+                    {"name": "probe", "args": {"step": "4"}, "id": "t4"},
+                ],
+            ),
+            AIMessage(content="综合既有证据完成简体中文结论报告。"),
+        ]
+    )
+    graph = create_agent(
+        model,
+        tools=[probe],
+        middleware=[
+            ExecutionBudgetMiddleware(
+                run_limit=12, warning_calls=3, writer=notices.append
+            ),
+            SoftToolCallBudgetMiddleware(
+                run_limit=3, warning_calls=2, writer=notices.append
+            ),
+            Capture(),
+        ],
+    )
+    config = {"recursion_limit": 100, "metadata": {"run_id": "soft-tool-1"}}
+    result = (
+        asyncio.run(graph.ainvoke({"messages": [("user", "排查")]}, config))
+        if asynchronous
+        else graph.invoke({"messages": [("user", "排查")]}, config)
+    )
+    assert "简体中文结论报告" in result["messages"][-1].content
+    assert "Tool call limit reached" not in result["messages"][-1].content
+    assert len(ran) == 3
+    assert [n["code"] for n in notices] == [
+        "tool_call_limit_approaching",
+        "tool_call_limit_reached",
+    ]
+    assert prompts[0] is None
+    assert TOOL_APPROACHING_INSTRUCTION in (prompts[1] or "")
+    assert TOOL_WRAPUP_INSTRUCTION in (prompts[2] or "")
+    assert tool_bindings[0] == ["probe"]
+    assert tool_bindings[1] == ["probe"]
+    assert tool_bindings[2] == []
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_soft_tool_call_budget_rejects_stubborn_tool_call_after_exhaustion(
+    asynchronous,
+):
+    executed: list[str] = []
+    notices: list[dict] = []
+
+    @tool
+    def probe(step: str) -> str:
+        """Probe step."""
+        executed.append(step)
+        return step
+
+    model = BindableFakeMessagesChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "probe", "args": {"step": "1"}, "id": "t1"}],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "probe", "args": {"step": "2"}, "id": "t2"}],
+            ),
+        ]
+    )
+    graph = create_agent(
+        model,
+        tools=[probe],
+        middleware=[
+            SoftToolCallBudgetMiddleware(
+                run_limit=1, warning_calls=1, writer=notices.append
+            )
+        ],
+    )
+    config = {"recursion_limit": 100, "metadata": {"run_id": "soft-tool-stubborn"}}
+    result = (
+        asyncio.run(graph.ainvoke({"messages": [("user", "排查")]}, config))
+        if asynchronous
+        else graph.invoke({"messages": [("user", "排查")]}, config)
+    )
+    assert executed == ["1"]
+    assert "工具调用额度已耗尽" in result["messages"][-1].content
+    assert (
+        result["messages"][-1].additional_kwargs["runtime_budget_notice"] == notices[-1]
+    )

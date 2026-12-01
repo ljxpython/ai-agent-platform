@@ -42,13 +42,25 @@ def open_pdf(data: bytes) -> fitz.Document:
         raise DocumentError("damaged_pdf", 422) from None
 
 
-def validate_document(data: bytes, mime: str) -> None:
+def validate_document(data: bytes, mime: str, *, raw: bool = False) -> None:
     if not data:
         raise DocumentError("empty_file", 415)
     if len(data) > MAX_FILE_BYTES:
         raise DocumentError("file_too_large", 413)
     if mime not in MIME_EXT:
         raise DocumentError("unsupported_file_type", 415)
+    if raw:
+        # 评测夹具等受控内部通道仅校验基础编码安全性，允许刻意损坏的结构体（如坏 JSON）原样落盘。
+        if mime == "application/json" or mime.startswith("text/"):
+            try:
+                text = data.decode("utf-8-sig")
+                if "\x00" in text:
+                    raise ValueError
+            except UnicodeError:
+                raise DocumentError("invalid_document", 422) from None
+            except ValueError:
+                raise DocumentError("invalid_document", 422) from None
+        return
     from runtime_service.workspace.document_reader import OFFICE_MIMES, validate_office
 
     if mime in OFFICE_MIMES:
@@ -128,7 +140,13 @@ class DocumentWorkspace:
         )
 
     def put(
-        self, data: bytes, digest: str, mime: str, name: str | None = None
+        self,
+        data: bytes,
+        digest: str,
+        mime: str,
+        name: str | None = None,
+        *,
+        raw: bool = False,
     ) -> FileRef:
         from runtime_service.workspace.target import RemoteWorkspace
 
@@ -139,7 +157,7 @@ class DocumentWorkspace:
         ext = MIME_EXT.get(mime)
         if ext is None:
             raise DocumentError("unsupported_file_type", 415)
-        validate_document(data, mime)
+        validate_document(data, mime, raw=raw)
         filename = f"{digest}.{ext}"
         try:
             ref = validate_file_ref(

@@ -79,7 +79,27 @@ def _extract_diagnosis_tool_fact(
                     facts, f"已输出优化方案: {compact_text(title, 60)}", limit=6
                 )
 
-    if tool_name == "fetch_cleaned_agent_trace":
+    if tool_name == "read_case_diagnosis_packet":
+        rubric = payload.get("eval_rubric")
+        if isinstance(rubric, Mapping):
+            ck = str(rubric.get("case_key") or "").strip()
+            if ck:
+                append_unique(pinned.setdefault("case_key", []), ck, limit=6)
+        infra = payload.get("infra_and_error_signals")
+        if isinstance(infra, Mapping) and infra.get("has_infra_anomaly"):
+            case_err = str(infra.get("case_error") or "").strip()
+            m_errs = infra.get("model_errors")
+            err_hint = case_err or (
+                str(m_errs[0])
+                if isinstance(m_errs, list) and m_errs
+                else "infra_anomaly"
+            )
+            append_unique(
+                facts,
+                f"诊断包异常[{rubric.get('case_key') if isinstance(rubric, Mapping) else '?'}]: {compact_text(err_hint, 70)}",
+                limit=6,
+            )
+    elif tool_name == "fetch_cleaned_agent_trace":
         diag = payload.get("runtime_diagnostics")
         if isinstance(diag, Mapping):
             model_errors = diag.get("model_errors")

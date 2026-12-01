@@ -22,6 +22,7 @@ class SseProbeResult:
     first_token_ms: int | None = None
     first_thinking_ms: int | None = None
     first_tool_call_ms: int | None = None
+    error_message: str = ""
 
 
 def normalize_interrupts(raw: Any) -> list[dict[str, Any]]:
@@ -199,6 +200,7 @@ def probe_sse_stream(
     first_token_ms: int | None = None
     first_thinking_ms: int | None = None
     first_tool_call_ms: int | None = None
+    error_message: str = ""
     first_event_ms: int | None = None
     final_text = ""
     terminal_status = "success"
@@ -244,6 +246,12 @@ def probe_sse_stream(
             continue
         if method == "error":
             terminal_status = "error"
+            if isinstance(payload, dict):
+                err_code = str(payload.get("code") or payload.get("error") or "").strip()
+                err_msg = str(payload.get("message") or payload.get("detail") or "").strip()
+                joined = f"{err_code}: {err_msg}" if (err_code and err_msg) else (err_msg or err_code)
+                if joined and not error_message:
+                    error_message = joined
             continue
         if isinstance(payload, dict) and payload.get("__interrupt__"):
             normalized = normalize_interrupts(payload["__interrupt__"])
@@ -308,4 +316,5 @@ def probe_sse_stream(
         first_token_ms=first_token_ms,
         first_thinking_ms=first_thinking_ms,
         first_tool_call_ms=first_tool_call_ms,
+        error_message=error_message,
     )
