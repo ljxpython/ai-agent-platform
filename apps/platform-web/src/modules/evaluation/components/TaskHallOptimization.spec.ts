@@ -608,6 +608,22 @@ describe("Task Hall Optimization Components", () => {
         },
       },
     };
+    const partialWithErrorRun: EvalRunItem = {
+      ...historyRun1,
+      id: "run-partial-with-error",
+      status: "failed",
+      created_at: "2026-11-28T00:30:00Z",
+      summary_metrics: {
+        overall_score: 0.89,
+        progress: {
+          total: 38,
+          active_total: 38,
+          completed: 33,
+          failed: 3,
+          error: 2,
+        },
+      },
+    };
     const infraErrorRun: EvalRunItem = {
       ...historyRun1,
       id: "run-infra-error",
@@ -628,7 +644,12 @@ describe("Task Hall Optimization Components", () => {
 
     const wrapper = mount(RunResultsPanel, {
       props: {
-        runs: [historyRun2, partialFailedRun, infraErrorRun],
+        runs: [
+          historyRun2,
+          partialFailedRun,
+          partialWithErrorRun,
+          infraErrorRun,
+        ],
         suites: mockSuites,
         activeRun: null,
         runCases: [],
@@ -637,12 +658,17 @@ describe("Task Hall Optimization Components", () => {
     });
 
     const pills = wrapper.findAll("[data-tone]");
-    const partialPill = pills.find((p) => p.text().includes("部分未达标"));
+    const partialPill = pills.find((p) =>
+      p.text().includes("部分未达标 (2/3 通过)"),
+    );
+    const partialWithErrorPill = pills.find((p) =>
+      p.text().includes("部分未达标 (33/38 通过 · 2 故障)"),
+    );
     const errorPill = pills.find((p) => p.text().includes("执行异常"));
     const successPill = pills.find((p) => p.text().includes("全部达标"));
 
-    expect(partialPill?.text()).toContain("部分未达标 (2/3 通过)");
     expect(partialPill?.attributes("data-tone")).toBe("warning");
+    expect(partialWithErrorPill?.attributes("data-tone")).toBe("warning");
     expect(errorPill?.attributes("data-tone")).toBe("danger");
     expect(successPill?.attributes("data-tone")).toBe("success");
   });

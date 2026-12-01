@@ -34,19 +34,19 @@ export function resolveRunStatusDisplay(
   if (status === "failed") {
     const summary = (run.summary_metrics ?? {}) as Record<string, any>;
     const progress = (summary.progress ?? {}) as Record<string, any>;
-    const hasInfraError =
-      Boolean(summary.error) || Number(progress.error ?? 0) > 0;
-    if (hasInfraError) {
-      return { tone: "danger", label: "执行异常" };
-    }
     const completed = Number(progress.completed ?? 0);
+    const errorCount = Number(progress.error ?? 0);
     const activeTotal = Number(
       progress.active_total ?? progress.total ?? summary.total_cases ?? 0,
     );
+    if (Boolean(summary.error) || (completed === 0 && errorCount > 0)) {
+      return { tone: "danger", label: "执行异常" };
+    }
     if (completed > 0 && activeTotal > 0) {
+      const suffix = errorCount > 0 ? ` · ${errorCount} 故障` : "";
       return {
         tone: "warning",
-        label: `部分未达标 (${completed}/${activeTotal} 通过)`,
+        label: `部分未达标 (${completed}/${activeTotal} 通过${suffix})`,
       };
     }
     return { tone: "warning", label: "未达标" };
