@@ -175,7 +175,6 @@ watch(
     }
     if (!options.some((a) => a.value === agentId.value)) {
       agentId.value = pickDefaultAgentId();
-      if (props.show) triggerReadiness();
     }
   },
 );

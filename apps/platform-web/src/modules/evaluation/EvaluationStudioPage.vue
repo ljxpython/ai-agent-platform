@@ -147,13 +147,21 @@ onBeforeUnmount(() => {
   if (pollTimer) clearInterval(pollTimer);
 });
 
+let targetOptionsSeq = 0;
+
 async function loadTargetOptions(targetPid: string) {
   if (!targetPid) return;
+  const seq = ++targetOptionsSeq;
+  // 切换目标项目时立即清空旧项目 Agent 与就绪度状态，防止抢跑校验旧 Agent
+  agentOptions.value = [];
+  studio.readiness.value = null;
+  studio.readinessError.value = "";
   try {
     const [agentPage, modelsRes] = await Promise.all([
       listAgents(targetPid, { limit: 100 }),
       listRuntimeModels(targetPid),
     ]);
+    if (seq !== targetOptionsSeq) return;
     agentOptions.value = (agentPage.items ?? []).map((a) => ({
       label: `${a.name} (${a.graph_id})`,
       value: a.id,

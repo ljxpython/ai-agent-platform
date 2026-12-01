@@ -308,5 +308,69 @@ describe("Selective Evaluation Components", () => {
         (checks[checks.length - 1][0] as { agent_id: string }).agent_id,
       ).toBe("agent-b");
     });
+
+    it("clears agent selection and skips checkReadiness while agentOptions is empty, then triggers once new options arrive", async () => {
+      const wrapper = mount(LaunchRunModal, {
+        props: {
+          show: false,
+          suite: mockSuite,
+          versions: mockVersions,
+          projectOptions: [
+            { label: "Project A", value: "proj-a" },
+            { label: "Project B", value: "proj-b" },
+          ],
+          agentOptions: [
+            { label: "Agent A (dearflow_agent)", value: "agent-a" },
+          ],
+          modelOptions: [{ label: "Model 1", value: "model-1" }],
+          defaultModelId: "model-1",
+          readiness: null,
+          readinessLoading: false,
+          readinessError: "",
+          submitError: "",
+          busy: false,
+        },
+        global: {
+          stubs: {
+            BaseDialog: {
+              props: ["show", "title"],
+              template: '<div v-if="show"><slot /></div>',
+            },
+            BaseButton: {
+              props: ["disabled"],
+              template:
+                '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>',
+            },
+            BaseSelect: { template: "<select />" },
+            StatusPill: { template: "<span><slot /></span>" },
+            StateBanner: {
+              props: ["title", "description"],
+              template: "<div>{{ title }} {{ description }}</div>",
+            },
+          },
+        },
+      });
+
+      await wrapper.setProps({ show: true });
+      const initialChecks = (wrapper.emitted("checkReadiness") ?? []).length;
+      expect(initialChecks).toBeGreaterThan(0);
+
+      // 模拟切换项目时父组件先清空 agentOptions，此时不应再触发 checkReadiness
+      await wrapper.setProps({ agentOptions: [] });
+      expect((wrapper.emitted("checkReadiness") ?? []).length).toBe(
+        initialChecks,
+      );
+
+      // 新项目 agentOptions 返回后，应自动选中并只触发一次 checkReadiness
+      await wrapper.setProps({
+        agentOptions: [{ label: "Agent B (dearflow_agent)", value: "agent-b" }],
+      });
+      const afterChecks = wrapper.emitted("checkReadiness") ?? [];
+      expect(afterChecks.length).toBe(initialChecks + 1);
+      expect(
+        (afterChecks[afterChecks.length - 1][0] as { agent_id: string })
+          .agent_id,
+      ).toBe("agent-b");
+    });
   });
 });

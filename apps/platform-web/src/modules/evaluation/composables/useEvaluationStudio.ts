@@ -279,13 +279,19 @@ export function useEvaluationStudio(projectId: Ref<string>) {
     });
   }
 
+  let readinessSeq = 0;
+
   async function runReadiness(payload: Parameters<typeof checkReadiness>[1]) {
+    const seq = ++readinessSeq;
     readinessLoading.value = true;
     readinessError.value = "";
     try {
-      readiness.value = await checkReadiness(projectId.value, payload);
-      return readiness.value;
+      const res = await checkReadiness(projectId.value, payload);
+      if (seq !== readinessSeq) return null;
+      readiness.value = res;
+      return res;
     } catch (cause) {
+      if (seq !== readinessSeq) return null;
       readiness.value = null;
       readinessError.value = resolvePlatformHttpErrorMessage(
         cause,
@@ -294,7 +300,9 @@ export function useEvaluationStudio(projectId: Ref<string>) {
       );
       return null;
     } finally {
-      readinessLoading.value = false;
+      if (seq === readinessSeq) {
+        readinessLoading.value = false;
+      }
     }
   }
 
