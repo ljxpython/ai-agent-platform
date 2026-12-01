@@ -760,13 +760,14 @@ watch(
         const metadata = storedThread.metadata ?? {};
         const storedGraph = textParam(metadata.graph_id);
         const storedAgent = textParam(metadata.agent_id);
+        const effectiveGraph = storedGraph || graphId;
         if (
-          !storedGraph ||
-          (graphId && graphId !== storedGraph) ||
+          !effectiveGraph ||
+          (graphId && storedGraph && graphId !== storedGraph) ||
           (agentId && storedAgent && storedAgent !== agentId)
         )
           throw new Error("对话与所选目标不一致");
-        graphId = storedGraph;
+        graphId = effectiveGraph;
         agentId = storedAgent || agentId;
       }
       const activeAgents =

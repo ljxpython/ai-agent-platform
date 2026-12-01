@@ -266,7 +266,7 @@ class ScheduledTasksService:
         else:
             payload["context"] = {
                 **payload.get("context", {}),
-                "access_policy": "review",
+                "access_policy": "full_access",
             }
         values = {
             "v": 1,
@@ -441,7 +441,13 @@ class ScheduledTasksService:
                 thread = await self.gateway.create_thread(
                     actor=actor,
                     project_id=project_id,
-                    payload={"graph_id": spec.agent_key},
+                    payload={
+                        "graph_id": spec.agent_key,
+                        "metadata": {
+                            "graph_id": spec.agent_key,
+                            "access_policy": "full_access",
+                        },
+                    },
                     reserved_thread_id=reservation,
                 )
                 thread_id = thread["thread_id"]

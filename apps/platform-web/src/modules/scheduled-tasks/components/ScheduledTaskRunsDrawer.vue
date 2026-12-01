@@ -46,8 +46,11 @@ const errorCount = computed(
 
 function navigateToChat(threadId: string) {
   if (!threadId || !props.projectId) return;
+  const query = props.task?.agent_key
+    ? `?graphId=${encodeURIComponent(props.task.agent_key)}`
+    : "";
   router.push(
-    `/workspace/projects/${encodeURIComponent(props.projectId)}/chat/${encodeURIComponent(threadId)}`,
+    `/workspace/projects/${encodeURIComponent(props.projectId)}/chat/${encodeURIComponent(threadId)}${query}`,
   );
 }
 
