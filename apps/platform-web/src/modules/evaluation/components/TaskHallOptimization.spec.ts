@@ -427,7 +427,7 @@ describe("Task Hall Optimization Components", () => {
     expect(logWrapper.text()).toContain("turns.1.role");
   });
 
-  it("RunEvidenceDetail clicks MLflow Trace and resolves real experimentId and tr-xxxx traceId", async () => {
+  it("RunEvidenceDetail clicks MLflow Trace and resolves whole-session URL when threadId exists, falling back to trace view without threadId", async () => {
     const langfuseMod = await import("@/services/observability/langfuse-url");
     vi.spyOn(langfuseMod, "fetchThreadTraces").mockResolvedValue({
       experimentId: "23",
@@ -458,22 +458,57 @@ describe("Task Hall Optimization Components", () => {
             trace_ids: ["uuid-run-1"],
             results: {},
           } as unknown as EvalRunCaseItem,
+          {
+            id: "rc-trace-2",
+            case_key: "gaia-val-no-thread",
+            status: "completed",
+            thread_id: null,
+            trace_ids: ["tr-single-only"],
+            results: {},
+          } as unknown as EvalRunCaseItem,
         ],
       },
       global: { stubs: commonStubs },
     });
 
-    const traceBtn = wrapper
+    const traceBtns = wrapper
       .findAll("button")
-      .find((b) => b.text().includes("MLflow Trace"));
-    expect(traceBtn).toBeDefined();
-    await traceBtn!.trigger("click");
+      .filter((b) => b.text().includes("MLflow Trace"));
+    expect(traceBtns.length).toBe(2);
+    await traceBtns[0].trigger("click");
     await flushPromises();
 
     expect(openSpy).toHaveBeenCalledWith("about:blank", "_blank");
     expect(popupMock.opener).toBeNull();
     expect(popupMock.location.href).toContain(
-      "#/experiments/23/traces/tr-real-999",
+      "#/experiments/23/chat-sessions/th-case-1",
     );
+
+    await traceBtns[1].trigger("click");
+    await flushPromises();
+    expect(openSpy).toHaveBeenLastCalledWith(
+      expect.stringContaining("/traces/tr-single-only"),
+      "_blank",
+      "noopener",
+    );
+  });
+
+  it("RunResultsPanel emits openGroupDiagnosis for archive group", async () => {
+    const wrapper = mount(RunResultsPanel, {
+      props: {
+        runs: [historyRun2, historyRun1],
+        suites: mockSuites,
+        activeRun: null,
+        runCases: [],
+      },
+      global: { stubs: commonStubs },
+    });
+
+    const groupBtn = wrapper.find('[data-testid="group-diagnosis-btn"]');
+    expect(groupBtn.exists()).toBe(true);
+    await groupBtn.trigger("click");
+    expect(wrapper.emitted("openGroupDiagnosis")?.[0]?.[0]).toEqual([
+      historyRun2.id,
+    ]);
   });
 });

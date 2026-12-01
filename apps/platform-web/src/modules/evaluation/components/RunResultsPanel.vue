@@ -37,6 +37,7 @@ const emit = defineEmits<{
     rationale: string,
   ];
   openDiagnosis: [runId: string, caseKey?: string];
+  openGroupDiagnosis: [runIds: string[], label: string];
   rerunSuite: [suiteId: string];
   toggleSandbox: [];
   deleteRun: [run: EvalRunItem];
@@ -259,6 +260,27 @@ function triggerCompare() {
       (b.created_at ?? "").localeCompare(a.created_at ?? ""),
     );
     emit("compare", sorted[1].id, sorted[0].id);
+  }
+}
+
+function triggerGroupDiagnosis() {
+  if (selectedCompareIds.value.length >= 2) {
+    emit(
+      "openGroupDiagnosis",
+      [...selectedCompareIds.value],
+      `已选 ${selectedCompareIds.value.length} 场打擂`,
+    );
+    return;
+  }
+  const latestPerSuite = groupedRuns.value
+    .map((g) => g.items[0]?.id)
+    .filter((id): id is string => Boolean(id));
+  if (latestPerSuite.length > 0) {
+    emit(
+      "openGroupDiagnosis",
+      latestPerSuite,
+      `当前归档 ${latestPerSuite.length} 个评测集最新场次`,
+    );
   }
 }
 
@@ -532,6 +554,19 @@ function statusTone(status: string) {
           </BaseButton>
           <BaseButton
             size="sm"
+            variant="secondary"
+            :disabled="historyRuns.length === 0"
+            data-testid="group-diagnosis-btn"
+            @click="triggerGroupDiagnosis"
+          >
+            {{
+              selectedCompareIds.length >= 2
+                ? `🩺 AI 诊断已选 (${selectedCompareIds.length} 场)`
+                : `🩺 AI 整组诊断 (${groupedRuns.length} 集)`
+            }}
+          </BaseButton>
+          <BaseButton
+            size="sm"
             variant="primary"
             :disabled="
               selectedCompareIds.length !== 2 && historyRuns.length < 2
@@ -608,6 +643,21 @@ function statusTone(status: string) {
                 "
               >
                 📊 历史指标对比
+              </BaseButton>
+              <BaseButton
+                size="sm"
+                variant="secondary"
+                @click="
+                  group.items.length === 1
+                    ? emit('openDiagnosis', group.items[0].id)
+                    : emit(
+                        'openGroupDiagnosis',
+                        group.items.map((r) => r.id),
+                        group.suiteName,
+                      )
+                "
+              >
+                🩺 AI 诊断本组
               </BaseButton>
               <button
                 type="button"

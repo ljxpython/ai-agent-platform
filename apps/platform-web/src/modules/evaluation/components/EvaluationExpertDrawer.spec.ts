@@ -403,4 +403,229 @@ describe("评测双专家工业级流式推理与抽屉渲染", () => {
       "一、定性与证据锚点：后台已完成完整诊断。",
     );
   });
+
+  it("流式期间显示「停止生成」按钮，点击后中断请求并调用 cancelExpertTurn 且保留已生成正文", async () => {
+    vi.spyOn(studioService, "createExpertThread").mockResolvedValue({
+      thread_id: "th-stop-1",
+      created: true,
+    });
+    vi.spyOn(studioService, "listExpertThreads").mockResolvedValue([]);
+    const cancelSpy = vi
+      .spyOn(studioService, "cancelExpertTurn")
+      .mockResolvedValue({
+        cancelled: true,
+        thread_id: "th-stop-1",
+        run_ids: ["run-stream-9"],
+      });
+
+    let resolveStream!: (val: string) => void;
+    vi.spyOn(studioService, "streamExpertTurn").mockImplementation(
+      (_pid, _tid, _payload, cb, signal) => {
+        cb.onRunId?.("run-stream-9");
+        cb.onChunk("先输出一半诊断结论");
+        return new Promise<string>((resolve) => {
+          resolveStream = resolve;
+          signal?.addEventListener(
+            "abort",
+            () => resolve("先输出一半诊断结论"),
+            {
+              once: true,
+            },
+          );
+        });
+      },
+    );
+
+    const wrapper = mount(EvaluationExpertDrawer, {
+      props: {
+        show: true,
+        projectId: "proj-1",
+        kind: "eval_diagnosis",
+        refId: "run-1",
+        defaultModelId: "deepseek:DeepSeek-V4-Flash",
+      },
+      global: {
+        stubs: {
+          BaseDrawer: { template: "<div><slot /></div>" },
+          BaseButton: {
+            props: ["disabled", "variant", "size"],
+            template:
+              '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>',
+          },
+          BaseIcon: true,
+          BaseInput: true,
+          ChatModelSelector: true,
+          StateBanner: true,
+          StatusPill: true,
+          MarkdownContent: {
+            props: ["content"],
+            template: "<div class='md-out'>{{ content }}</div>",
+          },
+        },
+      },
+    });
+    await flushPromises();
+
+    const textarea = wrapper.find("textarea");
+    await textarea.setValue("排查长时间卡死原因");
+    const sendBtn = wrapper
+      .findAll("button")
+      .find((b) => b.text().trim() === "发送");
+    expect(sendBtn).toBeDefined();
+    await sendBtn!.trigger("click");
+    await flushPromises();
+
+    const stopBtn = wrapper.find('[data-testid="expert-stop-btn"]');
+    expect(stopBtn.exists()).toBe(true);
+    expect(stopBtn.text()).toContain("停止生成");
+
+    await stopBtn.trigger("click");
+    resolveStream("先输出一半诊断结论");
+    await flushPromises();
+
+    expect(cancelSpy).toHaveBeenCalledWith("proj-1", "th-stop-1", {
+      graph_id: "eval_diagnosis",
+      run_id: "run-stream-9",
+    });
+    expect(wrapper.find('[data-testid="expert-stop-btn"]').exists()).toBe(
+      false,
+    );
+    expect(wrapper.find(".md-out").text()).toContain("先输出一半诊断结论");
+  });
+
+  it("单题诊断与整组诊断上下文严格隔离：单题不带 groupRunIds，整组携带 group_run_ids", async () => {
+    vi.spyOn(studioService, "createExpertThread").mockResolvedValue({
+      thread_id: "th-scope-1",
+      created: true,
+    });
+    vi.spyOn(studioService, "listExpertThreads").mockResolvedValue([]);
+    vi.spyOn(studioService, "getExpertThreadState").mockResolvedValue({
+      thread_id: "th-scope-1",
+      status: "idle",
+      interrupts: [],
+      messages: [],
+    });
+    const streamSpy = vi
+      .spyOn(studioService, "streamExpertTurn")
+      .mockResolvedValue("ok");
+
+    const chat = useEvalExpertChat(
+      ref("proj-1"),
+      ref("eval_diagnosis"),
+      ref("deepseek:DeepSeek-V4-Flash"),
+    );
+
+    // 单题模式即使误传 groupRunIds 也不会污染上下文
+    await chat.send("只诊断这题", "run-1", {
+      caseKey: "df-safe-01",
+      groupRunIds: ["run-1", "run-2", "run-3"],
+    });
+    const casePayload = streamSpy.mock.calls[0][2].content;
+    expect(casePayload).toContain("[诊断作用域: case]");
+    expect(casePayload).toContain("[当前评测 run_id: run-1]");
+    expect(casePayload).toContain("df-safe-01");
+    expect(casePayload).not.toContain("group_run_ids");
+    expect(casePayload).not.toContain("run-2");
+
+    // 整组模式携带 group_run_ids
+    await chat.send("分析整组", "group:run-1-run-2", {
+      groupRunIds: ["run-1", "run-2"],
+    });
+    const groupPayload = streamSpy.mock.calls[1][2].content;
+    expect(groupPayload).toContain("[诊断作用域: group]");
+    expect(groupPayload).toContain("group_run_ids: run-1,run-2");
+  });
+
+  it("专家历史列表支持二次确认删除会话，删除当前活跃会话时一并重置状态与本地缓存", async () => {
+    vi.spyOn(studioService, "listExpertThreads").mockResolvedValue([
+      {
+        thread_id: "th-del-1",
+        title: "待删专家对话",
+        created_at: "2026-12-01T00:00:00Z",
+        updated_at: "2026-12-01T00:00:00Z",
+      },
+      {
+        thread_id: "th-keep-2",
+        title: "保留专家对话",
+        created_at: "2026-12-01T00:00:00Z",
+        updated_at: "2026-12-01T00:00:00Z",
+      },
+    ]);
+    vi.spyOn(studioService, "getExpertThreadState").mockResolvedValue({
+      thread_id: "th-del-1",
+      status: "idle",
+      interrupts: [],
+      messages: [{ id: "m1", role: "user", content: "hi" }],
+    });
+    const deleteSpy = vi
+      .spyOn(studioService, "deleteExpertThread")
+      .mockResolvedValue({ deleted: true, thread_id: "th-del-1" });
+    window.localStorage.setItem(
+      "eval_expert_last_thread:proj-1:eval_copilot:suite-1",
+      "th-del-1",
+    );
+
+    const wrapper = mount(EvaluationExpertDrawer, {
+      props: {
+        show: true,
+        projectId: "proj-1",
+        kind: "eval_copilot",
+        refId: "suite-1",
+        defaultModelId: "deepseek:DeepSeek-V4-Flash",
+      },
+      global: {
+        stubs: {
+          BaseDrawer: {
+            template: "<div><slot /><slot name='header-actions' /></div>",
+          },
+          BaseButton: {
+            props: ["disabled", "variant", "size"],
+            template:
+              '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>',
+          },
+          BaseIcon: true,
+          BaseInput: true,
+          ChatModelSelector: true,
+          StateBanner: true,
+          StatusPill: true,
+          MarkdownContent: true,
+        },
+      },
+    });
+    await flushPromises();
+
+    // 切换到历史会话视图
+    const historyTabBtn = wrapper
+      .findAll("button")
+      .find((b) => b.text().includes("历史会话"));
+    expect(historyTabBtn).toBeDefined();
+    await historyTabBtn!.trigger("click");
+    await flushPromises();
+
+    expect(wrapper.findAll('[data-testid="expert-history-item"]')).toHaveLength(
+      2,
+    );
+    await wrapper
+      .find('[data-testid="expert-history-delete-btn"]')
+      .trigger("click");
+    await wrapper
+      .find('[data-testid="expert-history-delete-confirm"]')
+      .trigger("click");
+    await flushPromises();
+
+    expect(deleteSpy).toHaveBeenCalledWith(
+      "proj-1",
+      "th-del-1",
+      "eval_copilot",
+    );
+    expect(wrapper.findAll('[data-testid="expert-history-item"]')).toHaveLength(
+      1,
+    );
+    expect(wrapper.text()).toContain("保留专家对话");
+    expect(
+      window.localStorage.getItem(
+        "eval_expert_last_thread:proj-1:eval_copilot:suite-1",
+      ),
+    ).toBeNull();
+  });
 });

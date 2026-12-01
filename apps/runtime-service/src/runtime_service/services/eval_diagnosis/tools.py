@@ -106,6 +106,20 @@ def make_tools(facts: Any):
         )
 
     @tool
+    def summarize_group_runs(run_ids: list[str] | str) -> dict[str, Any]:
+        """一次性横向汇总一组（多评测集/多场次）打擂任务的精简指标（评测集名、综合分、TSR、L1 通过率、门禁结果与 Top 失败索引），用于整组全局归因。仅在诊断作用域为 group 时调用；单题诊断严禁调用此工具。"""
+        normalized_ids = (
+            [s.strip() for s in run_ids.split(",") if s.strip()]
+            if isinstance(run_ids, str)
+            else [str(s).strip() for s in (run_ids or []) if str(s).strip()]
+        )
+        return safe_eval_internal_post(
+            "diagnosis-group-summary",
+            "/api/evaluation/internal/diagnosis-group-summary",
+            {"project_id": project_id, "run_ids": normalized_ids},
+        )
+
+    @tool
     def fetch_cleaned_agent_trace(
         run_id: str,
         case_key: str,
@@ -229,6 +243,7 @@ def make_tools(facts: Any):
         read_diagnosis_skill,
         read_evidence,
         analyze_run_failures,
+        summarize_group_runs,
         fetch_cleaned_agent_trace,
         fetch_agent_runtime_logs,
         inspect_case_definition_and_capabilities,

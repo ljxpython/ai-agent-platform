@@ -56,6 +56,8 @@ const expertKind = ref<"eval_copilot" | "eval_diagnosis">("eval_copilot");
 const expertRefId = ref("");
 const expertCaseKey = ref("");
 const expertBaselineRunId = ref("");
+const expertGroupRunIds = ref<string[]>([]);
+const expertGroupLabel = ref("");
 const modalSubmitError = ref("");
 
 const projectOptions = ref<Array<{ label: string; value: string }>>([]);
@@ -351,16 +353,46 @@ async function handleViewPatrolRun(runId: string) {
   switchTab("runs", { runId });
 }
 
+function buildGroupRefId(runIds: string[]): string {
+  const sorted = [
+    ...new Set(runIds.map((id) => id.trim()).filter(Boolean)),
+  ].sort();
+  if (sorted.length === 1) return sorted[0];
+  const shortParts = sorted.slice(0, 10).map((id) => id.slice(0, 8));
+  const suffix = sorted.length > 10 ? `+${sorted.length - 10}` : "";
+  return `group:${shortParts.join("-")}${suffix}`;
+}
+
 function handleExpertDrawer(
   kind: "eval_copilot" | "eval_diagnosis",
   refId: string,
-  opts?: { caseKey?: string; baselineRunId?: string },
+  opts?: {
+    caseKey?: string;
+    baselineRunId?: string;
+    groupRunIds?: string[];
+    groupLabel?: string;
+  },
 ) {
   expertKind.value = kind;
   expertRefId.value = refId;
   expertCaseKey.value = opts?.caseKey || "";
   expertBaselineRunId.value = opts?.baselineRunId || "";
+  expertGroupRunIds.value = opts?.caseKey ? [] : [...(opts?.groupRunIds ?? [])];
+  expertGroupLabel.value = opts?.caseKey ? "" : opts?.groupLabel || "";
   showExpertDrawer.value = true;
+}
+
+function handleOpenGroupDiagnosis(runIds: string[], label: string) {
+  const clean = [...new Set(runIds.map((id) => id.trim()).filter(Boolean))];
+  if (!clean.length) return;
+  if (clean.length === 1) {
+    handleExpertDrawer("eval_diagnosis", clean[0]);
+    return;
+  }
+  handleExpertDrawer("eval_diagnosis", buildGroupRefId(clean), {
+    groupRunIds: clean,
+    groupLabel: label,
+  });
 }
 
 async function handleAdoptCopilotCases(items: CaseUpsertPayload[]) {
@@ -571,6 +603,7 @@ function openMlflowDashboard() {
       @open-diagnosis="
         (id, ck) => handleExpertDrawer('eval_diagnosis', id, { caseKey: ck })
       "
+      @open-group-diagnosis="handleOpenGroupDiagnosis"
       @delete-run="handleRequestDeleteRun"
       @open-logs="handleOpenRunLogs"
       @open-suite-history="handleOpenSuiteHistory"
@@ -707,6 +740,8 @@ function openMlflowDashboard() {
       :ref-id="expertRefId"
       :case-key="expertCaseKey"
       :baseline-run-id="expertBaselineRunId"
+      :group-run-ids="expertGroupRunIds"
+      :group-label="expertGroupLabel"
       :default-model-id="defaultModelId"
       :model-options="modelOptions"
       :models="runtimeModels"

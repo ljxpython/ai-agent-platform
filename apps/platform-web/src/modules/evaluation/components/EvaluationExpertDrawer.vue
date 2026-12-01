@@ -30,6 +30,8 @@ const props = defineProps<{
   refId: string;
   caseKey?: string;
   baselineRunId?: string;
+  groupRunIds?: string[];
+  groupLabel?: string;
   defaultModelId: string;
   modelOptions?: Array<{ label: string; value: string; isBroken?: boolean }>;
   models?: RuntimeModelItem[];
@@ -160,7 +162,18 @@ const title = computed(() =>
     ? "AI 出题专家 · Eval Copilot"
     : "AI 诊断分析师 · Eval Diagnosis",
 );
+const isGroupDiagnosis = computed(
+  () =>
+    !isCopilot.value &&
+    !props.caseKey &&
+    Array.isArray(props.groupRunIds) &&
+    props.groupRunIds.length > 0,
+);
 const subtitle = computed(() => {
+  if (isGroupDiagnosis.value) {
+    const label = props.groupLabel ? `${props.groupLabel} · ` : "";
+    return `${label}整组诊断（${props.groupRunIds?.length ?? 0} 场） · 横向归因 · 改造建议`;
+  }
   const scope = props.refId ? `关联 #${props.refId.slice(0, 8)} · ` : "";
   if (isCopilot.value) {
     return `${scope}多轮出题 · 资料提取 · 试跑与闭环修复`;
@@ -192,6 +205,23 @@ const quickPrompts = computed(() => {
         title: "从线上会话转用例",
         desc: "读取脱敏对话与初态文件直接出题",
         text: `请把以下线上会话（请替换为 thread_id=...）通过 read_session_snapshot 拉取脱敏快照，并按 session-to-case 规范拆解转化为 1 至多条 Case v3 写入 suite_id=${props.refId} 草稿`,
+      },
+    ];
+  }
+  if (isGroupDiagnosis.value) {
+    const idsText = (props.groupRunIds ?? []).join(",");
+    return [
+      {
+        icon: "📊",
+        title: "整组多评测集横向诊断",
+        desc: "聚合全部评测集得分与共性短板",
+        text: `请先调用 summarize_group_runs(run_ids=[${(props.groupRunIds ?? []).map((id) => `"${id}"`).join(", ")}]) 汇总本组全部评测任务的得分、TSR、L1 通过率与高频失败指标，挑出最拖后腿的 1~2 个 run_id + case_key 下钻分析共性根因并给出优先改造建议`,
+      },
+      {
+        icon: "⚡",
+        title: "整组延迟与死循环瓶颈定位",
+        desc: "对比各评测集 TTFT P95 与失败分布",
+        text: `请调用 summarize_group_runs 对本组任务（${idsText}）做横向耗时与死循环对比，定位最慢或死循环高发的评测集及典型用例 Trace，给出 Agent 性能优化方案`,
       },
     ];
   }
@@ -344,9 +374,26 @@ function toggleHistoryView() {
   }
 }
 
+const confirmDeleteThreadId = ref<string | null>(null);
+const deletingThreadId = ref<string | null>(null);
+
 async function handleSelectHistoryThread(threadId: string) {
+  confirmDeleteThreadId.value = null;
   await chat.selectThread(threadId, props.refId);
   activeView.value = "chat";
+}
+
+async function handleDeleteHistoryThread(threadId: string) {
+  if (deletingThreadId.value) return;
+  deletingThreadId.value = threadId;
+  try {
+    await chat.deleteThread(threadId, props.refId);
+    confirmDeleteThreadId.value = null;
+  } catch (err: unknown) {
+    chat.error.value = err instanceof Error ? err.message : "删除历史对话失败";
+  } finally {
+    deletingThreadId.value = null;
+  }
 }
 
 function triggerFilePicker() {
@@ -368,6 +415,7 @@ async function submitPrompt(text?: string) {
   await chat.send(payload, props.refId, {
     caseKey: props.caseKey,
     baselineRunId: props.baselineRunId,
+    groupRunIds: isGroupDiagnosis.value ? props.groupRunIds : undefined,
   });
 }
 
@@ -570,14 +618,47 @@ const trialFinished = computed(() =>
             </span>
           </div>
           <div
-            class="mt-1 flex items-center justify-between text-[11px] text-gray-400 font-mono"
+            class="mt-1 flex items-center justify-between gap-2 text-[11px] text-gray-400 font-mono"
           >
             <span class="truncate">ID: {{ t.thread_id.slice(0, 12) }}...</span>
-            <span
-              class="text-[10px] text-emerald-600 dark:text-emerald-400 group-hover:underline"
-            >
-              进入对话 →
-            </span>
+            <div class="flex items-center gap-2 shrink-0">
+              <template v-if="confirmDeleteThreadId === t.thread_id">
+                <button
+                  type="button"
+                  data-testid="expert-history-delete-confirm"
+                  :disabled="deletingThreadId === t.thread_id"
+                  class="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-sans hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
+                  @click.stop="handleDeleteHistoryThread(t.thread_id)"
+                >
+                  {{
+                    deletingThreadId === t.thread_id ? "删除中..." : "确认删除"
+                  }}
+                </button>
+                <button
+                  type="button"
+                  data-testid="expert-history-delete-cancel"
+                  :disabled="deletingThreadId === t.thread_id"
+                  class="px-1.5 py-0.5 rounded border border-gray-200 dark:border-dark-700 text-gray-500 text-[10px] font-sans hover:bg-gray-100 dark:hover:bg-dark-800 cursor-pointer"
+                  @click.stop="confirmDeleteThreadId = null"
+                >
+                  取消
+                </button>
+              </template>
+              <button
+                v-else
+                type="button"
+                data-testid="expert-history-delete-btn"
+                class="text-[10px] font-sans text-rose-500 hover:text-rose-600 opacity-75 group-hover:opacity-100 cursor-pointer"
+                @click.stop="confirmDeleteThreadId = t.thread_id"
+              >
+                删除
+              </button>
+              <span
+                class="text-[10px] font-sans text-emerald-600 dark:text-emerald-400 group-hover:underline"
+              >
+                进入对话 →
+              </span>
+            </div>
           </div>
         </div>
       </div>
@@ -1030,16 +1111,24 @@ const trialFinished = computed(() =>
                 未检测到可用模型
               </span>
               <BaseButton
+                v-if="chat.streaming.value"
+                variant="danger"
+                size="sm"
+                data-testid="expert-stop-btn"
+                @click="chat.stopStreaming()"
+              >
+                停止生成
+              </BaseButton>
+              <BaseButton
+                v-else
                 variant="primary"
                 size="sm"
                 :disabled="
-                  chat.streaming.value ||
-                  chat.pendingInterrupts.value.length > 0 ||
-                  !inputDraft.trim()
+                  chat.pendingInterrupts.value.length > 0 || !inputDraft.trim()
                 "
                 @click="submitPrompt()"
               >
-                {{ chat.streaming.value ? "执行中..." : "发送" }}
+                发送
               </BaseButton>
             </div>
           </div>

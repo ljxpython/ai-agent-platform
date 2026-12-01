@@ -85,6 +85,16 @@ def _can_read_suite(session, suite: EvalSuite | None, project_id: str) -> bool:
     return owner_tenant is None and curr_tenant is None
 
 
+def _require_readable_suite(
+    session, suite_id: str, project_id: str, *, message: str = "评测集不存在。"
+) -> EvalSuite:
+    """只要当前项目可见（自有或同租户 shared）即可读写该评测集。"""
+    suite = session.get(EvalSuite, suite_id)
+    if not _can_read_suite(session, suite, project_id):
+        raise NotFoundError(code="eval_suite_not_found", message=message)
+    return suite
+
+
 def _can_access_run(run: EvalRun | None, project_id: str) -> bool:
     return run is not None and (
         run.owner_project_id == project_id or run.target_project_id == project_id
@@ -245,7 +255,7 @@ def list_suites(
             items.append(
                 {
                     **_serialize_suite(suite),
-                    "can_manage": suite.owner_project_id == project_id,
+                    "can_manage": True,
                     "owner_project_name": project_names.get(suite.owner_project_id),
                     "source_project_name": (
                         project_names.get(suite.source_project_id)
@@ -267,9 +277,7 @@ def list_suites(
 
 def archive_suite(factory, *, project_id: str, suite_id: str) -> dict[str, Any]:
     with session_scope(factory) as session:
-        suite = session.get(EvalSuite, suite_id)
-        if suite is None or suite.owner_project_id != project_id:
-            raise NotFoundError(code="eval_suite_not_found", message="评测集不存在。")
+        suite = _require_readable_suite(session, suite_id, project_id)
         suite.archived_at = datetime.now(UTC)
         session.flush()
         return {"archived": True, "suite_id": suite_id}
@@ -300,11 +308,9 @@ def import_cases_from_suite(
             code="eval_same_suite", message="不能从当前评测集自身复制题目。"
         )
     with session_scope(factory) as session:
-        target_suite = session.get(EvalSuite, suite_id)
-        if target_suite is None or target_suite.owner_project_id != project_id:
-            raise NotFoundError(
-                code="eval_suite_not_found", message="目标评测集不存在。"
-            )
+        _require_readable_suite(
+            session, suite_id, project_id, message="目标评测集不存在。"
+        )
         source_suite = session.get(EvalSuite, source_suite_id)
         if not _can_read_suite(session, source_suite, project_id):
             raise NotFoundError(code="eval_suite_not_found", message="源评测集不存在。")
@@ -410,9 +416,7 @@ def create_suite(factory, *, project_id: str, actor_id: str, body) -> dict[str, 
 
 def update_suite(factory, *, project_id: str, suite_id: str, body) -> dict[str, Any]:
     with session_scope(factory) as session:
-        suite = session.get(EvalSuite, suite_id)
-        if suite is None or suite.owner_project_id != project_id:
-            raise NotFoundError(code="eval_suite_not_found", message="评测集不存在。")
+        suite = _require_readable_suite(session, suite_id, project_id)
         fields = getattr(body, "model_fields_set", set())
         if "name" in fields and body.name is not None:
             suite.name = body.name.strip()
@@ -448,7 +452,7 @@ def get_suite_detail(factory, *, project_id: str, suite_id: str) -> dict[str, An
         return {
             "suite": {
                 **_serialize_suite(suite),
-                "can_manage": suite.owner_project_id == project_id,
+                "can_manage": True,
             },
             "cases": [_serialize_case(c) for c in cases],
             "versions": [_serialize_version(v) for v in versions],
@@ -457,9 +461,7 @@ def get_suite_detail(factory, *, project_id: str, suite_id: str) -> dict[str, An
 
 def upsert_case(factory, *, project_id: str, suite_id: str, body) -> dict[str, Any]:
     with session_scope(factory) as session:
-        suite = session.get(EvalSuite, suite_id)
-        if suite is None or suite.owner_project_id != project_id:
-            raise NotFoundError(code="eval_suite_not_found", message="评测集不存在。")
+        _require_readable_suite(session, suite_id, project_id)
         existing = session.scalars(
             select(EvalCase).where(
                 EvalCase.suite_id == suite_id, EvalCase.case_key == body.case_key
@@ -501,9 +503,7 @@ def delete_case(
     factory, *, project_id: str, suite_id: str, case_key: str
 ) -> dict[str, Any]:
     with session_scope(factory) as session:
-        suite = session.get(EvalSuite, suite_id)
-        if suite is None or suite.owner_project_id != project_id:
-            raise NotFoundError(code="eval_suite_not_found", message="评测集不存在。")
+        _require_readable_suite(session, suite_id, project_id)
         row = session.scalars(
             select(EvalCase).where(
                 EvalCase.suite_id == suite_id, EvalCase.case_key == case_key
@@ -519,9 +519,7 @@ def publish_suite_version(
     factory, *, project_id: str, suite_id: str, actor_id: str
 ) -> dict[str, Any]:
     with session_scope(factory) as session:
-        suite = session.get(EvalSuite, suite_id)
-        if suite is None or suite.owner_project_id != project_id:
-            raise NotFoundError(code="eval_suite_not_found", message="评测集不存在。")
+        _require_readable_suite(session, suite_id, project_id)
         cases = session.scalars(
             select(EvalCase)
             .where(EvalCase.suite_id == suite_id)
@@ -910,9 +908,7 @@ def get_run_detail(factory, *, project_id: str, run_id: str) -> dict[str, Any]:
             "run": {
                 **_serialize_run(run),
                 "suite_name": suite.name if suite else None,
-                "suite_can_manage": bool(
-                    suite and suite.owner_project_id == project_id
-                ),
+                "suite_can_manage": _can_read_suite(session, suite, project_id),
                 "version_num": version.version_num if version else None,
                 "target_model_name": model_names.get(run.target_model_id),
                 "judge_model_name": (
@@ -1489,7 +1485,7 @@ def list_suite_few_shots(factory, *, project_id: str, suite_id: str) -> dict[str
         return {
             "suite_id": suite_id,
             "suite_name": suite.name,
-            "can_manage": suite.owner_project_id == project_id,
+            "can_manage": _can_read_suite(session, suite, project_id),
             "latest_version_num": latest_ver.version_num if latest_ver else None,
             "total_examples": sum(it["count"] for it in items),
             "items": items,
@@ -1500,9 +1496,7 @@ def update_case_few_shots(
     factory, *, project_id: str, suite_id: str, case_key: str, body
 ) -> dict[str, Any]:
     with session_scope(factory) as session:
-        suite = session.get(EvalSuite, suite_id)
-        if suite is None or suite.owner_project_id != project_id:
-            raise NotFoundError(code="eval_suite_not_found", message="评测集不存在。")
+        _require_readable_suite(session, suite_id, project_id)
         case_row = session.scalars(
             select(EvalCase).where(
                 EvalCase.suite_id == suite_id, EvalCase.case_key == case_key
@@ -1761,6 +1755,101 @@ def get_diagnosis_cluster(factory, *, project_id: str, run_id: str) -> dict[str,
 
     detail = get_run_detail(factory, project_id=project_id, run_id=run_id)
     return cluster_run_failures(detail["run"], detail["cases"])
+
+
+def get_diagnosis_group_summary(
+    factory, *, project_id: str, run_ids: list[str]
+) -> dict[str, Any]:
+    """Aggregate compact cross-suite summary for a group of eval runs (read-only)."""
+    from collections import Counter
+
+    from platform_api.modules.evaluation.diagnosis_cleaner import cluster_run_failures
+
+    dedup_ids: list[str] = []
+    for raw_id in run_ids:
+        rid = str(raw_id or "").strip()
+        if rid and rid not in dedup_ids:
+            dedup_ids.append(rid)
+        if len(dedup_ids) >= 20:
+            break
+
+    runs_summary: list[dict[str, Any]] = []
+    skipped_run_ids: list[str] = []
+    cross_failed_metrics: Counter[str] = Counter()
+    cross_error_cats: Counter[str] = Counter()
+    total_cases = 0
+    total_failed_cases = 0
+
+    for rid in dedup_ids:
+        try:
+            detail = get_run_detail(factory, project_id=project_id, run_id=rid)
+        except Exception:  # noqa: BLE001
+            skipped_run_ids.append(rid)
+            continue
+        run = detail["run"]
+        cases = detail["cases"]
+        cluster = cluster_run_failures(run, cases)
+        summary_metrics = run.get("summary_metrics") or {}
+        failed_case_keys: list[str] = []
+        for c in cases:
+            if c.get("status") in ("failed", "error"):
+                ck = str(c.get("case_key") or "").strip()
+                if ck and ck not in failed_case_keys:
+                    failed_case_keys.append(ck)
+                if len(failed_case_keys) >= 5:
+                    break
+
+        run_total = len(cases)
+        run_failed = sum(1 for c in cases if c.get("status") in ("failed", "error"))
+        total_cases += run_total
+        total_failed_cases += run_failed
+
+        for item in cluster.get("top_failed_metrics") or []:
+            name = str(item.get("name") or "").strip()
+            count = int(item.get("count") or 0)
+            if name and count > 0:
+                cross_failed_metrics[name] += count
+        for item in cluster.get("error_categories") or []:
+            cat = str(item.get("category") or "").strip()
+            count = int(item.get("count") or 0)
+            if cat and count > 0:
+                cross_error_cats[cat] += count
+
+        runs_summary.append(
+            {
+                "run_id": rid,
+                "suite_id": run.get("suite_id"),
+                "suite_name": run.get("suite_name"),
+                "status": run.get("status"),
+                "trigger_type": run.get("trigger_type"),
+                "target_graph_id": run.get("target_graph_id"),
+                "target_model_name": run.get("target_model_name"),
+                "total_cases": run_total,
+                "failed_cases": run_failed,
+                "overall_score": summary_metrics.get("overall_score"),
+                "tsr_pass_at_1": summary_metrics.get("tsr_pass_at_1"),
+                "l1_rule_pass_rate": summary_metrics.get("l1_rule_pass_rate"),
+                "ttft_p95_ms": summary_metrics.get("ttft_p95_ms"),
+                "infinite_loop_rate": summary_metrics.get("infinite_loop_rate"),
+                "gate_passed": (run.get("gate_result") or {}).get("passed"),
+                "top_failed_metrics": (cluster.get("top_failed_metrics") or [])[:3],
+                "sample_failed_case_keys": failed_case_keys[:3],
+            }
+        )
+
+    return {
+        "total_runs": len(runs_summary),
+        "skipped_run_ids": skipped_run_ids,
+        "total_cases": total_cases,
+        "total_failed_cases": total_failed_cases,
+        "cross_suite_failed_metrics": [
+            {"name": k, "count": v} for k, v in cross_failed_metrics.most_common(8)
+        ],
+        "cross_suite_error_categories": [
+            {"category": k, "count": v} for k, v in cross_error_cats.most_common(8)
+        ],
+        "runs": runs_summary,
+    }
 
 
 def get_diagnosis_compare(
@@ -2444,9 +2533,7 @@ def copilot_save_cases(
             code="copilot_cases_empty", message="至少需要提供一道考题。"
         )
     with session_scope(factory) as session:
-        suite = session.get(EvalSuite, suite_id)
-        if suite is None or suite.owner_project_id != project_id:
-            raise NotFoundError(code="eval_suite_not_found", message="评测集不存在。")
+        suite = _require_readable_suite(session, suite_id, project_id)
         graph_id = suite.default_graph_id
         existing_cases = session.scalars(
             select(EvalCase).where(EvalCase.suite_id == suite_id)
@@ -2546,9 +2633,7 @@ def copilot_prepare_trial_version(
 ) -> dict[str, Any]:
     """Select trial cases, publish immutable snapshot, and resolve safe sandbox target & models."""
     with session_scope(factory) as session:
-        suite = session.get(EvalSuite, suite_id)
-        if suite is None or suite.owner_project_id != project_id:
-            raise NotFoundError(code="eval_suite_not_found", message="评测集不存在。")
+        suite = _require_readable_suite(session, suite_id, project_id)
         all_cases = session.scalars(
             select(EvalCase)
             .where(EvalCase.suite_id == suite_id)

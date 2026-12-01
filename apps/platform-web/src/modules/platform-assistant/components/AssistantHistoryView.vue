@@ -11,6 +11,8 @@ const store = usePlatformAssistantStore();
 const threads = ref<AssistantThreadSummary[]>([]);
 const loading = ref(false);
 const error = ref<string | null>(null);
+const confirmDeleteId = ref<string | null>(null);
+const deletingId = ref<string | null>(null);
 
 async function fetchHistory() {
   if (!store.boundProjectId) {
@@ -57,7 +59,27 @@ async function fetchHistory() {
 }
 
 function handleSelectThread(threadId: string) {
+  confirmDeleteId.value = null;
   store.setActiveThreadId(threadId);
+}
+
+async function handleDeleteThread(threadId: string) {
+  if (!store.boundProjectId || deletingId.value) return;
+  deletingId.value = threadId;
+  error.value = null;
+  try {
+    const client = createAssistantScopedClient(store.boundProjectId);
+    await client.threads.delete(threadId);
+    threads.value = threads.value.filter((t) => t.thread_id !== threadId);
+    confirmDeleteId.value = null;
+    if (store.activeThreadId === threadId) {
+      store.activeThreadId = null;
+    }
+  } catch (err: unknown) {
+    error.value = err instanceof Error ? err.message : "删除历史会话失败";
+  } finally {
+    deletingId.value = null;
+  }
 }
 
 function handleNewSession() {
@@ -168,14 +190,45 @@ onMounted(() => {
           </span>
         </div>
         <div
-          class="mt-1 flex items-center justify-between text-[11px] text-gray-400 font-mono"
+          class="mt-1 flex items-center justify-between gap-2 text-[11px] text-gray-400 font-mono"
         >
           <span class="truncate">ID: {{ t.thread_id.slice(0, 12) }}...</span>
-          <span
-            class="text-[10px] text-sky-600 dark:text-sky-400 group-hover:underline"
-          >
-            进入对话 →
-          </span>
+          <div class="flex items-center gap-2 shrink-0">
+            <template v-if="confirmDeleteId === t.thread_id">
+              <button
+                type="button"
+                data-testid="assistant-history-delete-confirm"
+                :disabled="deletingId === t.thread_id"
+                class="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-sans hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
+                @click.stop="handleDeleteThread(t.thread_id)"
+              >
+                {{ deletingId === t.thread_id ? "删除中..." : "确认删除" }}
+              </button>
+              <button
+                type="button"
+                data-testid="assistant-history-delete-cancel"
+                :disabled="deletingId === t.thread_id"
+                class="px-1.5 py-0.5 rounded border border-gray-200 dark:border-dark-700 text-gray-500 text-[10px] font-sans hover:bg-gray-100 dark:hover:bg-dark-800 cursor-pointer"
+                @click.stop="confirmDeleteId = null"
+              >
+                取消
+              </button>
+            </template>
+            <button
+              v-else
+              type="button"
+              data-testid="assistant-history-delete-btn"
+              class="text-[10px] font-sans text-rose-500 hover:text-rose-600 opacity-75 group-hover:opacity-100 cursor-pointer"
+              @click.stop="confirmDeleteId = t.thread_id"
+            >
+              删除
+            </button>
+            <span
+              class="text-[10px] font-sans text-sky-600 dark:text-sky-400 group-hover:underline"
+            >
+              进入对话 →
+            </span>
+          </div>
         </div>
       </div>
     </div>

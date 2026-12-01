@@ -302,3 +302,8 @@ class ExpertRespondRequest(StrictBody):
     graph_id: Literal["eval_copilot", "eval_diagnosis"]
     command: dict[str, Any]
     run_id: str | None = Field(default=None, max_length=128)
+
+
+class ExpertTurnCancelRequest(StrictBody):
+    graph_id: Literal["eval_copilot", "eval_diagnosis"]
+    run_id: str | None = Field(default=None, max_length=128)

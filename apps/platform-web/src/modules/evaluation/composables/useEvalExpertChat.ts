@@ -1,7 +1,9 @@
 import { getCurrentScope, onScopeDispose, ref, type Ref } from "vue";
 import {
+  cancelExpertTurn,
   controlRun,
   createExpertThread,
+  deleteExpertThread,
   getExpertThreadState,
   getRunDetail,
   listExpertThreads,
@@ -200,11 +202,16 @@ export function useEvalExpertChat(
   let trialTimer: ReturnType<typeof setInterval> | null = null;
   let recoveryGeneration = 0;
   let disposed = false;
+  let activeAbortController: AbortController | null = null;
+  let activeExpertRunId: string | null = null;
+  let manuallyAborted = false;
 
   if (getCurrentScope()) {
     onScopeDispose(() => {
       disposed = true;
       recoveryGeneration++;
+      activeAbortController?.abort();
+      activeAbortController = null;
     });
   }
 
@@ -356,6 +363,10 @@ export function useEvalExpertChat(
 
   function reset(refId?: string, opts?: { preserveLastThread?: boolean }) {
     recoveryGeneration++;
+    manuallyAborted = true;
+    activeAbortController?.abort();
+    activeAbortController = null;
+    activeExpertRunId = null;
     stopTrialPolling();
     threadId.value = null;
     if (!opts?.preserveLastThread) {
@@ -411,6 +422,9 @@ export function useEvalExpertChat(
       onReasoning: (reasoning: string) => {
         assistantMsg.reasoning = reasoning;
         messages.value = [...messages.value];
+      },
+      onRunId: (rid: string) => {
+        activeExpertRunId = rid;
       },
       onError: (msg: string) => {
         error.value = msg;
@@ -547,7 +561,7 @@ export function useEvalExpertChat(
   async function send(
     content: string,
     refId?: string,
-    opts?: { caseKey?: string; baselineRunId?: string },
+    opts?: { caseKey?: string; baselineRunId?: string; groupRunIds?: string[] },
   ) {
     const trimmed = content.trim();
     if (!trimmed || !projectId.value || streaming.value) return;
@@ -619,8 +633,23 @@ export function useEvalExpertChat(
       }
 
       const sections: string[] = [];
-      if (refId) {
+      const cleanGroupIds = !opts?.caseKey
+        ? (opts?.groupRunIds ?? []).map((id) => id.trim()).filter(Boolean)
+        : [];
+      if (cleanGroupIds.length > 0) {
+        sections.push(
+          `[上下文关联ID: ${refId || "group"}] [诊断作用域: group] [关联评测 Run 列表 group_run_ids: ${cleanGroupIds.join(",")}]`,
+        );
+      } else if (refId) {
         const ctxParts = [`[上下文关联ID: ${refId}]`];
+        if (kind.value === "eval_diagnosis") {
+          ctxParts.push(
+            opts?.caseKey ? `[诊断作用域: case]` : `[诊断作用域: run]`,
+            `[当前评测 run_id: ${refId}]`,
+          );
+        } else {
+          ctxParts.push(`[当前题库 suite_id: ${refId}]`);
+        }
         if (opts?.caseKey) {
           ctxParts.push(`[当前聚焦用例 case_key: ${opts.caseKey}]`);
         }
@@ -639,6 +668,10 @@ export function useEvalExpertChat(
       }
       sections.push(trimmed);
 
+      activeAbortController = new AbortController();
+      activeExpertRunId = null;
+      manuallyAborted = false;
+
       const finalText = await streamExpertTurn(
         projectId.value,
         threadId.value,
@@ -649,14 +682,21 @@ export function useEvalExpertChat(
           ref_id: refId || null,
         },
         _streamCallbacks(assistantMsg),
+        activeAbortController.signal,
       );
       assistantMsg.content = finalText || assistantMsg.content;
       _applyStructuredArtifacts(assistantMsg);
-      if (pendingInterrupts.value.length === 0) {
+      if (!manuallyAborted && pendingInterrupts.value.length === 0) {
         await _syncPendingInterrupts();
       }
       messages.value = [...messages.value];
     } catch (cause) {
+      if (
+        manuallyAborted ||
+        (cause instanceof DOMException && cause.name === "AbortError")
+      ) {
+        return;
+      }
       await _recoverAfterStreamError(
         cause,
         "评测专家对话执行失败。",
@@ -665,6 +705,8 @@ export function useEvalExpertChat(
         baselineLastContent,
       );
     } finally {
+      activeAbortController = null;
+      activeExpertRunId = null;
       streaming.value = false;
     }
   }
@@ -713,6 +755,10 @@ export function useEvalExpertChat(
     }
 
     try {
+      activeAbortController = new AbortController();
+      activeExpertRunId = null;
+      manuallyAborted = false;
+
       const finalText = await respondExpertInterrupt(
         projectId.value,
         threadId.value,
@@ -721,14 +767,21 @@ export function useEvalExpertChat(
           command: { resume: resumePayload },
         },
         _streamCallbacks(targetMsg),
+        activeAbortController.signal,
       );
       targetMsg.content = finalText || targetMsg.content;
       _applyStructuredArtifacts(targetMsg);
-      if (pendingInterrupts.value.length === 0) {
+      if (!manuallyAborted && pendingInterrupts.value.length === 0) {
         await _syncPendingInterrupts();
       }
       messages.value = [...messages.value];
     } catch (cause) {
+      if (
+        manuallyAborted ||
+        (cause instanceof DOMException && cause.name === "AbortError")
+      ) {
+        return;
+      }
       await _recoverAfterStreamError(
         cause,
         "提交人工授权决策失败。",
@@ -737,7 +790,50 @@ export function useEvalExpertChat(
         baselineLastContent,
       );
     } finally {
+      activeAbortController = null;
+      activeExpertRunId = null;
       streaming.value = false;
+    }
+  }
+
+  async function stopStreaming() {
+    if (!streaming.value) return;
+    manuallyAborted = true;
+    const targetProjectId = projectId.value;
+    const targetThreadId = threadId.value;
+    const targetRunId = activeExpertRunId;
+    activeAbortController?.abort();
+    activeAbortController = null;
+    activeExpertRunId = null;
+    streaming.value = false;
+    const lastMsg = messages.value[messages.value.length - 1];
+    if (lastMsg && lastMsg.role === "assistant" && !lastMsg.content.trim()) {
+      lastMsg.content = "（已停止生成）";
+      messages.value = [...messages.value];
+    }
+    if (targetProjectId && targetThreadId) {
+      try {
+        await cancelExpertTurn(targetProjectId, targetThreadId, {
+          graph_id: kind.value,
+          run_id: targetRunId,
+        });
+      } catch {
+        // 前端已中断流式接收，后台取消失败不影响本地恢复可输入态
+      }
+    }
+  }
+
+  async function deleteThread(targetId: string, refId?: string) {
+    if (!projectId.value || !targetId) return;
+    if (streaming.value && threadId.value === targetId) {
+      await stopStreaming();
+    }
+    await deleteExpertThread(projectId.value, targetId, kind.value);
+    threads.value = threads.value.filter((t) => t.thread_id !== targetId);
+    if (threadId.value === targetId) {
+      reset(refId);
+    } else if (_readLastThread(refId) === targetId) {
+      _saveLastThread(null, refId);
     }
   }
 
@@ -756,12 +852,14 @@ export function useEvalExpertChat(
     error,
     loadThreads,
     selectThread,
+    deleteThread,
     initForContext,
     reset,
     addPendingFiles,
     removePendingFile,
     send,
     respondInterrupt,
+    stopStreaming,
     abortActiveTrialRun,
   };
 }

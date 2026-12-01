@@ -38,6 +38,7 @@ from platform_api.modules.evaluation.studio_schemas import (
     CronPreviewRequest,
     ExpertRespondRequest,
     ExpertThreadCreateRequest,
+    ExpertTurnCancelRequest,
     ExpertTurnStreamRequest,
     FewShotExamplesUpdate,
     HumanReviewCreate,
@@ -1519,6 +1520,24 @@ async def internal_diagnosis_cluster(request: Request) -> dict[str, Any]:
     )
 
 
+@router.post("/internal/diagnosis-group-summary")
+async def internal_diagnosis_group_summary(request: Request) -> dict[str, Any]:
+    raw = await request.body()
+    _verify_internal_hmac(request, "diagnosis-group-summary", raw)
+    payload = json.loads(raw or b"{}")
+    raw_ids = payload.get("run_ids") or []
+    if isinstance(raw_ids, str):
+        run_ids = [s.strip() for s in raw_ids.split(",") if s.strip()]
+    else:
+        run_ids = [str(s).strip() for s in raw_ids if str(s).strip()]
+    return await run_in_threadpool(
+        studio_service.get_diagnosis_group_summary,
+        request.app.state.db_session_factory,
+        project_id=str(payload["project_id"]),
+        run_ids=run_ids,
+    )
+
+
 @router.post("/internal/diagnosis-compare")
 async def internal_diagnosis_compare(request: Request) -> dict[str, Any]:
     raw = await request.body()
@@ -1940,6 +1959,7 @@ def _serialize_expert_messages(raw_messages: Any) -> list[dict[str, Any]]:
                 line
                 for line in text.splitlines()
                 if not line.startswith("[上下文关联ID:")
+                and not line.startswith("[诊断作用域:")
                 and not line.startswith("[已挂载本轮参考资料")
                 and not line.startswith("- ")
             ]
@@ -2139,6 +2159,80 @@ async def respond_expert_interrupt(
     return _runtime_sse_response(
         request, stream, thread_id=thread_id, stream_kind="run", protocol=False
     )
+
+
+@router.post("/studio/experts/threads/{thread_id}/cancel")
+async def cancel_expert_turn(
+    request: Request,
+    thread_id: str,
+    body: ExpertTurnCancelRequest,
+    actor: ActorContext = Depends(get_actor_context),
+    gateway: RuntimeGatewayService = Depends(get_runtime_gateway_service),
+) -> dict[str, Any]:
+    perm = (
+        PermissionCode.PROJECT_EVALUATION_MANAGE
+        if body.graph_id == "eval_copilot"
+        else PermissionCode.PROJECT_EVALUATION_READ
+    )
+    pid = _authorize_project(request, actor, perm)
+    target_run_ids: list[str] = []
+    if body.run_id:
+        target_run_ids.append(body.run_id)
+    else:
+        for status in ("running", "pending"):
+            raw = await gateway.list_thread_runs(
+                actor=actor,
+                project_id=pid,
+                thread_id=thread_id,
+                params={"limit": 5, "status": status},
+            )
+            rows = (
+                raw
+                if isinstance(raw, list)
+                else (raw.get("runs", []) if isinstance(raw, dict) else [])
+            )
+            for row in rows:
+                if isinstance(row, dict):
+                    rid = str(row.get("run_id") or row.get("id") or "").strip()
+                    if rid and rid not in target_run_ids:
+                        target_run_ids.append(rid)
+
+    cancelled: list[str] = []
+    for rid in target_run_ids:
+        try:
+            await gateway.cancel_thread_run(
+                actor=actor,
+                project_id=pid,
+                thread_id=thread_id,
+                run_id=rid,
+                payload={"action": "cancel"},
+            )
+            cancelled.append(rid)
+        except Exception:  # noqa: BLE001
+            continue
+    return {"cancelled": True, "thread_id": thread_id, "run_ids": cancelled}
+
+
+@router.delete("/studio/experts/threads/{thread_id}")
+async def delete_expert_thread(
+    request: Request,
+    thread_id: str,
+    graph_id: Literal["eval_copilot", "eval_diagnosis"] | None = None,
+    actor: ActorContext = Depends(get_actor_context),
+    gateway: RuntimeGatewayService = Depends(get_runtime_gateway_service),
+) -> dict[str, Any]:
+    perm = (
+        PermissionCode.PROJECT_EVALUATION_MANAGE
+        if graph_id == "eval_copilot"
+        else PermissionCode.PROJECT_EVALUATION_READ
+    )
+    pid = _authorize_project(request, actor, perm)
+    await gateway.delete_thread(
+        actor=actor,
+        project_id=pid,
+        thread_id=thread_id,
+    )
+    return {"deleted": True, "thread_id": thread_id}
 
 
 @router.post("/studio/experts/threads/{thread_id}/upload")

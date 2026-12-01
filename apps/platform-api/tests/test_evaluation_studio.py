@@ -2376,20 +2376,27 @@ def test_shared_suite_visibility_and_bidirectional_runs(tmp_path):
     target_suites = studio_service.list_suites(sf, project_id=p_target)["items"]
     assert len(target_suites) == 1
     assert target_suites[0]["id"] == suite["id"]
-    assert target_suites[0]["can_manage"] is False
+    assert target_suites[0]["can_manage"] is True
     assert len(studio_service.list_suites(sf, project_id=p_other_tenant)["items"]) == 0
 
-    # 3. Non-owner project cannot mutate shared suite, but owner can add case & publish
+    # 3. Same-tenant project can mutate shared suite, other-tenant project cannot
     with pytest.raises(NotFoundError):
         studio_service.update_suite(
             sf,
-            project_id=p_target,
+            project_id=p_other_tenant,
             suite_id=suite["id"],
             body=studio_schemas.SuiteUpdate(name="hack"),
         )
+    renamed = studio_service.update_suite(
+        sf,
+        project_id=p_target,
+        suite_id=suite["id"],
+        body=studio_schemas.SuiteUpdate(name="SharedSuiteRenamed"),
+    )
+    assert renamed["name"] == "SharedSuiteRenamed"
     studio_service.upsert_case(
         sf,
-        project_id=p_test,
+        project_id=p_target,
         suite_id=suite["id"],
         body=studio_schemas.CaseUpsert(
             case_key="c1",
@@ -2398,10 +2405,28 @@ def test_shared_suite_visibility_and_bidirectional_runs(tmp_path):
         ),
     )
     ver = studio_service.publish_suite_version(
-        sf, project_id=p_test, suite_id=suite["id"], actor_id="u1"
+        sf, project_id=p_target, suite_id=suite["id"], actor_id="u1"
     )
 
-    # 4. Run created in p_test targeting p_target is visible in BOTH p_test and p_target
+    # 5. Same-tenant project can also create a patrol schedule for the shared suite
+    from platform_api.modules.evaluation import patrol_service
+
+    patrol = patrol_service.create_patrol(
+        sf,
+        project_id=p_target,
+        actor_id="u1",
+        body=studio_schemas.PatrolCreate(
+            name="SharedSuitePatrol",
+            suite_id=UUID(suite["id"]),
+            target_project_id=p_target,
+            target_graph_id="dearflow_agent",
+            cron_expr="0 3 * * *",
+            timezone="Asia/Shanghai",
+        ),
+    )
+    assert patrol["suite_id"] == suite["id"]
+
+    # 6. Cross-project run visibility: created by p_test targeting p_target
     agent_id = str(uuid4())
     model_id = str(uuid4())
     run = studio_service.create_run_record(
@@ -2424,7 +2449,7 @@ def test_shared_suite_visibility_and_bidirectional_runs(tmp_path):
     target_runs = studio_service.list_runs(sf, project_id=p_target)["items"]
     assert len(target_runs) == 1
     assert target_runs[0]["id"] == run["id"]
-    assert target_runs[0]["suite_name"] == "SharedSuite"
+    assert target_runs[0]["suite_name"] == "SharedSuiteRenamed"
     assert (
         studio_service.get_run_detail(sf, project_id=p_target, run_id=run["id"])["run"][
             "id"
@@ -2698,3 +2723,192 @@ def test_list_human_reviews_and_suite_few_shots_ledger(tmp_path):
     )
     fs2 = studio_service.list_suite_few_shots(sf, project_id=pid, suite_id=suite["id"])
     assert fs2["total_examples"] == 0
+
+
+def test_diagnosis_group_summary_and_expert_cancel(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    from uuid import UUID
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from platform_api.core.context.models import ActorContext
+    from platform_api.core.db.base import Base
+    from platform_api.modules.evaluation import (
+        studio_router,
+        studio_schemas,
+        studio_service,
+    )
+
+    db_file = tmp_path / "group_diag.db"
+    engine = create_engine(f"sqlite:///{db_file}")
+    Base.metadata.create_all(engine)
+    sf = sessionmaker(bind=engine, expire_on_commit=False)
+
+    pid = str(uuid4())
+    other_pid = str(uuid4())
+    run_ids: list[str] = []
+    for idx, metric in enumerate(("completion", "no_write"), start=1):
+        suite = studio_service.create_suite(
+            sf,
+            project_id=pid,
+            actor_id="u1",
+            body=studio_schemas.SuiteCreate(
+                name=f"GroupSuite-{idx}", suite_type="curated"
+            ),
+        )
+        studio_service.upsert_case(
+            sf,
+            project_id=pid,
+            suite_id=suite["id"],
+            body=studio_schemas.CaseUpsert(
+                case_key=f"case-{idx}",
+                turns=[{"role": "user", "content": f"q{idx}"}],
+                metrics=[{"name": metric, "threshold": 1.0}],
+            ),
+        )
+        ver = studio_service.publish_suite_version(
+            sf, project_id=pid, suite_id=suite["id"], actor_id="u1"
+        )
+        agent_id = str(uuid4())
+        model_id = str(uuid4())
+        run = studio_service.create_run_record(
+            sf,
+            owner_project_id=pid,
+            actor_id="u1",
+            body=studio_schemas.RunCreate(
+                suite_id=UUID(suite["id"]),
+                version_id=UUID(ver["id"]),
+                target_project_id=pid,
+                agent_id=UUID(agent_id),
+                model_id=UUID(model_id),
+            ),
+            target_snapshot={
+                "agent": {"id": agent_id, "graph_id": "dearflow_agent"},
+                "spec": {"model_id": model_id},
+            },
+        )
+        run_ids.append(run["id"])
+
+    other_suite = studio_service.create_suite(
+        sf,
+        project_id=other_pid,
+        actor_id="u2",
+        body=studio_schemas.SuiteCreate(name="PrivateOther", suite_type="curated"),
+    )
+    studio_service.upsert_case(
+        sf,
+        project_id=other_pid,
+        suite_id=other_suite["id"],
+        body=studio_schemas.CaseUpsert(
+            case_key="other-1",
+            turns=[{"role": "user", "content": "x"}],
+            metrics=["completion"],
+        ),
+    )
+    other_ver = studio_service.publish_suite_version(
+        sf, project_id=other_pid, suite_id=other_suite["id"], actor_id="u2"
+    )
+    other_run = studio_service.create_run_record(
+        sf,
+        owner_project_id=other_pid,
+        actor_id="u2",
+        body=studio_schemas.RunCreate(
+            suite_id=UUID(other_suite["id"]),
+            version_id=UUID(other_ver["id"]),
+            target_project_id=other_pid,
+            agent_id=UUID(str(uuid4())),
+            model_id=UUID(str(uuid4())),
+        ),
+        target_snapshot={
+            "agent": {"id": str(uuid4()), "graph_id": "dearflow_agent"},
+            "spec": {"model_id": str(uuid4())},
+        },
+    )
+
+    group = studio_service.get_diagnosis_group_summary(
+        sf, project_id=pid, run_ids=[*run_ids, other_run["id"], run_ids[0]]
+    )
+    assert group["total_runs"] == 2
+    assert group["total_cases"] == 2
+    assert group["skipped_run_ids"] == [other_run["id"]]
+    assert [r["suite_name"] for r in group["runs"]] == ["GroupSuite-1", "GroupSuite-2"]
+
+    cancelled_calls: list[tuple[str, str]] = []
+
+    class FakeGateway:
+        async def list_thread_runs(self, *, actor, project_id, thread_id, params):
+            if params.get("status") == "running":
+                return [{"run_id": "run-live-1"}]
+            return []
+
+        async def cancel_thread_run(
+            self, *, actor, project_id, thread_id, run_id, payload
+        ):
+            cancelled_calls.append((thread_id, run_id))
+            return {"cancelled": True}
+
+        async def delete_thread(self, *, actor, project_id, thread_id):
+            cancelled_calls.append(("deleted", thread_id))
+            return {"deleted": True}
+
+    actor = ActorContext(
+        user_id="u1",
+        principal_type="user",
+        platform_roles=("platform_admin",),
+        project_roles={pid: ("project_admin",)},
+    )
+    req = SimpleNamespace(
+        headers={"x-project-id": pid},
+        query_params={},
+        state=SimpleNamespace(
+            platform_context=SimpleNamespace(project=SimpleNamespace(project_id=pid))
+        ),
+        app=SimpleNamespace(state=SimpleNamespace(db_session_factory=sf)),
+    )
+    res_auto = asyncio.run(
+        studio_router.cancel_expert_turn(
+            req,
+            "th-1",
+            studio_schemas.ExpertTurnCancelRequest(graph_id="eval_diagnosis"),
+            actor=actor,
+            gateway=FakeGateway(),
+        )
+    )
+    assert res_auto == {
+        "cancelled": True,
+        "thread_id": "th-1",
+        "run_ids": ["run-live-1"],
+    }
+    res_explicit = asyncio.run(
+        studio_router.cancel_expert_turn(
+            req,
+            "th-2",
+            studio_schemas.ExpertTurnCancelRequest(
+                graph_id="eval_copilot", run_id="run-explicit-2"
+            ),
+            actor=actor,
+            gateway=FakeGateway(),
+        )
+    )
+    assert res_explicit == {
+        "cancelled": True,
+        "thread_id": "th-2",
+        "run_ids": ["run-explicit-2"],
+    }
+    res_del = asyncio.run(
+        studio_router.delete_expert_thread(
+            req,
+            "th-del-1",
+            graph_id="eval_copilot",
+            actor=actor,
+            gateway=FakeGateway(),
+        )
+    )
+    assert res_del == {"deleted": True, "thread_id": "th-del-1"}
+    assert cancelled_calls == [
+        ("th-1", "run-live-1"),
+        ("th-2", "run-explicit-2"),
+        ("deleted", "th-del-1"),
+    ]

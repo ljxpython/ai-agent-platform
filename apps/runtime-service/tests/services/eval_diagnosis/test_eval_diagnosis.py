@@ -454,3 +454,37 @@ def test_diagnosis_working_memory_and_context_overflow_recovery():
     assert run_id in persisted["pinned_entities"]["run_id"]
     assert "refund_02" in persisted["pinned_entities"]["case_key"]
     assert "infra_error" in persisted["pinned_entities"]["root_cause_layer"]
+
+
+def test_summarize_group_runs_tool_and_scope_prompt(monkeypatch):
+    from types import SimpleNamespace
+
+    from runtime_service.services.eval_diagnosis.capabilities import TOOL_NAMES
+    from runtime_service.services.eval_diagnosis.prompts import SYSTEM_PROMPT
+    from runtime_service.services.eval_diagnosis.tools import make_tools
+
+    assert "summarize_group_runs" in TOOL_NAMES
+    assert "单题聚焦模式" in SYSTEM_PROMPT
+    assert "整组模式" in SYSTEM_PROMPT
+
+    captured: list[tuple[str, str, dict]] = []
+
+    def fake_post(action: str, path: str, payload: dict):
+        captured.append((action, path, payload))
+        return {"total_runs": len(payload["run_ids"]), "runs": []}
+
+    monkeypatch.setattr(
+        "runtime_service.services.eval_diagnosis.tools.safe_eval_internal_post",
+        fake_post,
+    )
+    facts = SimpleNamespace(principal=SimpleNamespace(project_id="proj-1"))
+    tools = {t.name: t for t in make_tools(facts)}
+    assert "summarize_group_runs" in tools
+
+    res = tools["summarize_group_runs"].invoke({"run_ids": "run-a, run-b"})
+    assert res["total_runs"] == 2
+    assert captured[0] == (
+        "diagnosis-group-summary",
+        "/api/evaluation/internal/diagnosis-group-summary",
+        {"project_id": "proj-1", "run_ids": ["run-a", "run-b"]},
+    )

@@ -245,7 +245,7 @@ async function openMlflowTrace(rc: EvalRunCaseItem, projectId: string) {
       experimentId: experimentId || undefined,
       threadId: threadId || undefined,
       projectId,
-      view: resolvedTraceId ? "trace" : "sessions",
+      view: threadId ? "sessions" : "trace",
     });
 
     if (!url) {

@@ -1537,6 +1537,7 @@ function scanToolOutcomesFromValues(
 export interface ExpertStreamCallbacks {
   onChunk: (fullText: string, reasoning?: string) => void;
   onReasoning?: (reasoning: string) => void;
+  onRunId?: (runId: string) => void;
   onError?: (message: string) => void;
   onInterrupt?: (interrupts: ExpertInterruptRequest[]) => void;
   onCasesMutated?: () => void;
@@ -1592,6 +1593,20 @@ export async function consumeExpertSseResponse(
     }
 
     const { method, data } = unwrapExpertChunk(eventName, parsed);
+    if (
+      (method === "metadata" || method === "lifecycle") &&
+      data &&
+      typeof data === "object"
+    ) {
+      const rid = String(
+        (data as Record<string, unknown>).run_id ??
+          (data as Record<string, unknown>).id ??
+          "",
+      ).trim();
+      if (rid) {
+        callbacks.onRunId?.(rid);
+      }
+    }
     if (method === "error") {
       const msg = String(
         (data as { message?: string })?.message ?? "专家图执行出错",
@@ -1703,18 +1718,25 @@ export async function consumeExpertSseResponse(
     }
   };
 
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) {
-      if (buffer.trim()) processLine(buffer);
-      break;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) {
+        if (buffer.trim()) processLine(buffer);
+        break;
+      }
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const raw of lines) {
+        processLine(raw);
+      }
     }
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split(/\r?\n/);
-    buffer = lines.pop() ?? "";
-    for (const raw of lines) {
-      processLine(raw);
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      return fullText;
     }
+    throw err;
   }
   return fullText;
 }
@@ -1729,6 +1751,7 @@ export async function streamExpertTurn(
     ref_id?: string | null;
   },
   callbacks: ExpertStreamCallbacks,
+  signal?: AbortSignal,
 ): Promise<string> {
   const authorizedFetch = createLanggraphAuthorizedFetch();
   const base = platformApiBaseUrl.replace(/\/+$/, "");
@@ -1740,6 +1763,7 @@ export async function streamExpertTurn(
       "x-project-id": projectId,
     },
     body: JSON.stringify(payload),
+    signal,
   });
   return consumeExpertSseResponse(response, callbacks);
 }
@@ -1752,6 +1776,7 @@ export async function respondExpertInterrupt(
     command: { resume: Record<string, unknown> };
   },
   callbacks: ExpertStreamCallbacks,
+  signal?: AbortSignal,
 ): Promise<string> {
   const authorizedFetch = createLanggraphAuthorizedFetch();
   const base = platformApiBaseUrl.replace(/\/+$/, "");
@@ -1763,6 +1788,43 @@ export async function respondExpertInterrupt(
       "x-project-id": projectId,
     },
     body: JSON.stringify(payload),
+    signal,
   });
   return consumeExpertSseResponse(response, callbacks);
+}
+
+export async function cancelExpertTurn(
+  projectId: string,
+  threadId: string,
+  payload: {
+    graph_id: "eval_copilot" | "eval_diagnosis";
+    run_id?: string | null;
+  },
+): Promise<{ cancelled: boolean; thread_id: string; run_ids: string[] }> {
+  const { data } = await platformHttpClient.post<{
+    cancelled: boolean;
+    thread_id: string;
+    run_ids: string[];
+  }>(
+    `/api/evaluation/studio/experts/threads/${encodeURIComponent(threadId)}/cancel`,
+    payload,
+    { headers: projectHeaders(projectId) },
+  );
+  return data;
+}
+
+export async function deleteExpertThread(
+  projectId: string,
+  threadId: string,
+  graphId?: "eval_copilot" | "eval_diagnosis",
+): Promise<{ deleted: boolean; thread_id: string }> {
+  const query = graphId ? `?graph_id=${encodeURIComponent(graphId)}` : "";
+  const { data } = await platformHttpClient.delete<{
+    deleted: boolean;
+    thread_id: string;
+  }>(
+    `/api/evaluation/studio/experts/threads/${encodeURIComponent(threadId)}${query}`,
+    { headers: projectHeaders(projectId) },
+  );
+  return data;
 }

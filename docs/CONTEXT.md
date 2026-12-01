@@ -18,7 +18,7 @@ Task23当前批准的双机迁移、单并发连续容量及合并后联合读�
 
 用户于2026-11-21批准沉淀OOM经验：Runtime内部CHAIN采集去重写入本仓经验库；有界取证、软内存阈值与Loki标签治理写入关联EvalFlow经验库，索引已更新。该知识提交仅文档；随后Task22的正式加载与生产验收单独留证。
 
-> **最后更新：** 2026-11-30（完成 [定时巡检批次分析与 L3 标定/L2 标尺全局台账](projects/20261130-eval-patrol-analytics-and-l3-ledger/README.md) 并升级巡检内联详情页与跳转定位：外层巡检列表去除刺眼门禁报错标签，点击任务进入内联详情页查看门禁结论/原因、5 维分析指标、ECharts 趋势图与各批次通过情况；修复 `openRun` + `RunResultsPanel` 精准跳转定位；前端 `46 passed`、`vite build` 0 错误，已部署 `sshmy1` 并验证首页 `200`。前序：[共用评测集与跨项目目标执行修复](projects/20261130-shared-eval-suite-and-target-project/README.md) 与 `eval-runner` 多轮仿真评分修复均已部署上线）。
+> **最后更新：** 2026-12-01（完成 [独立评测中台专题 16](projects/20261128-independent-eval-platform/16-expert-stop-session-trace-and-group-diagnosis.md) 编码、全栈验证并已部署上线 `sshmy1`：1）放开同租户 `shared` 评测集编辑与定时巡检权限并向 `sshmy1` 录入 5 套评测集及将 `GAIA_Batch1_38题全集` 设为全平台可见（7 套 60 题可用）；2）落地出题/诊断专家「停止生成」全链路、`MLflow Trace ↗` 默认整会话全景跳转，以及打擂大厅「AI 整组诊断」与单 Case/单 Run/整组三档上下文隔离；3）新增平台助手与评测双专家历史对话二次确认删除，并补齐专家消息头部 `[当前评测 run_id: ...]` / `[当前题库 suite_id: ...]` 显式标识修复未自动取证问题。`platform-api` 19 passed、`runtime-service` 8 passed、`platform-web` 20 套件 92 passed / `vue-tsc` / `vite build` 0 错误；三端已同步 `sshmy1` 并重启 `agent-platform-api` / `agent-runtime-api` / `agent-runtime-worker`（均 `active`），`8123/ok` 与前端首页 `200`、OpenAPI 新路由（含 `DELETE /experts/threads/{thread_id}`）与工具注册均已验证通过）。
 > **AI 读取规则：** 每次新会话开始前主动读此文件；改动完成后更新对应行。
 > **维护规则（渐进式快照）：**
 > - 「最近改动」只保留最新一条完整描述；新条目写入时将上一条折叠进「本月归并」

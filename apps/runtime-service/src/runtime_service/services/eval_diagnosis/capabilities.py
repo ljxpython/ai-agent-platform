@@ -7,6 +7,7 @@ TOOL_NAMES: tuple[str, ...] = (
     "read_diagnosis_skill",
     "read_evidence",
     "analyze_run_failures",
+    "summarize_group_runs",
     "fetch_cleaned_agent_trace",
     "fetch_agent_runtime_logs",
     "inspect_case_definition_and_capabilities",

@@ -273,9 +273,11 @@ def list_patrols(factory, *, project_id: str) -> dict[str, Any]:
 def create_patrol(factory, *, project_id: str, actor_id: str, body) -> dict[str, Any]:
     expr, _ = validate_cron_and_timezone(body.cron_expr, body.timezone)
     with session_scope(factory) as session:
-        suite = session.get(EvalSuite, str(body.suite_id))
-        if suite is None or suite.owner_project_id != project_id:
-            raise NotFoundError(code="eval_suite_not_found", message="评测集不存在。")
+        from platform_api.modules.evaluation.studio_service import (
+            _require_readable_suite,
+        )
+
+        suite = _require_readable_suite(session, str(body.suite_id), project_id)
 
         resolved_graph = _resolve_target_graph(
             session,
