@@ -488,3 +488,22 @@ def test_summarize_group_runs_tool_and_scope_prompt(monkeypatch):
         "/api/evaluation/internal/diagnosis-group-summary",
         {"project_id": "proj-1", "run_ids": ["run-a", "run-b"]},
     )
+
+    rejected = tools["emit_optimization_plan"].invoke(
+        {
+            "title": "占位",
+            "root_cause_layer": "eval_artifact_issue",
+            "summary": "占位",
+            "action_items": [{"area": "eval", "change": "test"}],
+        }
+    )
+    assert "error" in rejected
+    accepted = tools["emit_optimization_plan"].invoke(
+        {
+            "title": "调整 df-resil-01 断言",
+            "root_cause_layer": "eval_artifact_issue",
+            "summary": "改用否定语境识别",
+            "action_items": [{"area": "eval", "change": "更新词表"}],
+        }
+    )
+    assert accepted["optimization_plan"]["title"] == "调整 df-resil-01 断言"

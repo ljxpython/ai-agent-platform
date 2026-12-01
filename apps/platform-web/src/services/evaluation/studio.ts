@@ -1299,12 +1299,18 @@ function unwrapExpertChunk(
 function extractDeltaChunksFromMessagesArray(items: unknown[]): {
   textDelta: string;
   reasoningDelta: string;
+  messageId: string;
 } {
   let textDelta = "";
   let reasoningDelta = "";
+  let messageId = "";
   for (const item of items) {
     if (!item || typeof item !== "object") continue;
     const obj = item as Record<string, unknown>;
+    if (!messageId) {
+      const candidateId = String(obj.id ?? obj.message_id ?? "").trim();
+      if (candidateId) messageId = candidateId;
+    }
     const eventType = typeof obj.event === "string" ? obj.event : "";
     // LangChain protocol lifecycle events (`message-start`, `content-block-start`,
     // `content-block-finish`, `message-finish`) carry finalized/skeleton blocks that
@@ -1366,7 +1372,7 @@ function extractDeltaChunksFromMessagesArray(items: unknown[]): {
       reasoningDelta += extraReasoning;
     }
   }
-  return { textDelta, reasoningDelta };
+  return { textDelta, reasoningDelta, messageId };
 }
 
 function extractLastAssistantFromValues(payload: unknown): {
@@ -1563,6 +1569,8 @@ export async function consumeExpertSseResponse(
   let fullReasoning = "";
   let sawMessageDeltas = false;
   let hasLiveContent = false;
+  let lastStreamMessageId = "";
+  let sawToolBetweenText = false;
   const seenToolOutcomes = new Set<string>();
 
   const emitProgress = (nextText: string, nextReasoning: string) => {
@@ -1665,10 +1673,25 @@ export async function consumeExpertSseResponse(
     }
 
     if (method === "messages" && Array.isArray(data)) {
-      const { textDelta, reasoningDelta } =
+      const { textDelta, reasoningDelta, messageId } =
         extractDeltaChunksFromMessagesArray(data);
       if (textDelta || reasoningDelta) {
         if (textDelta) {
+          const isNewAssistantTurn =
+            (lastStreamMessageId &&
+              messageId &&
+              messageId !== lastStreamMessageId) ||
+            sawToolBetweenText;
+          if (
+            isNewAssistantTurn &&
+            rawStreamText.trim().length > 0 &&
+            !rawStreamText.endsWith("\n\n") &&
+            !textDelta.startsWith("\n")
+          ) {
+            rawStreamText += rawStreamText.endsWith("\n") ? "\n" : "\n\n";
+          }
+          if (messageId) lastStreamMessageId = messageId;
+          sawToolBetweenText = false;
           sawMessageDeltas = true;
           rawStreamText += textDelta;
         }
@@ -1702,6 +1725,21 @@ export async function consumeExpertSseResponse(
       }
     } else if (method === "values") {
       scanToolOutcomesFromValues(data, seenToolOutcomes, callbacks);
+      if (rawStreamText.trim().length > 0 && hasLiveContent) {
+        const msgs = (data as { messages?: unknown })?.messages;
+        const tail = Array.isArray(msgs) ? msgs[msgs.length - 1] : null;
+        const tailRole =
+          tail && typeof tail === "object"
+            ? String(
+                (tail as Record<string, unknown>).type ??
+                  (tail as Record<string, unknown>).role ??
+                  "",
+              )
+            : "";
+        if (tailRole === "tool" || tailRole === "ToolMessage") {
+          sawToolBetweenText = true;
+        }
+      }
       const val = extractLastAssistantFromValues(data);
       const nextText = !hasLiveContent && val.content ? val.content : fullText;
       const nextReasoning =
@@ -1710,6 +1748,12 @@ export async function consumeExpertSseResponse(
         emitProgress(nextText, nextReasoning);
       }
     } else if (method === "updates" && data && typeof data === "object") {
+      if (
+        rawStreamText.trim().length > 0 &&
+        "tools" in (data as Record<string, unknown>)
+      ) {
+        sawToolBetweenText = true;
+      }
       for (const nodeVal of Object.values(data as Record<string, unknown>)) {
         if (nodeVal && typeof nodeVal === "object") {
           scanToolOutcomesFromValues(nodeVal, seenToolOutcomes, callbacks);

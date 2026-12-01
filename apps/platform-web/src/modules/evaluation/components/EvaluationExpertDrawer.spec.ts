@@ -628,4 +628,24 @@ describe("评测双专家工业级流式推理与抽屉渲染", () => {
       ),
     ).toBeNull();
   });
+
+  it("consumeExpertSseResponse 跨工具调用或新消息段之间自动插入空行分段，不粘连 Markdown 标题", async () => {
+    const encoder = new TextEncoder();
+    const ssePayload = [
+      'event: messages\ndata: [{"id":"msg-1","type":"AIMessageChunk","content":"准备调用工具核查："}]\n\n',
+      'event: updates\ndata: {"tools":{"messages":[]}}\n\n',
+      'event: messages\ndata: [{"id":"msg-2","type":"AIMessageChunk","content":"## ① 结论速览"}]\n\n',
+    ].join("");
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode(ssePayload));
+        controller.close();
+      },
+    });
+    const fakeResponse = new Response(stream, { status: 200 });
+    const result = await studioService.consumeExpertSseResponse(fakeResponse, {
+      onChunk: () => {},
+    });
+    expect(result).toBe("准备调用工具核查：\n\n## ① 结论速览");
+  });
 });

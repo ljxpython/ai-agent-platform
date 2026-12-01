@@ -225,6 +225,14 @@ def make_tools(facts: Any):
         verification_focus: str = "",
     ) -> dict[str, Any]:
         """生成结构化 Agent 优化方案卡（无副作用）。action_items 每项必须使用英文键 area（如 prompt/tool/rag/routing）、change（具体改动说明）和可选 diff（Before/After 示例）；请在回复末尾附上返回的 JSON 代码块以便用户一键复制改造清单。"""
+        placeholder_vals = {"", "占位", "placeholder", "todo", "tbd"}
+        if (
+            str(title or "").strip().lower() in placeholder_vals
+            or str(summary or "").strip().lower() in placeholder_vals
+        ):
+            return {
+                "error": "请直接填写真实完整的 title 与 summary，严禁传入“占位”等草稿字段。"
+            }
         plan = {
             "title": title,
             "root_cause_layer": root_cause_layer,
