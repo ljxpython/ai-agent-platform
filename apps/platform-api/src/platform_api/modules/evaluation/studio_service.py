@@ -1039,9 +1039,18 @@ def control_run(
                     code="eval_run_invalid_state",
                     message="当前状态不支持继续未完成任务。",
                 )
+            resumable = 0
             for c in cases:
                 if c.status in {"paused", "cancelled", "running"}:
                     c.status = "pending"
+                    resumable += 1
+                elif c.status == "pending":
+                    resumable += 1
+            if resumable == 0:
+                raise BadRequestError(
+                    code="eval_no_pending_cases",
+                    message="所有用例均已收口，没有可继续的未完成任务；如需重跑失败题请使用「仅重跑失败题」。",
+                )
             run.status = "queued"
             run.finished_at = None
         elif action == "retry_failed":
@@ -1058,8 +1067,10 @@ def control_run(
             run.status = "queued"
             run.finished_at = None
         elif action == "rescore":
-            run.status = "rescoring"
-            run.finished_at = None
+            raise BadRequestError(
+                code="eval_rescore_not_supported",
+                message="当前版本暂未接入「同证据重评」后台执行器，请使用「仅重跑失败题」或发起新的评测。",
+            )
         prev_summary = (
             dict(run.summary_metrics_json)
             if isinstance(run.summary_metrics_json, dict)

@@ -2927,3 +2927,82 @@ def test_diagnosis_group_summary_and_expert_cancel(tmp_path):
         ("th-2", "run-explicit-2"),
         ("deleted", "th-del-1"),
     ]
+
+
+def test_control_run_rejects_resume_without_pending_cases_and_rescore() -> None:
+    from platform_api.modules.evaluation.models import (
+        EvalRun,
+        EvalSuite,
+        EvalSuiteVersion,
+    )
+
+    app, factory, project_id, target_project_id, agent_id, model_id, _ = _make_app()
+    client = TestClient(app)
+    headers = {"x-project-id": project_id}
+    suite_id = str(uuid4())
+    version_id = str(uuid4())
+    run_id = str(uuid4())
+
+    with factory() as session:
+        session.add(
+            EvalSuite(
+                id=suite_id,
+                owner_project_id=project_id,
+                name="control-guard-suite",
+                created_by="u1",
+            )
+        )
+        session.add(
+            EvalSuiteVersion(
+                id=version_id,
+                suite_id=suite_id,
+                version_num=1,
+                content_hash="hash-1",
+                frozen_cases_json=[{"case_key": "CASE-1", "turns": [{"user": "hi"}]}],
+                published_by="u1",
+            )
+        )
+        session.add(
+            EvalRun(
+                id=run_id,
+                suite_id=suite_id,
+                version_id=version_id,
+                owner_project_id=project_id,
+                target_project_id=target_project_id,
+                target_graph_id="reference_agent",
+                target_agent_id=agent_id,
+                target_model_id=model_id,
+                status="failed",
+                created_by="u1",
+            )
+        )
+        session.add(
+            EvalRunCase(
+                id=str(uuid4()),
+                run_id=run_id,
+                case_key="CASE-1",
+                status="failed",
+            )
+        )
+        session.commit()
+
+    res_resume = client.post(
+        f"/api/evaluation/studio/runs/{run_id}/control",
+        headers=headers,
+        json={"action": "resume"},
+    )
+    assert res_resume.status_code == 400
+    assert res_resume.json()["error"]["code"] == "eval_no_pending_cases"
+
+    res_rescore = client.post(
+        f"/api/evaluation/studio/runs/{run_id}/control",
+        headers=headers,
+        json={"action": "rescore"},
+    )
+    assert res_rescore.status_code == 400
+    assert res_rescore.json()["error"]["code"] == "eval_rescore_not_supported"
+
+    with factory() as session:
+        run = session.get(EvalRun, run_id)
+        assert run is not None
+        assert run.status == "failed"

@@ -5,6 +5,7 @@ import BaseInput from "@/components/base/BaseInput.vue";
 import BaseSelect from "@/components/base/BaseSelect.vue";
 import MetricCard from "@/components/platform/MetricCard.vue";
 import StatusPill from "@/components/platform/StatusPill.vue";
+import { resolveRunStatusDisplay } from "@/modules/evaluation/utils/runStatus";
 import FixturePreviewList from "@/modules/evaluation/components/FixturePreviewList.vue";
 import {
   buildMlflowTraceUrl,
@@ -137,6 +138,30 @@ watch(
 const summary = computed(
   () => (props.activeRun.summary_metrics ?? {}) as Record<string, any>,
 );
+
+const hasResumableCases = computed(() => {
+  if (props.runCases.length > 0) {
+    return props.runCases.some((rc) =>
+      ["pending", "paused", "cancelled", "running"].includes(rc.status),
+    );
+  }
+  const progress = (summary.value.progress ?? {}) as Record<string, any>;
+  return (
+    Number(progress.pending ?? 0) +
+      Number(progress.paused ?? 0) +
+      Number(progress.cancelled ?? 0) +
+      Number(progress.running ?? 0) >
+    0
+  );
+});
+
+const hasFailedCases = computed(() => {
+  if (props.runCases.length > 0) {
+    return props.runCases.some((rc) => ["failed", "error"].includes(rc.status));
+  }
+  const progress = (summary.value.progress ?? {}) as Record<string, any>;
+  return Number(progress.failed ?? 0) + Number(progress.error ?? 0) > 0;
+});
 
 const caseCounts = computed(() => {
   const counts = {
@@ -374,8 +399,8 @@ function barPct(count: number) {
         <h3 class="text-sm font-semibold">
           批次白盒取证 · #{{ activeRun.id.slice(0, 8) }}
         </h3>
-        <StatusPill :tone="statusTone(activeRun.status)">{{
-          activeRun.status
+        <StatusPill :tone="resolveRunStatusDisplay(activeRun).tone">{{
+          resolveRunStatusDisplay(activeRun).label
         }}</StatusPill>
         <span
           v-if="activeRun.version_num"
@@ -432,7 +457,13 @@ function barPct(count: number) {
           :disabled="
             activeRun.status === 'running' ||
             activeRun.status === 'queued' ||
-            activeRun.status === 'completed'
+            activeRun.status === 'completed' ||
+            !hasResumableCases
+          "
+          :title="
+            !hasResumableCases
+              ? '所有用例均已收口，无未完成任务'
+              : '继续执行未完成的用例'
           "
           @click="emit('control', activeRun.id, 'resume')"
         >
@@ -442,21 +473,18 @@ function barPct(count: number) {
           size="sm"
           variant="secondary"
           :disabled="
-            activeRun.status === 'running' || activeRun.status === 'queued'
+            activeRun.status === 'running' ||
+            activeRun.status === 'queued' ||
+            !hasFailedCases
+          "
+          :title="
+            !hasFailedCases
+              ? '当前没有失败或异常用例'
+              : '仅重跑失败或异常的用例'
           "
           @click="emit('control', activeRun.id, 'retry_failed')"
         >
           仅重跑失败题
-        </BaseButton>
-        <BaseButton
-          size="sm"
-          variant="secondary"
-          :disabled="
-            activeRun.status === 'running' || activeRun.status === 'queued'
-          "
-          @click="emit('control', activeRun.id, 'rescore')"
-        >
-          同证据重评
         </BaseButton>
         <BaseButton
           size="sm"

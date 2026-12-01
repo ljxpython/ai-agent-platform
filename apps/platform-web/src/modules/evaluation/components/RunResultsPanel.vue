@@ -6,6 +6,7 @@ import EmptyState from "@/components/platform/EmptyState.vue";
 import MetricCard from "@/components/platform/MetricCard.vue";
 import StatusPill from "@/components/platform/StatusPill.vue";
 import RunEvidenceDetail from "@/modules/evaluation/components/RunEvidenceDetail.vue";
+import { resolveRunStatusDisplay } from "@/modules/evaluation/utils/runStatus";
 import type {
   EvalRunCaseItem,
   EvalRunItem,
@@ -294,15 +295,6 @@ function quickCompareRun(run: EvalRunItem, groupItems: EvalRunItem[]) {
     emit("compare", run.id, run.id);
   }
 }
-
-function statusTone(status: string) {
-  if (status === "completed" || status === "success") return "success";
-  if (status === "failed" || status === "error" || status === "cancelled")
-    return "danger";
-  if (status === "running" || status === "queued" || status === "rescoring")
-    return "info";
-  return "warning";
-}
 </script>
 
 <template>
@@ -373,8 +365,9 @@ function statusTone(status: string) {
                   <span class="font-mono font-semibold text-sm">
                     打擂 #{{ r.id.slice(0, 8) }}
                   </span>
-                  <StatusPill :tone="statusTone(r.status)">
-                    {{ r.status }} · {{ runProgress(r).percent }}%
+                  <StatusPill :tone="resolveRunStatusDisplay(r).tone">
+                    {{ resolveRunStatusDisplay(r).label }} ·
+                    {{ runProgress(r).percent }}%
                   </StatusPill>
                   <StatusPill v-if="r.trigger_type === 'patrol'" tone="info">
                     定时巡检{{ r.patrol_name ? ` · ${r.patrol_name}` : "" }}
@@ -708,8 +701,8 @@ function statusTone(status: string) {
                       >
                         已展开取证
                       </span>
-                      <StatusPill :tone="statusTone(run.status)">{{
-                        run.status
+                      <StatusPill :tone="resolveRunStatusDisplay(run).tone">{{
+                        resolveRunStatusDisplay(run).label
                       }}</StatusPill>
                       <StatusPill
                         v-if="run.trigger_type === 'patrol'"

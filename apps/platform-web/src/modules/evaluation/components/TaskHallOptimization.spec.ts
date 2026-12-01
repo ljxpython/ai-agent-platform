@@ -232,7 +232,10 @@ const commonStubs = {
     props: ["label", "value", "hint"],
     template: "<div><span>{{ label }}</span><span>{{ value }}</span></div>",
   },
-  StatusPill: { template: "<span><slot /></span>" },
+  StatusPill: {
+    props: ["tone"],
+    template: '<span :data-tone="tone"><slot /></span>',
+  },
   EmptyState: { template: "<div>empty</div>" },
 };
 
@@ -510,5 +513,137 @@ describe("Task Hall Optimization Components", () => {
     expect(wrapper.emitted("openGroupDiagnosis")?.[0]?.[0]).toEqual([
       historyRun2.id,
     ]);
+  });
+
+  it("RunEvidenceDetail disables resume when all cases are settled, hides rescore, and toggles retry_failed by failed cases", () => {
+    const settledFailedRun: EvalRunItem = {
+      ...historyRun1,
+      id: "run-settled-failed",
+      status: "failed",
+    };
+    const failedCase: EvalRunCaseItem = {
+      id: "rc-failed-only",
+      run_id: "run-settled-failed",
+      case_key: "CASE-FAIL",
+      status: "failed",
+      score: 0,
+      passed: false,
+      verdict_reason: "未通过",
+      latency_ms: 1000,
+      ttft_ms: 200,
+      trace_ids: [],
+      thread_id: null,
+      case_snapshot: { user_input: "q1" },
+      judge_detail: {},
+      metrics: {},
+      evidence_bundle: {},
+    };
+
+    const settledWrapper = mount(RunEvidenceDetail, {
+      props: {
+        activeRun: settledFailedRun,
+        runCases: [failedCase],
+        loading: false,
+      },
+      global: { stubs: commonStubs },
+    });
+
+    const buttons = settledWrapper.findAll("button");
+    const resumeBtn = buttons.find((b) => b.text().includes("继续未完成"));
+    const retryFailedBtn = buttons.find((b) =>
+      b.text().includes("仅重跑失败题"),
+    );
+    const rescoreBtn = buttons.find((b) => b.text().includes("同证据重评"));
+
+    expect(resumeBtn?.attributes("disabled")).toBeDefined();
+    expect(retryFailedBtn?.attributes("disabled")).toBeUndefined();
+    expect(rescoreBtn).toBeUndefined();
+
+    const pausedPendingRun: EvalRunItem = {
+      ...historyRun1,
+      id: "run-paused-pending",
+      status: "paused",
+    };
+    const pendingCase: EvalRunCaseItem = {
+      ...failedCase,
+      id: "rc-pending-only",
+      run_id: "run-paused-pending",
+      status: "pending",
+      passed: null,
+    };
+
+    const pausedWrapper = mount(RunEvidenceDetail, {
+      props: {
+        activeRun: pausedPendingRun,
+        runCases: [pendingCase],
+        loading: false,
+      },
+      global: { stubs: commonStubs },
+    });
+
+    const pausedBtns = pausedWrapper.findAll("button");
+    const pausedResumeBtn = pausedBtns.find((b) =>
+      b.text().includes("继续未完成"),
+    );
+    const pausedRetryBtn = pausedBtns.find((b) =>
+      b.text().includes("仅重跑失败题"),
+    );
+    expect(pausedResumeBtn?.attributes("disabled")).toBeUndefined();
+    expect(pausedRetryBtn?.attributes("disabled")).toBeDefined();
+  });
+
+  it("RunResultsPanel distinguishes partial failure (warning) from infra error (danger) and completed (success)", () => {
+    const partialFailedRun: EvalRunItem = {
+      ...historyRun1,
+      id: "run-partial-failed",
+      status: "failed",
+      summary_metrics: {
+        overall_score: 0.67,
+        progress: {
+          total: 3,
+          active_total: 3,
+          completed: 2,
+          failed: 1,
+          error: 0,
+        },
+      },
+    };
+    const infraErrorRun: EvalRunItem = {
+      ...historyRun1,
+      id: "run-infra-error",
+      status: "failed",
+      created_at: "2026-11-28T01:00:00Z",
+      summary_metrics: {
+        overall_score: 0,
+        error: "上游模型 503",
+        progress: {
+          total: 3,
+          active_total: 3,
+          completed: 0,
+          failed: 1,
+          error: 2,
+        },
+      },
+    };
+
+    const wrapper = mount(RunResultsPanel, {
+      props: {
+        runs: [historyRun2, partialFailedRun, infraErrorRun],
+        suites: mockSuites,
+        activeRun: null,
+        runCases: [],
+      },
+      global: { stubs: commonStubs },
+    });
+
+    const pills = wrapper.findAll("[data-tone]");
+    const partialPill = pills.find((p) => p.text().includes("部分未达标"));
+    const errorPill = pills.find((p) => p.text().includes("执行异常"));
+    const successPill = pills.find((p) => p.text().includes("全部达标"));
+
+    expect(partialPill?.text()).toContain("部分未达标 (2/3 通过)");
+    expect(partialPill?.attributes("data-tone")).toBe("warning");
+    expect(errorPill?.attributes("data-tone")).toBe("danger");
+    expect(successPill?.attributes("data-tone")).toBe("success");
   });
 });
