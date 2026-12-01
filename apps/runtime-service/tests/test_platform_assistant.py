@@ -509,8 +509,9 @@ def test_working_memory_preserves_kv_cache_prefix_across_turn_and_tool_loop():
     )
     middleware.wrap_model_call(
         req1,
-        lambda req: assert_eq(req.system_message, sys_msg)
-        or assert_eq(len(req.messages), 1),
+        lambda req: (
+            assert_eq(req.system_message, sys_msg) or assert_eq(len(req.messages), 1)
+        ),
     )
 
     # Tool loop within Turn 1: after_model records verified_facts to state,
@@ -575,8 +576,10 @@ def test_working_memory_preserves_kv_cache_prefix_across_turn_and_tool_loop():
     )
     middleware.wrap_model_call(
         req2,
-        lambda req: assert_eq(req.system_message, sys_msg)
-        or seen_anchors.append([getattr(m, "name", None) for m in req.messages]),
+        lambda req: (
+            assert_eq(req.system_message, sys_msg)
+            or seen_anchors.append([getattr(m, "name", None) for m in req.messages])
+        ),
     )
     assert seen_anchors[0] == [
         None,
