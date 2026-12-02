@@ -301,6 +301,20 @@ function caseTranscript(rc: EvalRunCaseItem) {
     : [];
 }
 
+function shouldShowFinalAnswer(rc: EvalRunCaseItem): boolean {
+  const transcript = caseTranscript(rc);
+  if (!transcript.length) return true;
+  const finalAnswer = String(
+    (rc.results as Record<string, unknown> | undefined)?.final_answer ?? "",
+  ).trim();
+  if (!finalAnswer) return false;
+  const lastAssistantTurn = [...transcript]
+    .reverse()
+    .find((turn) => String(turn.role || "").toLowerCase() === "assistant");
+  const lastAssistantContent = String(lastAssistantTurn?.content ?? "").trim();
+  return lastAssistantContent !== finalAnswer;
+}
+
 function caseModeLabel(rc: EvalRunCaseItem): string {
   const mode = rc.case_snapshot?.mode;
   if (mode === "simulation") return "动态仿真";
@@ -873,10 +887,7 @@ function barPct(count: number) {
               <div
                 class="p-2.5 rounded bg-white dark:bg-dark-900 border border-gray-200/70 dark:border-dark-700 whitespace-pre-wrap max-h-56 overflow-y-auto space-y-2"
               >
-                <div
-                  v-if="caseTranscript(rc).length"
-                  class="space-y-1.5 border-b border-gray-100 dark:border-dark-800 pb-2"
-                >
+                <div v-if="caseTranscript(rc).length" class="space-y-1.5">
                   <div
                     v-for="(turn, idx) in caseTranscript(rc)"
                     :key="idx"
@@ -885,10 +896,17 @@ function barPct(count: number) {
                     <span class="font-mono font-semibold text-primary-600">
                       [{{ turn.role }}]
                     </span>
-                    <span>{{ String(turn.content || "").slice(0, 400) }}</span>
+                    <span>{{ String(turn.content || "") }}</span>
                   </div>
                 </div>
-                <div>
+                <div
+                  v-if="shouldShowFinalAnswer(rc)"
+                  :class="
+                    caseTranscript(rc).length
+                      ? 'border-t border-gray-100 dark:border-dark-800 pt-2'
+                      : ''
+                  "
+                >
                   {{ (rc.results as any)?.final_answer || "尚无输出正文" }}
                 </div>
               </div>
