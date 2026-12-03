@@ -836,3 +836,64 @@ def test_existing_resource_policy_mismatch_is_never_adopted(node, monkeypatch, f
         node.ledger.resource(row["host"], row["id"], row["workspace"])["status"]
         == "reserved"
     )
+
+
+def test_remote_document_put_forwards_raw_only_when_enabled(node, monkeypatch):
+    from runtime_service.workspace.documents import DocumentWorkspace
+
+    root = RemoteWorkspace(
+        ("tenant", "project", "thread"),
+        "dearflow_agent",
+        "test-host",
+        "test-node",
+        thread_scope_hash("tenant", "project", "thread"),
+    )
+    recorded_args = []
+
+    def fake_call(workspace, op, args, **kw):
+        recorded_args.append((op, dict(args)))
+        return decode(encode(node.rpc(request(op, args))))
+
+    monkeypatch.setattr("runtime_service.workspace.node_client.call", fake_call)
+    RemoteWorkspaceBackend(root).prepare()
+
+    broken_json = (
+        b'{\n  "app": "eval-studio",\n  "port": 2142,\n  "enabled": true,\n}\n'
+    )
+    digest = hashlib.sha256(broken_json).hexdigest()
+
+    # 默认严格模式不携带 raw 字段，向后兼容旧节点并拦截坏 JSON
+    with pytest.raises(DocumentError, match="invalid_document"):
+        DocumentWorkspace(root).put(
+            broken_json, digest, "application/json", "broken_config.json"
+        )
+    strict_puts = [args for op, args in recorded_args if op == "document.put"]
+    assert len(strict_puts) == 1
+    assert "raw" not in strict_puts[0]
+
+    # raw=True 透传至远端 sandbox_node，损坏 JSON 原样以 .json 落盘可读
+    ref = DocumentWorkspace(root).put(
+        broken_json, digest, "application/json", "broken_config.json", raw=True
+    )
+    assert ref["path"] == f"/workspace/uploads/{digest}.json"
+    assert ref["file_name"] == "broken_config.json"
+    assert DocumentWorkspace(root).read(ref["path"])[0] == broken_json
+
+    raw_puts = [args for op, args in recorded_args if op == "document.put"]
+    assert len(raw_puts) == 2
+    assert raw_puts[1].get("raw") is True
+
+    # 远端协议严格校验 raw 必须为 bool
+    with pytest.raises(DocumentError, match="sandbox_request_invalid"):
+        node.rpc(
+            request(
+                "document.put",
+                {
+                    "data": encode(broken_json),
+                    "digest": digest,
+                    "mime": "application/json",
+                    "name": "broken_config.json",
+                    "raw": "true",
+                },
+            )
+        )

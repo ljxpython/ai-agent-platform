@@ -60,7 +60,10 @@ ARGUMENTS = {
     "image.read_asset": ({"path"}, {"path"}),
     "image.put_upload": ({"data", "sha256"}, {"data", "sha256"}),
     "image.save_asset": ({"data", "folder"}, {"data", "folder"}),
-    "document.put": ({"data", "digest", "mime"}, {"data", "digest", "mime", "name"}),
+    "document.put": (
+        {"data", "digest", "mime"},
+        {"data", "digest", "mime", "name", "raw"},
+    ),
     "document.read": ({"path"}, {"path"}),
     "artifact.publish": ({"path"}, {"path"}),
     "artifact.read": ({"path"}, {"path"}),
@@ -158,7 +161,7 @@ def validate_arguments(request):
             raise DocumentError("sandbox_request_invalid")
     if "owner" in args and not 0 < len(args["owner"]) <= 256:
         raise DocumentError("sandbox_request_invalid")
-    for key in ("replace_all", "protected", "artifacts_only", "acknowledged"):
+    for key in ("replace_all", "protected", "artifacts_only", "acknowledged", "raw"):
         if key in args and type(args[key]) is not bool:
             raise DocumentError("sandbox_request_invalid")
     for key in (

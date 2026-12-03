@@ -151,9 +151,15 @@ class DocumentWorkspace:
         from runtime_service.workspace.target import RemoteWorkspace
 
         if isinstance(self.io.root, RemoteWorkspace):
-            return self.io.root.call(
-                "document.put", data=data, digest=digest, mime=mime, name=name
-            )
+            kwargs: dict[str, object] = {
+                "data": data,
+                "digest": digest,
+                "mime": mime,
+                "name": name,
+            }
+            if raw:
+                kwargs["raw"] = True
+            return self.io.root.call("document.put", **kwargs)
         ext = MIME_EXT.get(mime)
         if ext is None:
             raise DocumentError("unsupported_file_type", 415)
