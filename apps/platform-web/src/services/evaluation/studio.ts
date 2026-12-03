@@ -210,6 +210,40 @@ export interface ReadinessResult {
   }>;
 }
 
+export interface CompareToolEventItem {
+  name: string;
+  status: string;
+  duration_ms?: number | null;
+}
+
+export interface CompareToolDiff {
+  jaccard_similarity: number;
+  shared_tools: string[];
+  baseline_unique_tools: string[];
+  candidate_unique_tools: string[];
+  baseline_count: number;
+  candidate_count: number;
+}
+
+export interface CompareMetricDiffItem {
+  layer: string;
+  baseline: number | null;
+  candidate: number | null;
+  delta: number | null;
+  percentage_delta: number | null;
+  baseline_pass_rate?: number | null;
+  candidate_pass_rate?: number | null;
+}
+
+export interface CompareWinTieLoss {
+  total_cases: number;
+  candidate_won: number;
+  baseline_won: number;
+  tie: number;
+  regressed: number;
+  improved: number;
+}
+
 export interface CompareSidePayload {
   status: string;
   rule_passed: boolean | null;
@@ -221,6 +255,8 @@ export interface CompareSidePayload {
   error_category?: string | null;
   final_answer?: string | null;
   metrics?: Array<Record<string, unknown>>;
+  tool_events?: CompareToolEventItem[];
+  simulation?: Record<string, unknown> | null;
   timing_breakdown?: Record<string, number | null>;
   transcript?: Array<Record<string, unknown>>;
   thread_id?: string | null;
@@ -235,6 +271,7 @@ export interface CompareDiffCaseItem {
   expected_answer?: string;
   baseline_score: number | null;
   candidate_score: number | null;
+  score_delta?: number | null;
   baseline_status?: string | null;
   candidate_status?: string | null;
   baseline_ttft_ms?: number | null;
@@ -243,6 +280,7 @@ export interface CompareDiffCaseItem {
   candidate_duration_ms?: number | null;
   baseline?: CompareSidePayload | null;
   candidate?: CompareSidePayload | null;
+  tool_diff?: CompareToolDiff | null;
 }
 
 export interface CompareRunsResult {
@@ -250,6 +288,10 @@ export interface CompareRunsResult {
   baseline: EvalRunItem;
   candidate: EvalRunItem;
   counts: { regressed: number; improved: number; unchanged: number };
+  macro_summary?: {
+    metric_diffs: Record<string, CompareMetricDiffItem>;
+    win_tie_loss: CompareWinTieLoss;
+  };
   regressed: CompareDiffCaseItem[];
   improved: CompareDiffCaseItem[];
   unchanged: CompareDiffCaseItem[];

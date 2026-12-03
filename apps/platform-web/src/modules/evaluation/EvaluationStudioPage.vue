@@ -51,6 +51,7 @@ const studio = useEvaluationStudio(projectId);
 const activeTab = ref<EvalTab>("panorama");
 const showLaunchModal = ref(false);
 const showPkModal = ref(false);
+const pkSelectedRunIds = ref<string[]>([]);
 const showExpertDrawer = ref(false);
 const expertKind = ref<"eval_copilot" | "eval_diagnosis">("eval_copilot");
 const expertRefId = ref("");
@@ -277,10 +278,39 @@ async function handleMatrixSubmit(
 }
 
 async function handleCompare(baselineId: string, candidateId: string) {
+  if (
+    !pkSelectedRunIds.value.includes(baselineId) ||
+    !pkSelectedRunIds.value.includes(candidateId)
+  ) {
+    pkSelectedRunIds.value = [baselineId, candidateId];
+  }
   const res = await studio.loadComparison(baselineId, candidateId);
   if (res) {
     showHistoryDialog.value = false;
     showPkModal.value = true;
+  }
+}
+
+async function handleCompareGroup(runIds: string[]) {
+  const unique = [
+    ...new Set(runIds.map((id) => id.trim()).filter(Boolean)),
+  ].slice(0, 4);
+  if (unique.length < 2) return;
+  pkSelectedRunIds.value = unique;
+  const res = await studio.loadComparison(unique[0], unique[1]);
+  if (res) {
+    showHistoryDialog.value = false;
+    showPkModal.value = true;
+  }
+}
+
+async function handleLaunchNewBattle() {
+  const targetSuite =
+    studio.activeSuite.value ??
+    studio.suites.value.find((s) => Boolean(s.latest_version)) ??
+    studio.suites.value[0];
+  if (targetSuite) {
+    await handleLaunchModal(targetSuite);
   }
 }
 
@@ -602,6 +632,8 @@ function openMlflowDashboard() {
       @select-run="studio.openRun"
       @control="studio.sendRunControl"
       @compare="handleCompare"
+      @compare-group="handleCompareGroup"
+      @launch-new-battle="handleLaunchNewBattle"
       @review="studio.reviewCase"
       @update-review="studio.editReviewCase"
       @delete-review="studio.removeReviewCase"
@@ -729,6 +761,7 @@ function openMlflowDashboard() {
       :show="showPkModal"
       :comparison="studio.comparison.value"
       :runs="studio.runs.value"
+      :selected-run-ids="pkSelectedRunIds"
       @close="showPkModal = false"
       @switch-compare="handleCompare"
       @open-diagnosis="

@@ -3006,3 +3006,187 @@ def test_control_run_rejects_resume_without_pending_cases_and_rescore() -> None:
         run = session.get(EvalRun, run_id)
         assert run is not None
         assert run.status == "failed"
+
+
+def test_compare_runs_includes_tool_diff_and_macro_metric_diffs():
+    from platform_api.modules.evaluation.models import (
+        EvalRun,
+        EvalSuite,
+        EvalSuiteVersion,
+    )
+
+    app, factory, project_id, target_project_id, agent_id, model_id, _ = _make_app()
+    client = TestClient(app)
+    headers = {"x-project-id": project_id}
+    suite_id = str(uuid4())
+    version_id = str(uuid4())
+    base_run_id = str(uuid4())
+    cand_run_id = str(uuid4())
+
+    with factory() as session:
+        session.add(
+            EvalSuite(
+                id=suite_id,
+                owner_project_id=project_id,
+                name="compare-diff-suite",
+                created_by="u1",
+            )
+        )
+        session.add(
+            EvalSuiteVersion(
+                id=version_id,
+                suite_id=suite_id,
+                version_num=1,
+                content_hash="hash-cmp",
+                frozen_cases_json=[
+                    {"case_key": "C-01", "turns": [{"role": "user", "content": "q1"}]},
+                    {"case_key": "C-02", "turns": [{"role": "user", "content": "q2"}]},
+                ],
+                published_by="u1",
+            )
+        )
+        session.add(
+            EvalRun(
+                id=base_run_id,
+                suite_id=suite_id,
+                version_id=version_id,
+                owner_project_id=project_id,
+                target_project_id=target_project_id,
+                target_graph_id="reference_agent",
+                target_agent_id=agent_id,
+                target_model_id=model_id,
+                status="completed",
+                summary_metrics_json={
+                    "overall_score": 0.65,
+                    "metrics_breakdown": {
+                        "completion": {
+                            "layer": "L1",
+                            "avg_score": 0.5,
+                            "pass_rate": 0.5,
+                        },
+                        "faithfulness": {
+                            "layer": "L2",
+                            "avg_score": 0.8,
+                            "pass_rate": 1.0,
+                        },
+                    },
+                },
+                created_by="u1",
+            )
+        )
+        session.add(
+            EvalRun(
+                id=cand_run_id,
+                suite_id=suite_id,
+                version_id=version_id,
+                owner_project_id=project_id,
+                target_project_id=target_project_id,
+                target_graph_id="reference_agent",
+                target_agent_id=agent_id,
+                target_model_id=model_id,
+                status="completed",
+                summary_metrics_json={
+                    "overall_score": 0.9,
+                    "metrics_breakdown": {
+                        "completion": {
+                            "layer": "L1",
+                            "avg_score": 1.0,
+                            "pass_rate": 1.0,
+                        },
+                        "faithfulness": {
+                            "layer": "L2",
+                            "avg_score": 0.8,
+                            "pass_rate": 1.0,
+                        },
+                    },
+                },
+                created_by="u1",
+            )
+        )
+        session.add_all(
+            [
+                EvalRunCase(
+                    id=str(uuid4()),
+                    run_id=base_run_id,
+                    case_key="C-01",
+                    status="failed",
+                    rule_passed=False,
+                    overall_score=0.4,
+                    results_json={
+                        "final_answer": "base ans 1",
+                        "tool_events": [
+                            {
+                                "name": "read_file",
+                                "status": "executed",
+                                "output": "huge payload",
+                            },
+                            {"name": "grep", "status": "error"},
+                        ],
+                    },
+                ),
+                EvalRunCase(
+                    id=str(uuid4()),
+                    run_id=cand_run_id,
+                    case_key="C-01",
+                    status="completed",
+                    rule_passed=True,
+                    overall_score=0.95,
+                    results_json={
+                        "final_answer": "cand ans 1",
+                        "tool_events": [
+                            {"name": "read_file", "status": "executed"},
+                            {"name": "write_file", "status": "executed"},
+                        ],
+                    },
+                ),
+                EvalRunCase(
+                    id=str(uuid4()),
+                    run_id=base_run_id,
+                    case_key="C-02",
+                    status="completed",
+                    rule_passed=True,
+                    overall_score=0.85,
+                    results_json={"final_answer": "same", "tool_events": []},
+                ),
+                EvalRunCase(
+                    id=str(uuid4()),
+                    run_id=cand_run_id,
+                    case_key="C-02",
+                    status="completed",
+                    rule_passed=True,
+                    overall_score=0.85,
+                    results_json={"final_answer": "same", "tool_events": []},
+                ),
+            ]
+        )
+        session.commit()
+
+    res = client.get(
+        f"/api/evaluation/studio/runs/compare?baseline_id={base_run_id}&candidate_id={cand_run_id}",
+        headers=headers,
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["baseline"]["target_model_name"] == "DeepSeek V4 Flash"
+    assert body["macro_summary"]["win_tie_loss"] == {
+        "total_cases": 2,
+        "candidate_won": 1,
+        "baseline_won": 0,
+        "tie": 1,
+        "regressed": 0,
+        "improved": 1,
+    }
+    comp_diff = body["macro_summary"]["metric_diffs"]["completion"]
+    assert comp_diff["delta"] == 0.5
+    assert comp_diff["percentage_delta"] == 100.0
+
+    imp_case = body["improved"][0]
+    assert imp_case["case_key"] == "C-01"
+    assert imp_case["tool_diff"]["shared_tools"] == ["read_file"]
+    assert imp_case["tool_diff"]["baseline_unique_tools"] == ["grep"]
+    assert imp_case["tool_diff"]["candidate_unique_tools"] == ["write_file"]
+    assert imp_case["tool_diff"]["jaccard_similarity"] == 0.3333
+    assert "output" not in imp_case["baseline"]["tool_events"][0]
+
+    unchanged_case = body["unchanged"][0]
+    assert unchanged_case["tool_diff"]["jaccard_similarity"] == 1.0

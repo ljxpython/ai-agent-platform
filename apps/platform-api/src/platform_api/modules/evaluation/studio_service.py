@@ -1110,6 +1110,105 @@ def _extract_frozen_case_meta(frozen_cases: Any) -> dict[str, dict[str, Any]]:
     return meta
 
 
+def _compact_tool_events(raw_events: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_events, list):
+        return []
+    compact: list[dict[str, Any]] = []
+    for ev in raw_events:
+        if not isinstance(ev, dict) or not ev.get("name"):
+            continue
+        item: dict[str, Any] = {
+            "name": str(ev.get("name")),
+            "status": str(ev.get("status") or "executed"),
+        }
+        if isinstance(ev.get("duration_ms"), (int, float)):
+            item["duration_ms"] = ev["duration_ms"]
+        compact.append(item)
+    return compact
+
+
+def _ordered_unique_tool_names(events: list[dict[str, Any]]) -> list[str]:
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for ev in events:
+        name = str(ev.get("name") or "").strip()
+        if name and name not in seen:
+            seen.add(name)
+            ordered.append(name)
+    return ordered
+
+
+def _compute_tool_diff(
+    base_events: list[dict[str, Any]],
+    cand_events: list[dict[str, Any]],
+) -> dict[str, Any]:
+    b_names = _ordered_unique_tool_names(base_events)
+    c_names = _ordered_unique_tool_names(cand_events)
+    b_set = set(b_names)
+    c_set = set(c_names)
+    union = b_set | c_set
+    shared = [name for name in b_names if name in c_set]
+    jaccard = 1.0 if not union else round(len(shared) / len(union), 4)
+    return {
+        "jaccard_similarity": jaccard,
+        "shared_tools": shared,
+        "baseline_unique_tools": [name for name in b_names if name not in c_set],
+        "candidate_unique_tools": [name for name in c_names if name not in b_set],
+        "baseline_count": len(base_events),
+        "candidate_count": len(cand_events),
+    }
+
+
+def _compute_metric_diffs(
+    base_summary: Any,
+    cand_summary: Any,
+) -> dict[str, dict[str, Any]]:
+    b_bd = (
+        base_summary.get("metrics_breakdown") if isinstance(base_summary, dict) else {}
+    )
+    c_bd = (
+        cand_summary.get("metrics_breakdown") if isinstance(cand_summary, dict) else {}
+    )
+    b_map = b_bd if isinstance(b_bd, dict) else {}
+    c_map = c_bd if isinstance(c_bd, dict) else {}
+    diffs: dict[str, dict[str, Any]] = {}
+    for name in sorted(set(b_map) | set(c_map)):
+        b_entry = b_map.get(name) if isinstance(b_map.get(name), dict) else {}
+        c_entry = c_map.get(name) if isinstance(c_map.get(name), dict) else {}
+        b_val = (
+            b_entry.get("avg_score")
+            if isinstance(b_entry.get("avg_score"), (int, float))
+            else b_entry.get("pass_rate")
+        )
+        c_val = (
+            c_entry.get("avg_score")
+            if isinstance(c_entry.get("avg_score"), (int, float))
+            else c_entry.get("pass_rate")
+        )
+        b_num = float(b_val) if isinstance(b_val, (int, float)) else None
+        c_num = float(c_val) if isinstance(c_val, (int, float)) else None
+        delta = (
+            round(c_num - b_num, 4)
+            if (b_num is not None and c_num is not None)
+            else None
+        )
+        pct_delta = (
+            round(((c_num - b_num) / b_num) * 100, 1)
+            if (b_num is not None and c_num is not None and b_num > 0)
+            else None
+        )
+        diffs[name] = {
+            "layer": str(c_entry.get("layer") or b_entry.get("layer") or "L1"),
+            "baseline": b_num,
+            "candidate": c_num,
+            "delta": delta,
+            "percentage_delta": pct_delta,
+            "baseline_pass_rate": b_entry.get("pass_rate"),
+            "candidate_pass_rate": c_entry.get("pass_rate"),
+        }
+    return diffs
+
+
 def _serialize_compare_side(rc: EvalRunCase | None) -> dict[str, Any] | None:
     if rc is None:
         return None
@@ -1127,6 +1226,10 @@ def _serialize_compare_side(rc: EvalRunCase | None) -> dict[str, Any] | None:
         "error_category": rc.error_category,
         "final_answer": res.get("final_answer"),
         "metrics": res.get("metrics") if isinstance(res.get("metrics"), list) else [],
+        "tool_events": _compact_tool_events(res.get("tool_events")),
+        "simulation": (
+            res.get("simulation") if isinstance(res.get("simulation"), dict) else None
+        ),
         "timing_breakdown": (
             res.get("timing_breakdown")
             if isinstance(res.get("timing_breakdown"), dict)
@@ -1171,6 +1274,10 @@ def compare_runs(
         project_names = {
             str(p.id): p.name for p in session.scalars(select(ProjectRecord)).all()
         }
+        model_names = {
+            str(m.id): m.display_name
+            for m in session.scalars(select(RuntimeCatalogModelRecord)).all()
+        }
         base_cases = {
             (c.case_key, c.attempt_idx): c
             for c in session.scalars(
@@ -1184,6 +1291,9 @@ def compare_runs(
             ).all()
         }
         regressed, improved, unchanged = [], [], []
+        candidate_won = 0
+        baseline_won = 0
+        tie_count = 0
         for key in sorted(set(base_cases) | set(cand_cases)):
             b = base_cases.get(key)
             c = cand_cases.get(key)
@@ -1198,56 +1308,91 @@ def compare_runs(
                 or b_res.get("expected_answer")
                 or ""
             )
+            base_side = _serialize_compare_side(b)
+            cand_side = _serialize_compare_side(c)
+            b_score = b.overall_score if b else None
+            c_score = c.overall_score if c else None
+            score_delta = (
+                round(float(c_score) - float(b_score), 4)
+                if isinstance(b_score, (int, float))
+                and isinstance(c_score, (int, float))
+                else None
+            )
             item = {
                 "case_key": key[0],
                 "attempt_idx": key[1],
                 "mode": meta.get("mode", "fixed"),
                 "question": meta.get("question") or "",
                 "expected_answer": expected_answer,
-                "baseline_score": b.overall_score if b else None,
-                "candidate_score": c.overall_score if c else None,
+                "baseline_score": b_score,
+                "candidate_score": c_score,
+                "score_delta": score_delta,
                 "baseline_status": b.status if b else None,
                 "candidate_status": c.status if c else None,
                 "baseline_ttft_ms": b.ttft_ms if b else None,
                 "candidate_ttft_ms": c.ttft_ms if c else None,
                 "baseline_duration_ms": b.duration_ms if b else None,
                 "candidate_duration_ms": c.duration_ms if c else None,
-                "baseline": _serialize_compare_side(b),
-                "candidate": _serialize_compare_side(c),
+                "baseline": base_side,
+                "candidate": cand_side,
+                "tool_diff": _compute_tool_diff(
+                    base_side["tool_events"] if base_side else [],
+                    cand_side["tool_events"] if cand_side else [],
+                ),
             }
             if b_ok and not c_ok:
+                baseline_won += 1
                 regressed.append(item)
             elif not b_ok and c_ok:
+                candidate_won += 1
                 improved.append(item)
-            elif (
-                b is not None
-                and c is not None
-                and isinstance(b.overall_score, (int, float))
-                and isinstance(c.overall_score, (int, float))
-                and abs(c.overall_score - b.overall_score) >= 0.05
-            ):
-                if c.overall_score < b.overall_score:
+            elif score_delta is not None and abs(score_delta) >= 0.05:
+                if score_delta < 0:
+                    baseline_won += 1
                     regressed.append(item)
                 else:
+                    candidate_won += 1
                     improved.append(item)
             else:
+                if score_delta is not None and score_delta > 0.005:
+                    candidate_won += 1
+                elif score_delta is not None and score_delta < -0.005:
+                    baseline_won += 1
+                else:
+                    tie_count += 1
                 unchanged.append(item)
+        total_compared = len(regressed) + len(improved) + len(unchanged)
         return {
             "compatible": base.version_id == cand.version_id,
             "baseline": {
                 **_serialize_run(base),
                 "suite_name": suite_names.get(base.suite_id),
                 "target_project_name": project_names.get(base.target_project_id),
+                "target_model_name": model_names.get(base.target_model_id),
             },
             "candidate": {
                 **_serialize_run(cand),
                 "suite_name": suite_names.get(cand.suite_id),
                 "target_project_name": project_names.get(cand.target_project_id),
+                "target_model_name": model_names.get(cand.target_model_id),
             },
             "counts": {
                 "regressed": len(regressed),
                 "improved": len(improved),
                 "unchanged": len(unchanged),
+            },
+            "macro_summary": {
+                "metric_diffs": _compute_metric_diffs(
+                    base.summary_metrics_json, cand.summary_metrics_json
+                ),
+                "win_tie_loss": {
+                    "total_cases": total_compared,
+                    "candidate_won": candidate_won,
+                    "baseline_won": baseline_won,
+                    "tie": tie_count,
+                    "regressed": len(regressed),
+                    "improved": len(improved),
+                },
             },
             "regressed": regressed,
             "improved": improved,

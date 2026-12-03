@@ -7,10 +7,14 @@ import BaseIcon from "@/components/base/BaseIcon.vue";
 import BaseInput from "@/components/base/BaseInput.vue";
 import BaseSelect from "@/components/base/BaseSelect.vue";
 import StatusPill from "@/components/platform/StatusPill.vue";
+import MultiRunMatrixOverview from "@/modules/evaluation/components/MultiRunMatrixOverview.vue";
+import { buildRunSelectLabel } from "@/modules/evaluation/utils/runMetrics";
 import { buildMlflowTraceUrl } from "@/services/observability/langfuse-url";
 import type {
+  CompareDiffCaseItem,
   CompareRunsResult,
   CompareSidePayload,
+  CompareToolEventItem,
   EvalRunItem,
 } from "@/services/evaluation/studio";
 
@@ -18,6 +22,7 @@ const props = defineProps<{
   show: boolean;
   comparison: CompareRunsResult | null;
   runs?: EvalRunItem[];
+  selectedRunIds?: string[];
 }>();
 
 const emit = defineEmits<{
@@ -27,24 +32,52 @@ const emit = defineEmits<{
 }>();
 
 const activeTab = ref<"macro" | "cases" | "perf">("macro");
+const radarMode = ref<"perf" | "metrics">("perf");
 const caseFilter = ref<"all" | "regressed" | "improved" | "unchanged">("all");
 const searchText = ref("");
+const expandedCaseIds = ref<Record<string, boolean>>({});
+const sameSuiteOnly = ref(false);
 const chartEl = ref<HTMLElement | null>(null);
 let chart: echarts.ECharts | null = null;
 let resizeObserver: ResizeObserver | null = null;
 
-const runSelectOptions = computed(() =>
-  (props.runs ?? []).map((r) => ({
-    label: `#${r.id.slice(0, 8)} · ${r.suite_name || r.suite_id.slice(0, 6)} (${r.target_graph_id} · ${r.status})`,
+const matrixRuns = computed(() => {
+  const ids = props.selectedRunIds ?? [];
+  if (ids.length < 3 || !props.runs?.length) return [];
+  const byId = new Map(props.runs.map((r) => [r.id, r]));
+  return ids
+    .map((id) => byId.get(id))
+    .filter((r): r is EvalRunItem => Boolean(r));
+});
+
+const runSelectOptions = computed(() => {
+  const list = props.runs ?? [];
+  const baseSuiteId = props.comparison?.baseline.suite_id;
+  const filtered =
+    sameSuiteOnly.value && baseSuiteId
+      ? list.filter((r) => r.suite_id === baseSuiteId)
+      : list;
+  const sorted = [...filtered].sort((a, b) => {
+    const aSame = baseSuiteId && a.suite_id === baseSuiteId ? 0 : 1;
+    const bSame = baseSuiteId && b.suite_id === baseSuiteId ? 0 : 1;
+    if (aSame !== bSame) return aSame - bSame;
+    return (b.created_at ?? "").localeCompare(a.created_at ?? "");
+  });
+  return sorted.map((r) => ({
+    label: buildRunSelectLabel(r),
     value: r.id,
-  })),
-);
+  }));
+});
 
 const isSameRunComparison = computed(
   () =>
     Boolean(props.comparison) &&
     props.comparison!.baseline.id === props.comparison!.candidate.id,
 );
+
+function caseRowKey(item: CompareDiffCaseItem): string {
+  return `${item.case_key}-${item.attempt_idx}`;
+}
 
 const allDiffCases = computed(() => {
   if (!props.comparison) return [];
@@ -75,6 +108,23 @@ const allDiffCases = computed(() => {
   );
 });
 
+watch(
+  () => props.comparison,
+  (cmp) => {
+    if (!cmp) {
+      expandedCaseIds.value = {};
+      return;
+    }
+    // 若仅有少数退化题（<= 2），默认展开第 1 道退化题方便开屏即查
+    const firstReg = cmp.regressed[0];
+    expandedCaseIds.value = firstReg ? { [caseRowKey(firstReg)]: true } : {};
+    const hasSubMetrics =
+      Object.keys(cmp.macro_summary?.metric_diffs ?? {}).length >= 3;
+    radarMode.value = hasSubMetrics ? "metrics" : "perf";
+  },
+  { immediate: true },
+);
+
 const baseSummary = computed(
   () =>
     (props.comparison?.baseline.summary_metrics ?? {}) as Record<string, any>,
@@ -83,6 +133,31 @@ const candSummary = computed(
   () =>
     (props.comparison?.candidate.summary_metrics ?? {}) as Record<string, any>,
 );
+
+const winTieLoss = computed(() => {
+  const backend = props.comparison?.macro_summary?.win_tie_loss;
+  if (backend) return backend;
+  const counts = props.comparison?.counts;
+  return {
+    total_cases:
+      (counts?.regressed ?? 0) +
+      (counts?.improved ?? 0) +
+      (counts?.unchanged ?? 0),
+    candidate_won: counts?.improved ?? 0,
+    baseline_won: counts?.regressed ?? 0,
+    tie: counts?.unchanged ?? 0,
+    regressed: counts?.regressed ?? 0,
+    improved: counts?.improved ?? 0,
+  };
+});
+
+const metricDiffEntries = computed(() => {
+  const raw = props.comparison?.macro_summary?.metric_diffs ?? {};
+  return Object.entries(raw).map(([name, d]) => ({
+    name,
+    ...d,
+  }));
+});
 
 function num(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
@@ -104,25 +179,39 @@ function fmtUsd(v: unknown): string {
   return `$${n.toFixed(6)}`;
 }
 
+const scorePair = computed(() => {
+  const b = num(
+    baseSummary.value.overall_score ?? baseSummary.value.tsr_pass_at_1,
+  );
+  const c = num(
+    candSummary.value.overall_score ?? candSummary.value.tsr_pass_at_1,
+  );
+  const delta =
+    b !== null && c !== null ? Math.round((c - b) * 1000) / 10 : null;
+  return { b, c, delta };
+});
+
+const passRatePair = computed(() => {
+  const b = num(baseSummary.value.tsr_pass_at_1);
+  const c = num(candSummary.value.tsr_pass_at_1);
+  const delta =
+    b !== null && c !== null ? Math.round((c - b) * 1000) / 10 : null;
+  return { b, c, delta };
+});
+
 const engineeringAdvice = computed(() => {
   if (!props.comparison) return null;
   if (isSameRunComparison.value) {
     return {
       tone: "warning" as const,
-      text: "当前左右选择了同一场打擂记录，请在右侧下拉框切换另一场历史批次或新版本以查看真实差异对比。",
+      text: "当前左右选择了同一场打擂记录，请在右上角下拉框切换另一场历史批次或同矩阵对照模型查看真实差异。",
     };
   }
-  const bScore = num(
-    baseSummary.value.overall_score ?? baseSummary.value.tsr_pass_at_1,
-  );
-  const cScore = num(
-    candSummary.value.overall_score ?? candSummary.value.tsr_pass_at_1,
-  );
+  const diffPts = scorePair.value.delta;
   const regCount = props.comparison.counts.regressed;
   const impCount = props.comparison.counts.improved;
   const parts: string[] = [];
-  if (bScore !== null && cScore !== null) {
-    const diffPts = Math.round((cScore - bScore) * 1000) / 10;
+  if (diffPts !== null) {
     if (diffPts > 0) parts.push(`【质量提升】对比组综合分领先 +${diffPts} 分`);
     else if (diffPts < 0)
       parts.push(`【质量明显退化】对比组综合分落后 ${diffPts} 分`);
@@ -140,10 +229,10 @@ const engineeringAdvice = computed(() => {
   }
   if (regCount > 0) {
     parts.push(
-      `⚠️ 警告：检测到 ${regCount} 道题目出现退化，请切到「用例胜负榜」逐题排查原因！`,
+      `检测到 ${regCount} 道题目退化，建议切至「用例胜负榜」逐题核查工具链差异与裁判扣分理由`,
     );
   } else if (impCount > 0) {
-    parts.push(`共有 ${impCount} 道题目实现优化突破，0 道退化。`);
+    parts.push(`共有 ${impCount} 道题目实现优化突破，0 道退化`);
   }
   return {
     tone: regCount > 0 ? ("warning" as const) : ("success" as const),
@@ -249,6 +338,7 @@ function sidePerfStats(sideRun: EvalRunItem, summary: Record<string, any>) {
   const bd = (summary.error_breakdown ?? {}) as Record<string, number>;
   return {
     graphId: sideRun.target_graph_id,
+    modelName: sideRun.target_model_name || sideRun.target_graph_id,
     avgMs,
     ttftP50: num(summary.ttft_ms?.p50),
     ttftP95: num(summary.ttft_ms?.p95),
@@ -303,20 +393,47 @@ function renderRadar() {
       ? Math.max(10, 100 - Math.min(90, Math.round(p95 / 350)))
       : 75;
 
+  const subMetrics = metricDiffEntries.value.slice(0, 6);
+  const useSubMetrics = radarMode.value === "metrics" && subMetrics.length >= 3;
+
+  const indicator = useSubMetrics
+    ? subMetrics.map((m) => ({ name: m.name, max: 100 }))
+    : [
+        { name: "任务达成 TSR", max: 100 },
+        { name: "L1 规则通过", max: 100 },
+        { name: "无死循环率", max: 100 },
+        { name: "TTFT 响应", max: 100 },
+        { name: "综合评分", max: 100 },
+      ];
+
+  const baseValues = useSubMetrics
+    ? subMetrics.map((m) => toPct(m.baseline ?? 0))
+    : [
+        toPct(b.tsr_pass_at_1),
+        toPct(b.l1_pass_rate),
+        Math.max(0, 100 - toPct(b.loop_rate)),
+        ttftScore(b.ttft_ms?.p95),
+        toPct(b.overall_score ?? b.tsr_pass_at_1),
+      ];
+
+  const candValues = useSubMetrics
+    ? subMetrics.map((m) => toPct(m.candidate ?? 0))
+    : [
+        toPct(c.tsr_pass_at_1),
+        toPct(c.l1_pass_rate),
+        Math.max(0, 100 - toPct(c.loop_rate)),
+        ttftScore(c.ttft_ms?.p95),
+        toPct(c.overall_score ?? c.tsr_pass_at_1),
+      ];
+
   chart.setOption(
     {
       tooltip: { trigger: "item" },
       legend: { bottom: 0, data: ["基线版本", "候选版本"] },
       radar: {
-        radius: "65%",
+        radius: "62%",
         center: ["50%", "45%"],
-        indicator: [
-          { name: "任务达成 TSR", max: 100 },
-          { name: "L1 规则通过", max: 100 },
-          { name: "无死循环率", max: 100 },
-          { name: "TTFT 响应", max: 100 },
-          { name: "综合评分", max: 100 },
-        ],
+        indicator,
       },
       series: [
         {
@@ -326,25 +443,13 @@ function renderRadar() {
               name: "基线版本",
               itemStyle: { color: "#4f46e5" },
               areaStyle: { color: "rgba(79, 70, 229, 0.14)" },
-              value: [
-                toPct(b.tsr_pass_at_1),
-                toPct(b.l1_pass_rate),
-                Math.max(0, 100 - toPct(b.loop_rate)),
-                ttftScore(b.ttft_ms?.p95),
-                toPct(b.overall_score ?? b.tsr_pass_at_1),
-              ],
+              value: baseValues,
             },
             {
               name: "候选版本",
               itemStyle: { color: "#10b981" },
               areaStyle: { color: "rgba(16, 185, 129, 0.18)" },
-              value: [
-                toPct(c.tsr_pass_at_1),
-                toPct(c.l1_pass_rate),
-                Math.max(0, 100 - toPct(c.loop_rate)),
-                ttftScore(c.ttft_ms?.p95),
-                toPct(c.overall_score ?? c.tsr_pass_at_1),
-              ],
+              value: candValues,
             },
           ],
         },
@@ -365,7 +470,7 @@ function scheduleRadarRender() {
 }
 
 watch(
-  () => [props.show, props.comparison, activeTab.value],
+  () => [props.show, props.comparison, activeTab.value, radarMode.value],
   ([open, , tab]) => {
     if (open && tab === "macro") {
       scheduleRadarRender();
@@ -416,6 +521,46 @@ function onSelectCandidate(id: string) {
   emit("switchCompare", props.comparison.baseline.id, id);
 }
 
+function toggleCaseRow(item: CompareDiffCaseItem) {
+  const k = caseRowKey(item);
+  expandedCaseIds.value[k] = !expandedCaseIds.value[k];
+}
+
+function expandAllCases(expand: boolean) {
+  const next: Record<string, boolean> = {};
+  if (expand) {
+    for (const item of allDiffCases.value) {
+      next[caseRowKey(item)] = true;
+    }
+  }
+  expandedCaseIds.value = next;
+}
+
+function hasAnyToolActivity(item: CompareDiffCaseItem): boolean {
+  const td = item.tool_diff;
+  if (td && (td.baseline_count > 0 || td.candidate_count > 0)) return true;
+  return (
+    Boolean(item.baseline?.tool_events?.length) ||
+    Boolean(item.candidate?.tool_events?.length)
+  );
+}
+
+function toolPillClass(
+  ev: CompareToolEventItem,
+  sharedTools: string[],
+  side: "base" | "cand",
+): string {
+  if (ev.status !== "executed") {
+    return "bg-rose-50 border-rose-200 text-rose-700 dark:bg-rose-950/30 dark:border-rose-800 dark:text-rose-300";
+  }
+  if (sharedTools.includes(ev.name)) {
+    return "bg-gray-50 border-gray-200 text-gray-700 dark:bg-dark-800 dark:border-dark-700 dark:text-dark-200";
+  }
+  return side === "base"
+    ? "bg-indigo-50 border-indigo-300 text-indigo-700 font-semibold dark:bg-indigo-950/40 dark:border-indigo-700 dark:text-indigo-300"
+    : "bg-emerald-50 border-emerald-300 text-emerald-700 font-semibold dark:bg-emerald-950/40 dark:border-emerald-700 dark:text-emerald-300";
+}
+
 function openSideTrace(
   side: CompareSidePayload | null | undefined,
   projectId: string,
@@ -444,6 +589,7 @@ function maxBarWidth(val: number | null, other: number | null): string {
     @close="emit('close')"
   >
     <div v-if="comparison" class="space-y-4">
+      <!-- 顶部上下文信息条 -->
       <div
         class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-gray-100 dark:border-dark-800"
       >
@@ -453,25 +599,28 @@ function maxBarWidth(val: number | null, other: number | null): string {
               comparison.compatible ? "同冻结版本可比" : "跨版本注意口径差异"
             }}
           </StatusPill>
-          <span
-            >基线 #{{ comparison.baseline.id.slice(0, 8) }} ({{
+          <span class="font-medium text-indigo-700 dark:text-indigo-300">
+            基线 #{{ comparison.baseline.id.slice(0, 8) }} ({{
+              comparison.baseline.target_model_name ||
               comparison.baseline.target_graph_id
-            }})</span
-          >
-          <span>VS</span>
-          <span
-            >对比 #{{ comparison.candidate.id.slice(0, 8) }} ({{
+            }})
+          </span>
+          <span class="font-bold text-gray-400">VS</span>
+          <span class="font-medium text-emerald-700 dark:text-emerald-300">
+            对比 #{{ comparison.candidate.id.slice(0, 8) }} ({{
+              comparison.candidate.target_model_name ||
               comparison.candidate.target_graph_id
-            }})</span
-          >
-          <span class="text-rose-600 font-semibold"
-            >退化: {{ comparison.counts.regressed }}</span
-          >
-          <span class="text-emerald-600 font-semibold"
-            >提升: {{ comparison.counts.improved }}</span
-          >
+            }})
+          </span>
+          <span class="text-rose-600 font-semibold">
+            退化: {{ comparison.counts.regressed }}
+          </span>
+          <span class="text-emerald-600 font-semibold">
+            提升: {{ comparison.counts.improved }}
+          </span>
           <span>持平: {{ comparison.counts.unchanged }}</span>
         </div>
+
         <div class="flex items-center gap-2">
           <BaseButton
             v-if="!isSameRunComparison"
@@ -498,6 +647,16 @@ function maxBarWidth(val: number | null, other: number | null): string {
         </div>
       </div>
 
+      <!-- 多模型矩阵同屏榜（选入 3～4 场时显示） -->
+      <MultiRunMatrixOverview
+        :runs="matrixRuns"
+        :baseline-id="comparison.baseline.id"
+        :candidate-id="comparison.candidate.id"
+        @set-baseline="onSelectBaseline"
+        @set-candidate="onSelectCandidate"
+      />
+
+      <!-- 工程诊断建议横幅 -->
       <div
         v-if="engineeringAdvice"
         class="rounded-xl px-4 py-2.5 text-xs flex items-start gap-2 border"
@@ -511,13 +670,14 @@ function maxBarWidth(val: number | null, other: number | null): string {
         <span>{{ engineeringAdvice.text }}</span>
       </div>
 
+      <!-- 页签导航 + 左右对比切换器 -->
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div
           class="inline-flex rounded-lg border border-gray-200 dark:border-dark-700 p-0.5 text-xs bg-gray-50 dark:bg-dark-800"
         >
           <button
             type="button"
-            class="px-3 py-1.5 rounded-md font-medium transition"
+            class="px-3 py-1.5 rounded-md font-medium transition cursor-pointer"
             :class="
               activeTab === 'macro'
                 ? 'bg-primary-600 text-white shadow-sm'
@@ -529,7 +689,7 @@ function maxBarWidth(val: number | null, other: number | null): string {
           </button>
           <button
             type="button"
-            class="px-3 py-1.5 rounded-md font-medium transition"
+            class="px-3 py-1.5 rounded-md font-medium transition cursor-pointer"
             :class="
               activeTab === 'cases'
                 ? 'bg-primary-600 text-white shadow-sm'
@@ -546,7 +706,7 @@ function maxBarWidth(val: number | null, other: number | null): string {
           </button>
           <button
             type="button"
-            class="px-3 py-1.5 rounded-md font-medium transition"
+            class="px-3 py-1.5 rounded-md font-medium transition cursor-pointer"
             :class="
               activeTab === 'perf'
                 ? 'bg-primary-600 text-white shadow-sm'
@@ -562,8 +722,14 @@ function maxBarWidth(val: number | null, other: number | null): string {
           v-if="runSelectOptions.length"
           class="flex flex-wrap items-center gap-2 text-xs"
         >
+          <label
+            class="inline-flex items-center gap-1 text-[11px] text-gray-500 cursor-pointer"
+          >
+            <input v-model="sameSuiteOnly" type="checkbox" class="rounded" />
+            <span>仅同题库</span>
+          </label>
           <span class="text-gray-500">基准:</span>
-          <div class="w-56">
+          <div class="w-60">
             <BaseSelect
               :model-value="comparison.baseline.id"
               :options="runSelectOptions"
@@ -572,7 +738,7 @@ function maxBarWidth(val: number | null, other: number | null): string {
           </div>
           <span class="font-semibold text-gray-400">VS</span>
           <span class="text-gray-500">对比:</span>
-          <div class="w-56">
+          <div class="w-60">
             <BaseSelect
               :model-value="comparison.candidate.id"
               :options="runSelectOptions"
@@ -582,67 +748,279 @@ function maxBarWidth(val: number | null, other: number | null): string {
         </div>
       </div>
 
-      <!-- Tab 1: Macro Radar & 7D KPI Comparison -->
-      <div
-        v-if="activeTab === 'macro'"
-        class="grid gap-4 lg:grid-cols-12 items-start"
-      >
+      <!-- Tab 1: 4联战局KPI + 雷达图 + 效能与子指标差分矩阵 -->
+      <div v-if="activeTab === 'macro'" class="space-y-4">
         <div
-          class="lg:col-span-6 rounded-xl border border-gray-200 dark:border-dark-700 p-4 bg-white dark:bg-dark-900"
+          data-testid="pk-macro-kpi-cards"
+          class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs"
         >
           <div
-            class="text-xs font-semibold text-gray-700 dark:text-dark-200 mb-2"
+            class="p-3.5 rounded-xl bg-gray-50/80 dark:bg-dark-800/60 border border-gray-200/80 dark:border-dark-700"
           >
-            5 维能力对撞雷达图
+            <div class="text-gray-500">综合得分对撞</div>
+            <div class="flex items-baseline gap-2 mt-1.5">
+              <span class="text-xl font-bold font-mono">
+                {{ pctLabel(scorePair.c) }}
+              </span>
+              <span class="text-[11px] text-gray-400 font-mono">
+                vs {{ pctLabel(scorePair.b) }}
+              </span>
+            </div>
+            <div
+              class="mt-1.5 font-semibold font-mono"
+              :class="
+                (scorePair.delta ?? 0) >= 0
+                  ? 'text-emerald-600'
+                  : 'text-rose-600'
+              "
+            >
+              {{
+                scorePair.delta !== null
+                  ? `${scorePair.delta >= 0 ? "+" : ""}${scorePair.delta}% (${scorePair.delta >= 0 ? "增益" : "落后"})`
+                  : "-"
+              }}
+            </div>
           </div>
-          <div ref="chartEl" class="w-full h-72 min-h-[288px]" />
+
+          <div
+            class="p-3.5 rounded-xl bg-gray-50/80 dark:bg-dark-800/60 border border-gray-200/80 dark:border-dark-700"
+          >
+            <div class="text-gray-500">业务通过率对撞 (TSR)</div>
+            <div class="flex items-baseline gap-2 mt-1.5">
+              <span class="text-xl font-bold font-mono">
+                {{ pctLabel(passRatePair.c) }}
+              </span>
+              <span class="text-[11px] text-gray-400 font-mono">
+                vs {{ pctLabel(passRatePair.b) }}
+              </span>
+            </div>
+            <div
+              class="mt-1.5 font-semibold font-mono"
+              :class="
+                (passRatePair.delta ?? 0) >= 0
+                  ? 'text-emerald-600'
+                  : 'text-rose-600'
+              "
+            >
+              {{
+                passRatePair.delta !== null
+                  ? `${passRatePair.delta >= 0 ? "+" : ""}${passRatePair.delta}% (${passRatePair.delta >= 0 ? "领先" : "下滑"})`
+                  : "-"
+              }}
+            </div>
+          </div>
+
+          <div
+            class="p-3.5 rounded-xl bg-gray-50/80 dark:bg-dark-800/60 border border-gray-200/80 dark:border-dark-700"
+          >
+            <div class="text-gray-500">胜负平战况 (Win / Tie / Loss)</div>
+            <div class="flex items-center gap-3 mt-1.5 font-mono">
+              <span class="text-lg font-bold text-emerald-600">
+                {{ winTieLoss.candidate_won }}
+                <span class="text-[11px] font-normal text-gray-400">胜</span>
+              </span>
+              <span class="text-lg font-bold text-gray-500">
+                {{ winTieLoss.tie }}
+                <span class="text-[11px] font-normal text-gray-400">平</span>
+              </span>
+              <span class="text-lg font-bold text-rose-600">
+                {{ winTieLoss.baseline_won }}
+                <span class="text-[11px] font-normal text-gray-400">负</span>
+              </span>
+            </div>
+            <div class="mt-1.5 text-[11px] text-gray-500">
+              共 {{ winTieLoss.total_cases }} 道题目全面对撞
+            </div>
+          </div>
+
+          <div
+            class="p-3.5 rounded-xl border"
+            :class="
+              winTieLoss.regressed > 0
+                ? 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200/80 dark:border-amber-800/50'
+                : 'bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-200/70 dark:border-emerald-800/50'
+            "
+          >
+            <div class="text-gray-600 dark:text-dark-300">
+              退化预警 (Regressed)
+            </div>
+            <div class="text-xl font-bold font-mono mt-1.5">
+              {{ winTieLoss.regressed }} 道
+            </div>
+            <div
+              class="mt-1.5 font-medium"
+              :class="
+                winTieLoss.regressed > 0
+                  ? 'text-rose-600 dark:text-rose-400'
+                  : 'text-emerald-600 dark:text-emerald-400'
+              "
+            >
+              {{
+                winTieLoss.regressed > 0
+                  ? "⚠️ 存在原通过却退化的题目"
+                  : "✓ 零退化用例，可安全迭代"
+              }}
+            </div>
+          </div>
         </div>
 
-        <div
-          class="lg:col-span-6 rounded-xl border border-gray-200 dark:border-dark-700 overflow-hidden bg-white dark:bg-dark-900"
-        >
+        <div class="grid gap-4 lg:grid-cols-12 items-start">
           <div
-            class="px-4 py-2.5 bg-gray-50 dark:bg-dark-800 border-b border-gray-100 dark:border-dark-700 text-xs font-semibold"
+            class="lg:col-span-5 rounded-xl border border-gray-200 dark:border-dark-700 p-4 bg-white dark:bg-dark-900"
           >
-            7 维核心指标并排对比表
+            <div class="flex items-center justify-between gap-2 mb-2">
+              <span
+                class="text-xs font-semibold text-gray-700 dark:text-dark-200"
+              >
+                多维能力对撞雷达图
+              </span>
+              <div
+                v-if="metricDiffEntries.length >= 3"
+                class="inline-flex rounded border border-gray-200 dark:border-dark-700 p-0.5 text-[11px]"
+              >
+                <button
+                  type="button"
+                  class="px-2 py-0.5 rounded cursor-pointer"
+                  :class="
+                    radarMode === 'metrics'
+                      ? 'bg-indigo-600 text-white'
+                      : 'text-gray-500'
+                  "
+                  @click="radarMode = 'metrics'"
+                >
+                  L1/L2 子指标
+                </button>
+                <button
+                  type="button"
+                  class="px-2 py-0.5 rounded cursor-pointer"
+                  :class="
+                    radarMode === 'perf'
+                      ? 'bg-indigo-600 text-white'
+                      : 'text-gray-500'
+                  "
+                  @click="radarMode = 'perf'"
+                >
+                  通用效能
+                </button>
+              </div>
+            </div>
+            <div ref="chartEl" class="w-full h-72 min-h-[288px]" />
           </div>
-          <table class="w-full text-xs">
-            <thead
-              class="bg-gray-50/60 dark:bg-dark-800/40 text-gray-500 border-b border-gray-100 dark:border-dark-700"
+
+          <div
+            class="lg:col-span-7 rounded-xl border border-gray-200 dark:border-dark-700 overflow-hidden bg-white dark:bg-dark-900 space-y-0"
+          >
+            <div
+              class="px-4 py-2.5 bg-gray-50 dark:bg-dark-800 border-b border-gray-100 dark:border-dark-700 text-xs font-semibold"
             >
-              <tr>
-                <th class="px-3 py-2 text-left font-medium">维度指标</th>
-                <th class="px-3 py-2 text-right font-medium text-indigo-600">
-                  基线 #{{ comparison.baseline.id.slice(0, 6) }}
-                </th>
-                <th class="px-3 py-2 text-right font-medium text-emerald-600">
-                  对比 #{{ comparison.candidate.id.slice(0, 6) }}
-                </th>
-                <th class="px-3 py-2 text-right font-medium">涨跌 Delta</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-gray-100 dark:divide-dark-800">
-              <tr v-for="row in macroRows" :key="row.label">
-                <td
-                  class="px-3 py-2.5 text-gray-700 dark:text-dark-200 font-medium"
+              7 维执行效能与 L1/L2 质检指标并排对比表
+            </div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-xs">
+                <thead
+                  class="bg-gray-50/60 dark:bg-dark-800/40 text-gray-500 border-b border-gray-100 dark:border-dark-700"
                 >
-                  {{ row.label }}
-                </td>
-                <td class="px-3 py-2.5 text-right font-mono">{{ row.base }}</td>
-                <td class="px-3 py-2.5 text-right font-mono">{{ row.cand }}</td>
-                <td
-                  class="px-3 py-2.5 text-right font-mono"
-                  :class="row.delta.cls"
-                >
-                  {{ row.delta.text }}
-                </td>
-              </tr>
-            </tbody>
-          </table>
+                  <tr>
+                    <th class="px-3 py-2 text-left font-medium">维度指标</th>
+                    <th
+                      class="px-3 py-2 text-right font-medium text-indigo-600"
+                    >
+                      基线 #{{ comparison.baseline.id.slice(0, 6) }}
+                    </th>
+                    <th
+                      class="px-3 py-2 text-right font-medium text-emerald-600"
+                    >
+                      对比 #{{ comparison.candidate.id.slice(0, 6) }}
+                    </th>
+                    <th class="px-3 py-2 text-right font-medium">涨跌 Delta</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-gray-100 dark:divide-dark-800">
+                  <tr v-for="row in macroRows" :key="row.label">
+                    <td
+                      class="px-3 py-2 text-gray-700 dark:text-dark-200 font-medium"
+                    >
+                      {{ row.label }}
+                    </td>
+                    <td class="px-3 py-2 text-right font-mono">
+                      {{ row.base }}
+                    </td>
+                    <td class="px-3 py-2 text-right font-mono">
+                      {{ row.cand }}
+                    </td>
+                    <td
+                      class="px-3 py-2 text-right font-mono"
+                      :class="row.delta.cls"
+                    >
+                      {{ row.delta.text }}
+                    </td>
+                  </tr>
+                  <tr
+                    v-for="md in metricDiffEntries"
+                    :key="`md-${md.name}`"
+                    class="bg-indigo-50/15 dark:bg-indigo-950/10"
+                  >
+                    <td
+                      class="px-3 py-2 text-gray-700 dark:text-dark-200 font-medium"
+                    >
+                      <span
+                        class="px-1 py-0.5 rounded text-[10px] font-mono mr-1.5 border"
+                        :class="
+                          md.layer === 'L1'
+                            ? 'bg-sky-50 border-sky-200 text-sky-700'
+                            : 'bg-purple-50 border-purple-200 text-purple-700'
+                        "
+                      >
+                        {{ md.layer }}
+                      </span>
+                      <span class="font-mono">{{ md.name }}</span>
+                    </td>
+                    <td class="px-3 py-2 text-right font-mono">
+                      {{ pctLabel(md.baseline) }}
+                    </td>
+                    <td class="px-3 py-2 text-right font-mono">
+                      {{ pctLabel(md.candidate) }}
+                    </td>
+                    <td class="px-3 py-2 text-right font-mono">
+                      <span v-if="md.delta === null" class="text-gray-400">
+                        -
+                      </span>
+                      <span v-else-if="md.delta === 0" class="text-gray-500">
+                        0%
+                      </span>
+                      <span
+                        v-else
+                        :class="
+                          md.delta > 0
+                            ? 'text-emerald-600 font-semibold'
+                            : 'text-rose-600 font-semibold'
+                        "
+                      >
+                        {{ md.delta > 0 ? "+" : ""
+                        }}{{ Math.round(md.delta * 1000) / 10 }}%
+                        <span
+                          v-if="md.percentage_delta !== null"
+                          class="ml-1 px-1 py-0.5 rounded text-[10px]"
+                          :class="
+                            md.delta > 0
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : 'bg-rose-50 text-rose-700'
+                          "
+                        >
+                          ({{ md.percentage_delta > 0 ? "+" : ""
+                          }}{{ md.percentage_delta }}%)
+                        </span>
+                      </span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       </div>
 
-      <!-- Tab 2: Side-by-Side Diff -->
+      <!-- Tab 2: 可折叠用例胜负榜 + Agent 工具轨迹归因 + 显式裁判理由 -->
       <div v-else-if="activeTab === 'cases'" class="space-y-3 text-xs">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex flex-wrap items-center gap-2">
@@ -679,24 +1057,60 @@ function maxBarWidth(val: number | null, other: number | null): string {
               持平 ({{ comparison.counts.unchanged }})
             </BaseButton>
           </div>
-          <div class="w-64">
-            <BaseInput
-              v-model="searchText"
-              placeholder="搜索 case_key 或题目关键词..."
-            />
+
+          <div class="flex items-center gap-2">
+            <div class="w-56">
+              <BaseInput
+                v-model="searchText"
+                placeholder="搜索 case_key 或题目关键词..."
+              />
+            </div>
+            <BaseButton
+              size="sm"
+              variant="secondary"
+              @click="expandAllCases(true)"
+            >
+              全部展开
+            </BaseButton>
+            <BaseButton
+              size="sm"
+              variant="secondary"
+              @click="expandAllCases(false)"
+            >
+              全部收起
+            </BaseButton>
           </div>
         </div>
 
-        <div class="max-h-[460px] overflow-y-auto space-y-3 pr-1">
+        <div class="space-y-2.5">
           <div
             v-for="item in allDiffCases"
-            :key="`${item.case_key}-${item.attempt_idx}`"
-            class="rounded-xl border border-gray-200 dark:border-dark-700 overflow-hidden bg-white dark:bg-dark-900"
+            :key="caseRowKey(item)"
+            :data-case-diff-key="caseRowKey(item)"
+            class="rounded-xl border overflow-hidden transition-colors"
+            :class="
+              item.diffType === 'regressed'
+                ? 'border-rose-200 dark:border-rose-900/60 bg-rose-50/15 dark:bg-rose-950/10'
+                : item.diffType === 'improved'
+                  ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/15 dark:bg-emerald-950/10'
+                  : 'border-gray-200 dark:border-dark-700 bg-white dark:bg-dark-900'
+            "
           >
+            <!-- 紧凑折叠头部（点击展开双列 Diff 与工具归因） -->
             <div
-              class="px-4 py-2.5 bg-gray-50/90 dark:bg-dark-800/70 border-b border-gray-100 dark:border-dark-700 flex flex-wrap items-center justify-between gap-2"
+              class="px-4 py-3 flex flex-wrap items-center justify-between gap-2 cursor-pointer select-none hover:bg-gray-50/70 dark:hover:bg-dark-800/40"
+              @click="toggleCaseRow(item)"
             >
-              <div class="flex flex-wrap items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                <BaseIcon
+                  :name="
+                    expandedCaseIds[caseRowKey(item)]
+                      ? 'chevron-down'
+                      : 'chevron-right'
+                  "
+                  size="xs"
+                  class="text-gray-400 shrink-0"
+                />
                 <StatusPill
                   :tone="
                     item.diffType === 'regressed'
@@ -714,20 +1128,31 @@ function maxBarWidth(val: number | null, other: number | null): string {
                         : "持平"
                   }}
                 </StatusPill>
-                <span class="font-mono font-semibold"
-                  >{{ item.case_key }} #{{ item.attempt_idx }}</span
-                >
+                <span class="font-mono font-semibold shrink-0">
+                  {{ item.case_key }} #{{ item.attempt_idx }}
+                </span>
                 <span
-                  class="text-gray-700 dark:text-dark-200 font-medium line-clamp-1 max-w-xl"
+                  class="text-gray-700 dark:text-dark-200 font-medium truncate max-w-xl"
+                  :title="item.question || ''"
                 >
                   {{ item.question || "（暂无题目原文）" }}
                 </span>
               </div>
+
               <div
-                class="flex flex-wrap items-center gap-3 font-mono text-[11px]"
+                class="flex flex-wrap items-center gap-2.5 font-mono text-[11px] shrink-0"
               >
-                <span>
-                  得分 {{ pctLabel(item.baseline_score) }} →
+                <span
+                  v-if="hasAnyToolActivity(item) && item.tool_diff"
+                  data-testid="case-tool-jaccard"
+                  class="px-2 py-0.5 rounded bg-gray-100 dark:bg-dark-800 text-gray-600 dark:text-dark-300 border border-gray-200/80 dark:border-dark-700"
+                  title="两侧工具调用集合 Jaccard 相似度"
+                >
+                  工具重合:
+                  {{ Math.round(item.tool_diff.jaccard_similarity * 100) }}%
+                </span>
+                <span class="font-semibold">
+                  {{ pctLabel(item.baseline_score) }} →
                   {{ pctLabel(item.candidate_score) }}
                 </span>
                 <span class="text-gray-500">
@@ -737,146 +1162,306 @@ function maxBarWidth(val: number | null, other: number | null): string {
               </div>
             </div>
 
-            <div class="p-3.5 grid gap-3 md:grid-cols-2">
-              <!-- Baseline Side -->
-              <div
-                class="rounded-lg border border-indigo-200/80 dark:border-indigo-900/60 bg-indigo-50/20 dark:bg-indigo-950/10 p-3 space-y-2"
-              >
-                <div class="flex items-center justify-between gap-2">
-                  <span
-                    class="font-semibold text-indigo-700 dark:text-indigo-300"
-                  >
-                    基线回复 (#{{ comparison.baseline.id.slice(0, 6) }})
-                  </span>
-                  <div class="flex items-center gap-1.5">
-                    <StatusPill
-                      :tone="
-                        item.baseline_status === 'completed'
-                          ? 'success'
-                          : 'danger'
-                      "
-                    >
-                      {{ item.baseline_status || "缺失" }}
-                    </StatusPill>
-                    <BaseButton
-                      v-if="
-                        item.baseline?.thread_id ||
-                        item.baseline?.trace_ids?.length
-                      "
-                      size="sm"
-                      variant="secondary"
-                      @click="
-                        openSideTrace(
-                          item.baseline,
-                          comparison.baseline.target_project_id,
-                        )
-                      "
-                    >
-                      Trace ↗
-                    </BaseButton>
-                  </div>
-                </div>
-                <div
-                  class="p-2.5 rounded bg-white dark:bg-dark-900 border border-gray-200/80 dark:border-dark-700 whitespace-pre-wrap max-h-36 overflow-y-auto text-[11px]"
-                >
-                  {{ item.baseline?.final_answer || "（无输出正文）" }}
-                </div>
-                <div
-                  v-if="item.baseline?.metrics?.length"
-                  class="flex flex-wrap gap-1.5"
-                >
-                  <span
-                    v-for="m in item.baseline.metrics"
-                    :key="`b-${String(m.name)}`"
-                    class="px-2 py-0.5 rounded border text-[11px]"
-                    :class="
-                      m.passed
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                        : 'bg-rose-50 border-rose-200 text-rose-700'
-                    "
-                    :title="String(m.reason || '')"
-                  >
-                    [{{ m.layer }}] {{ m.name }}: {{ m.score ?? "-" }}
-                  </span>
-                </div>
-              </div>
-
-              <!-- Candidate Side -->
-              <div
-                class="rounded-lg border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/20 dark:bg-emerald-950/10 p-3 space-y-2"
-              >
-                <div class="flex items-center justify-between gap-2">
-                  <span
-                    class="font-semibold text-emerald-700 dark:text-emerald-300"
-                  >
-                    对比回复 (#{{ comparison.candidate.id.slice(0, 6) }})
-                  </span>
-                  <div class="flex items-center gap-1.5">
-                    <StatusPill
-                      :tone="
-                        item.candidate_status === 'completed'
-                          ? 'success'
-                          : 'danger'
-                      "
-                    >
-                      {{ item.candidate_status || "缺失" }}
-                    </StatusPill>
-                    <BaseButton
-                      v-if="
-                        item.candidate?.thread_id ||
-                        item.candidate?.trace_ids?.length
-                      "
-                      size="sm"
-                      variant="secondary"
-                      @click="
-                        openSideTrace(
-                          item.candidate,
-                          comparison.candidate.target_project_id,
-                        )
-                      "
-                    >
-                      Trace ↗
-                    </BaseButton>
-                  </div>
-                </div>
-                <div
-                  class="p-2.5 rounded bg-white dark:bg-dark-900 border border-gray-200/80 dark:border-dark-700 whitespace-pre-wrap max-h-36 overflow-y-auto text-[11px]"
-                >
-                  {{ item.candidate?.final_answer || "（无输出正文）" }}
-                </div>
-                <div
-                  v-if="item.candidate?.metrics?.length"
-                  class="flex flex-wrap gap-1.5"
-                >
-                  <span
-                    v-for="m in item.candidate.metrics"
-                    :key="`c-${String(m.name)}`"
-                    class="px-2 py-0.5 rounded border text-[11px]"
-                    :class="
-                      m.passed
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                        : 'bg-rose-50 border-rose-200 text-rose-700'
-                    "
-                    :title="String(m.reason || '')"
-                  >
-                    [{{ m.layer }}] {{ m.name }}: {{ m.score ?? "-" }}
-                  </span>
-                </div>
-              </div>
-            </div>
-
+            <!-- 展开后的深度双列对比区 -->
             <div
-              v-if="item.expected_answer"
-              class="px-4 py-2 bg-gray-50/60 dark:bg-dark-800/40 border-t border-gray-100 dark:border-dark-800 text-[11px] text-gray-600 dark:text-dark-300"
+              v-if="expandedCaseIds[caseRowKey(item)]"
+              class="px-4 pb-4 pt-3 border-t border-gray-100 dark:border-dark-800 space-y-3 bg-white dark:bg-dark-900"
             >
-              <span class="font-semibold">参考黄金答案：</span
-              >{{ item.expected_answer }}
+              <div
+                v-if="item.expected_answer"
+                class="p-2.5 rounded-lg bg-gray-50 dark:bg-dark-800/60 border border-gray-200/80 dark:border-dark-700 text-[11px]"
+              >
+                <span class="font-semibold text-gray-600 dark:text-dark-300">
+                  🎯 参考黄金答案：
+                </span>
+                <span class="text-gray-800 dark:text-dark-100">
+                  {{ item.expected_answer }}
+                </span>
+              </div>
+
+              <div class="grid gap-3 md:grid-cols-2">
+                <!-- Baseline Side -->
+                <div
+                  class="rounded-lg border border-indigo-200/80 dark:border-indigo-900/60 bg-indigo-50/20 dark:bg-indigo-950/10 p-3 space-y-2.5"
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <span
+                      class="font-semibold text-indigo-700 dark:text-indigo-300"
+                    >
+                      基线 (#{{ comparison.baseline.id.slice(0, 6) }}) ·
+                      {{ pctLabel(item.baseline_score) }}
+                    </span>
+                    <div class="flex items-center gap-1.5">
+                      <StatusPill
+                        :tone="
+                          item.baseline_status === 'completed'
+                            ? 'success'
+                            : 'danger'
+                        "
+                      >
+                        {{ item.baseline_status || "缺失" }}
+                      </StatusPill>
+                      <BaseButton
+                        v-if="
+                          item.baseline?.thread_id ||
+                          item.baseline?.trace_ids?.length
+                        "
+                        size="sm"
+                        variant="secondary"
+                        @click="
+                          openSideTrace(
+                            item.baseline,
+                            comparison.baseline.target_project_id,
+                          )
+                        "
+                      >
+                        Trace ↗
+                      </BaseButton>
+                    </div>
+                  </div>
+
+                  <!-- Agent 工具链归因（基线侧） -->
+                  <div
+                    v-if="hasAnyToolActivity(item)"
+                    class="space-y-1 text-[11px]"
+                  >
+                    <div
+                      class="flex items-center justify-between text-gray-600 dark:text-dark-300"
+                    >
+                      <span class="font-semibold">
+                        工具调用链 ({{
+                          item.baseline?.tool_events?.length ?? 0
+                        }}
+                        步)
+                      </span>
+                      <span
+                        v-if="item.tool_diff"
+                        class="text-[10px] text-gray-400"
+                      >
+                        共有 {{ item.tool_diff.shared_tools.length }} · A独占
+                        {{ item.tool_diff.baseline_unique_tools.length }}
+                      </span>
+                    </div>
+                    <div
+                      class="flex flex-wrap gap-1 p-1.5 rounded bg-white dark:bg-dark-900 border border-gray-200/80 dark:border-dark-700"
+                    >
+                      <template v-if="item.baseline?.tool_events?.length">
+                        <span
+                          v-for="(ev, idx) in item.baseline.tool_events"
+                          :key="`bt-${idx}`"
+                          class="px-1.5 py-0.5 rounded border font-mono text-[10px]"
+                          :class="
+                            toolPillClass(
+                              ev,
+                              item.tool_diff?.shared_tools ?? [],
+                              'base',
+                            )
+                          "
+                        >
+                          {{
+                            item.tool_diff?.shared_tools.includes(ev.name)
+                              ? "共有"
+                              : "A独占"
+                          }}: {{ ev.name }} [{{ ev.status }}]
+                        </span>
+                      </template>
+                      <span v-else class="text-gray-400 italic px-1">
+                        无工具调用
+                      </span>
+                    </div>
+                  </div>
+
+                  <div class="space-y-1">
+                    <div class="text-[11px] font-semibold text-gray-600">
+                      模型回复正文:
+                    </div>
+                    <div
+                      class="p-2.5 rounded bg-white dark:bg-dark-900 border border-gray-200/80 dark:border-dark-700 whitespace-pre-wrap max-h-48 overflow-y-auto text-[11px]"
+                    >
+                      {{ item.baseline?.final_answer || "（无输出正文）" }}
+                    </div>
+                  </div>
+
+                  <div
+                    v-if="item.baseline?.metrics?.length"
+                    class="space-y-1 text-[11px]"
+                  >
+                    <div class="font-semibold text-gray-600">
+                      指标打分与裁判理由:
+                    </div>
+                    <div
+                      v-for="m in item.baseline.metrics"
+                      :key="`b-${String(m.name)}`"
+                      class="p-1.5 rounded bg-white dark:bg-dark-900 border border-gray-200/70 dark:border-dark-700 space-y-0.5"
+                    >
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="font-mono font-semibold">
+                          [{{ m.layer }}] {{ m.name }}
+                        </span>
+                        <span
+                          class="px-1.5 py-0.5 rounded font-mono text-[10px]"
+                          :class="
+                            m.passed
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : 'bg-rose-50 text-rose-700'
+                          "
+                        >
+                          {{ m.passed ? "PASS" : "FAIL" }} ({{
+                            m.score ?? "-"
+                          }})
+                        </span>
+                      </div>
+                      <p v-if="m.reason" class="text-[10px] text-gray-500">
+                        {{ m.reason }}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Candidate Side -->
+                <div
+                  class="rounded-lg border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/20 dark:bg-emerald-950/10 p-3 space-y-2.5"
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <span
+                      class="font-semibold text-emerald-700 dark:text-emerald-300"
+                    >
+                      对比 (#{{ comparison.candidate.id.slice(0, 6) }}) ·
+                      {{ pctLabel(item.candidate_score) }}
+                    </span>
+                    <div class="flex items-center gap-1.5">
+                      <StatusPill
+                        :tone="
+                          item.candidate_status === 'completed'
+                            ? 'success'
+                            : 'danger'
+                        "
+                      >
+                        {{ item.candidate_status || "缺失" }}
+                      </StatusPill>
+                      <BaseButton
+                        v-if="
+                          item.candidate?.thread_id ||
+                          item.candidate?.trace_ids?.length
+                        "
+                        size="sm"
+                        variant="secondary"
+                        @click="
+                          openSideTrace(
+                            item.candidate,
+                            comparison.candidate.target_project_id,
+                          )
+                        "
+                      >
+                        Trace ↗
+                      </BaseButton>
+                    </div>
+                  </div>
+
+                  <!-- Agent 工具链归因（对比侧） -->
+                  <div
+                    v-if="hasAnyToolActivity(item)"
+                    class="space-y-1 text-[11px]"
+                  >
+                    <div
+                      class="flex items-center justify-between text-gray-600 dark:text-dark-300"
+                    >
+                      <span class="font-semibold">
+                        工具调用链 ({{
+                          item.candidate?.tool_events?.length ?? 0
+                        }}
+                        步)
+                      </span>
+                      <span
+                        v-if="item.tool_diff"
+                        class="text-[10px] text-gray-400"
+                      >
+                        共有 {{ item.tool_diff.shared_tools.length }} · B独占
+                        {{ item.tool_diff.candidate_unique_tools.length }}
+                      </span>
+                    </div>
+                    <div
+                      class="flex flex-wrap gap-1 p-1.5 rounded bg-white dark:bg-dark-900 border border-gray-200/80 dark:border-dark-700"
+                    >
+                      <template v-if="item.candidate?.tool_events?.length">
+                        <span
+                          v-for="(ev, idx) in item.candidate.tool_events"
+                          :key="`ct-${idx}`"
+                          class="px-1.5 py-0.5 rounded border font-mono text-[10px]"
+                          :class="
+                            toolPillClass(
+                              ev,
+                              item.tool_diff?.shared_tools ?? [],
+                              'cand',
+                            )
+                          "
+                        >
+                          {{
+                            item.tool_diff?.shared_tools.includes(ev.name)
+                              ? "共有"
+                              : "B独占"
+                          }}: {{ ev.name }} [{{ ev.status }}]
+                        </span>
+                      </template>
+                      <span v-else class="text-gray-400 italic px-1">
+                        无工具调用
+                      </span>
+                    </div>
+                  </div>
+
+                  <div class="space-y-1">
+                    <div class="text-[11px] font-semibold text-gray-600">
+                      模型回复正文:
+                    </div>
+                    <div
+                      class="p-2.5 rounded bg-white dark:bg-dark-900 border border-gray-200/80 dark:border-dark-700 whitespace-pre-wrap max-h-48 overflow-y-auto text-[11px]"
+                    >
+                      {{ item.candidate?.final_answer || "（无输出正文）" }}
+                    </div>
+                  </div>
+
+                  <div
+                    v-if="item.candidate?.metrics?.length"
+                    class="space-y-1 text-[11px]"
+                  >
+                    <div class="font-semibold text-gray-600">
+                      指标打分与裁判理由:
+                    </div>
+                    <div
+                      v-for="m in item.candidate.metrics"
+                      :key="`c-${String(m.name)}`"
+                      class="p-1.5 rounded bg-white dark:bg-dark-900 border border-gray-200/70 dark:border-dark-700 space-y-0.5"
+                    >
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="font-mono font-semibold">
+                          [{{ m.layer }}] {{ m.name }}
+                        </span>
+                        <span
+                          class="px-1.5 py-0.5 rounded font-mono text-[10px]"
+                          :class="
+                            m.passed
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : 'bg-rose-50 text-rose-700'
+                          "
+                        >
+                          {{ m.passed ? "PASS" : "FAIL" }} ({{
+                            m.score ?? "-"
+                          }})
+                        </span>
+                      </div>
+                      <p v-if="m.reason" class="text-[10px] text-gray-500">
+                        {{ m.reason }}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- Tab 3: Performance & Latency/Cost Breakdown (LightRAG Parity) -->
+      <!-- Tab 3: Performance & Latency/Cost Breakdown -->
       <div v-else-if="basePerf && candPerf" class="space-y-4 text-xs">
         <div class="grid gap-4 md:grid-cols-2">
           <div
@@ -885,7 +1470,7 @@ function maxBarWidth(val: number | null, other: number | null): string {
             <div class="flex items-center justify-between">
               <span class="font-semibold text-indigo-700 dark:text-indigo-300">
                 基线 #{{ comparison.baseline.id.slice(0, 8) }} ({{
-                  basePerf.graphId
+                  basePerf.modelName
                 }}) 耗时与成本拓扑
               </span>
               <span class="font-mono font-semibold text-indigo-600">
@@ -894,13 +1479,13 @@ function maxBarWidth(val: number | null, other: number | null): string {
             </div>
             <div class="space-y-1.5 font-mono text-[11px]">
               <div class="flex justify-between">
-                <span class="text-gray-600"
-                  >TTFT 首字响应延迟 (P50 / P95):</span
-                >
-                <span
-                  >{{ basePerf.ttftP50 ?? "--" }} /
-                  {{ basePerf.ttftP95 ?? "--" }} ms</span
-                >
+                <span class="text-gray-600">
+                  TTFT 首字响应延迟 (P50 / P95):
+                </span>
+                <span>
+                  {{ basePerf.ttftP50 ?? "--" }} /
+                  {{ basePerf.ttftP95 ?? "--" }} ms
+                </span>
               </div>
               <div class="flex justify-between">
                 <span class="text-gray-600">首字后生成与工具耗时 (均值):</span>
@@ -915,14 +1500,14 @@ function maxBarWidth(val: number | null, other: number | null): string {
                 <span>{{ msLabel(basePerf.totalDurationMs) }}</span>
               </div>
               <div class="flex justify-between">
-                <span class="text-gray-600"
-                  >全量 Token (Agent / 裁判 / 总计):</span
-                >
-                <span
-                  >{{ basePerf.agentTokens ?? "--" }} /
+                <span class="text-gray-600">
+                  全量 Token (Agent / 裁判 / 总计):
+                </span>
+                <span>
+                  {{ basePerf.agentTokens ?? "--" }} /
                   {{ basePerf.judgeTokens ?? "--" }} /
-                  {{ basePerf.totalTokens ?? "--" }}</span
-                >
+                  {{ basePerf.totalTokens ?? "--" }}
+                </span>
               </div>
               <div class="flex justify-between">
                 <span class="text-gray-600">网关与裁判累计预估费用:</span>
@@ -932,10 +1517,10 @@ function maxBarWidth(val: number | null, other: number | null): string {
               </div>
               <div class="flex justify-between">
                 <span class="text-gray-600">死循环信号 / 异常病例数:</span>
-                <span
-                  >{{ pctLabel(basePerf.loopRate ?? 0) }} ·
-                  {{ basePerf.errorsTotal }} 异常</span
-                >
+                <span>
+                  {{ pctLabel(basePerf.loopRate ?? 0) }} ·
+                  {{ basePerf.errorsTotal }} 异常
+                </span>
               </div>
             </div>
           </div>
@@ -948,7 +1533,7 @@ function maxBarWidth(val: number | null, other: number | null): string {
                 class="font-semibold text-emerald-700 dark:text-emerald-300"
               >
                 对比 #{{ comparison.candidate.id.slice(0, 8) }} ({{
-                  candPerf.graphId
+                  candPerf.modelName
                 }}) 耗时与成本拓扑
               </span>
               <span class="font-mono font-semibold text-emerald-600">
@@ -957,13 +1542,13 @@ function maxBarWidth(val: number | null, other: number | null): string {
             </div>
             <div class="space-y-1.5 font-mono text-[11px]">
               <div class="flex justify-between">
-                <span class="text-gray-600"
-                  >TTFT 首字响应延迟 (P50 / P95):</span
-                >
-                <span
-                  >{{ candPerf.ttftP50 ?? "--" }} /
-                  {{ candPerf.ttftP95 ?? "--" }} ms</span
-                >
+                <span class="text-gray-600">
+                  TTFT 首字响应延迟 (P50 / P95):
+                </span>
+                <span>
+                  {{ candPerf.ttftP50 ?? "--" }} /
+                  {{ candPerf.ttftP95 ?? "--" }} ms
+                </span>
               </div>
               <div class="flex justify-between">
                 <span class="text-gray-600">首字后生成与工具耗时 (均值):</span>
@@ -978,14 +1563,14 @@ function maxBarWidth(val: number | null, other: number | null): string {
                 <span>{{ msLabel(candPerf.totalDurationMs) }}</span>
               </div>
               <div class="flex justify-between">
-                <span class="text-gray-600"
-                  >全量 Token (Agent / 裁判 / 总计):</span
-                >
-                <span
-                  >{{ candPerf.agentTokens ?? "--" }} /
+                <span class="text-gray-600">
+                  全量 Token (Agent / 裁判 / 总计):
+                </span>
+                <span>
+                  {{ candPerf.agentTokens ?? "--" }} /
                   {{ candPerf.judgeTokens ?? "--" }} /
-                  {{ candPerf.totalTokens ?? "--" }}</span
-                >
+                  {{ candPerf.totalTokens ?? "--" }}
+                </span>
               </div>
               <div class="flex justify-between">
                 <span class="text-gray-600">网关与裁判累计预估费用:</span>
@@ -995,16 +1580,15 @@ function maxBarWidth(val: number | null, other: number | null): string {
               </div>
               <div class="flex justify-between">
                 <span class="text-gray-600">死循环信号 / 异常病例数:</span>
-                <span
-                  >{{ pctLabel(candPerf.loopRate ?? 0) }} ·
-                  {{ candPerf.errorsTotal }} 异常</span
-                >
+                <span>
+                  {{ pctLabel(candPerf.loopRate ?? 0) }} ·
+                  {{ candPerf.errorsTotal }} 异常
+                </span>
               </div>
             </div>
           </div>
         </div>
 
-        <!-- Visual Latency Bars -->
         <div
           class="rounded-xl border border-gray-200 dark:border-dark-700 p-4 space-y-3 bg-white dark:bg-dark-900"
         >
@@ -1015,10 +1599,10 @@ function maxBarWidth(val: number | null, other: number | null): string {
             <div>
               <div class="flex justify-between text-[11px] mb-1">
                 <span>TTFT P95 首字响应</span>
-                <span class="font-mono"
-                  >基线 {{ basePerf.ttftP95 ?? "--" }}ms vs 对比
-                  {{ candPerf.ttftP95 ?? "--" }}ms</span
-                >
+                <span class="font-mono">
+                  基线 {{ basePerf.ttftP95 ?? "--" }}ms vs 对比
+                  {{ candPerf.ttftP95 ?? "--" }}ms
+                </span>
               </div>
               <div class="space-y-1">
                 <div
@@ -1038,10 +1622,10 @@ function maxBarWidth(val: number | null, other: number | null): string {
             <div>
               <div class="flex justify-between text-[11px] mb-1">
                 <span>Agent 单题端到端均耗</span>
-                <span class="font-mono"
-                  >基线 {{ basePerf.avgMs ?? "--" }}ms vs 对比
-                  {{ candPerf.avgMs ?? "--" }}ms</span
-                >
+                <span class="font-mono">
+                  基线 {{ basePerf.avgMs ?? "--" }}ms vs 对比
+                  {{ candPerf.avgMs ?? "--" }}ms
+                </span>
               </div>
               <div class="space-y-1">
                 <div
@@ -1077,11 +1661,14 @@ function maxBarWidth(val: number | null, other: number | null): string {
       </div>
 
       <div
-        class="flex justify-end pt-2 border-t border-gray-100 dark:border-dark-800"
+        class="flex items-center justify-between pt-2 border-t border-gray-100 dark:border-dark-800"
       >
-        <BaseButton variant="secondary" @click="emit('close')"
-          >关闭工作台</BaseButton
-        >
+        <span class="text-xs text-gray-400">
+          支持 2 到 4 组任意打擂模型/版本横向排行与逐题轨迹深度对撞
+        </span>
+        <BaseButton variant="secondary" @click="emit('close')">
+          关闭工作台
+        </BaseButton>
       </div>
     </div>
   </BaseDialog>

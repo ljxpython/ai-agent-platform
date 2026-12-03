@@ -18,7 +18,7 @@ Task23当前批准的双机迁移、单并发连续容量及合并后联合读�
 
 用户于2026-11-21批准沉淀OOM经验：Runtime内部CHAIN采集去重写入本仓经验库；有界取证、软内存阈值与Loki标签治理写入关联EvalFlow经验库，索引已更新。该知识提交仅文档；随后Task22的正式加载与生产验收单独留证。
 
-> **最后更新：** 2026-12-01（已完成 [出题大师防呆校验与 eval-runner 评测执行/断言治理](projects/20261201-eval-copilot-and-runner-hardening/README.md) 本地四端开发与阶段自动化验证：Task 1–4 均已通过单元测试与 HTTP 故障注入验证（`platform-web` `21 passed` + `vue-tsc`/`vite build`、`eval-runner` `27 passed`、`platform-api` `27 passed`、`runtime-service` 目标回归 `49 passed` 含新增测试），并额外根除了后台 `memory_extraction` 租约在主图结束时被提前回收导致连续评测间歇触发 `503 BUDGET_ACCOUNTING_UNAVAILABLE` 的深层竞态；待用户授权同步部署 `sshmy1` 并实跑大模型完成 Final 整体验收）。
+> **最后更新：** 2026-12-03（已完成 [评测打擂大厅与多维深度对比链路升级](projects/20261203-eval-arena-ui-and-diff-upgrade/README.md) 本地前后端开发与自动化阶段验证：`platform-api` `test_evaluation_studio.py` `21 passed`、`platform-web` `src/modules/evaluation` `11 文件 64 passed`、ESLint `0 issues`、`vue-tsc --noEmit` 0 错误与 `vite build` 成功；待本地隔离栈或部署后补做真实浏览器 Final 复验）。
 > **AI 读取规则：** 每次新会话开始前主动读此文件；改动完成后更新对应行。
 > **维护规则（渐进式快照）：**
 > - 「最近改动」只保留最新一条完整描述；新条目写入时将上一条折叠进「本月归并」
@@ -134,7 +134,7 @@ EvalFlow全链路专项在本仓仅追加通知同origin判定、旧评测工作
 
 ## 最近改动
 
-2026-11-29 | **独立评测中台「线上对话转评测 Case」全栈闭环落地（本地已验，未部署生产）**：完成 [20261128-independent-eval-platform 专题 14](projects/20261128-independent-eval-platform/14-session-to-case-migration.md)（Task 14.1–14.4），彻底脱离旧 `evaluation_workbench_enabled` 与外部 `EvalFlow` 割裂入口，保持零 PostgreSQL 表迁移：1）`platform-api` 抽离 `snapshot_and_sanitize_sessions()` 脱敏采集与 `ConversionTaskStore` TTL 缓存，新增 `source-sessions` 筛选、支持新建/追加（`quick` 与 `ai_copilot` 双模式 + 瞬时失败自动重试 1 次 + 短轮询续签委托 JWT + `NotificationCategory.EVAL` 站内信直达 `/workspace/projects/{pid}/evaluation/{suite_id}`）及免 Bearer 白名单 HMAC 快照桥 `/api/evaluation/internal/copilot-session-snapshot`（纯新增安全上限提至 20 题）；2）`runtime-service` 为 `eval_copilot` 新增 `skills/session-to-case.md` 与 `read_session_snapshot` 工具；3）`platform-web` 将 `ChatPage.vue`、`DearAgentPage.vue`、`DatasetPanoramaPanel.vue`、`CaseEditorPanel.vue`、`EvaluationExpertDrawer.vue` 与 `PickSessionMaterials.vue`/`SendSessionMaterials.vue` 统一切换至新中台并补全弹窗开窗自加载。`platform-api` 66 passed、`runtime-service` 5 passed、`platform-web` 11 套件 55 passed/`vue-tsc`/`vite build` 及本地隔离全栈 `/browser` 端到端通过，未部署生产。
+2026-12-03 | **评测打擂大厅与多维深度对比链路升级（本地开发与阶段验证完成，未部署）**：完成 [20261203-eval-arena-ui-and-diff-upgrade](projects/20261203-eval-arena-ui-and-diff-upgrade/README.md)（Task 1–Task 4）：1）`platform-api` 在 `compare_runs` 向后兼容增量输出 `tool_events` 精简列表、`simulation` 摘要、`tool_diff`（工具名去重 Jaccard 相似度、共有/A独占/B独占工具）与 `macro_summary`（`metric_diffs` 子指标差分 + `win_tie_loss`）；2）`platform-web` 重构 `RunResultsPanel.vue`（首组默认展开其余折叠且保留手工状态、整行点击折叠、评测集/关键词/双视图切换）、抽离 `MatrixGroupCard.vue` 按 `matrix_group_id` 聚合多模型并行打擂与 `FloatingCompareDock.vue` 底部悬浮对比栏（支持 1～4 场选中高亮与统一触发）；3）升级 `RunEvidenceDetail.vue` 展示 `metrics_breakdown` 得分卡与折叠态黄金答案/模型回答对照，升级 `ComparisonPkDialog.vue` 支持 2～4 场 `MultiRunMatrixOverview.vue` 横向排行、4 联战局卡、L1/L2 子指标差分矩阵及可折叠逐题工具链归因与显式裁判理由。`platform-api` `21 passed`、`platform-web` `11 文件 64 passed`/ESLint 0 问题/`vue-tsc`/`vite build` 通过，未执行真实浏览器端到端或生产部署。
 
 ## 近期评测基础
 
@@ -142,6 +142,7 @@ EvalFlow全链路专项在本仓仅追加通知同origin判定、旧评测工作
 
 ## 本月归并
 
+2026-11-29 | 独立评测中台「线上对话转评测 Case」全栈闭环落地（本地单测与 `/browser` E2E 通过，未部署）。
 2026-11-29 | 完成平台助手工业级改造与两篇知识文章输出（本地单测与构建通过，未浏览器复验与部署）。
 
 2026-11-29 | 完成独立评测中台 GAIA 第一批接入、38 题打擂复盘、`/browser` 复测恢复与 AI 诊断单题注入修复（未部署生产）。
@@ -182,6 +183,7 @@ EvalFlow全链路专项在本仓仅追加通知同origin判定、旧评测工作
 
 ## 活跃项目
 
+- [评测打擂大厅与多维深度对比链路升级](projects/20261203-eval-arena-ui-and-diff-upgrade/README.md)：部分完成（partial — Task 1–4 本地开发与阶段自动化验证已完成，待真实浏览器/隔离栈 Final 复验）；`platform-api` `compare_runs` 增量提供 `tool_diff`、`metric_diffs` 与 `win_tie_loss`；`platform-web` 落地评测集默认折叠、筛选双视图、`matrix_group_id` 矩阵聚合、底部悬浮对比栏、`RunEvidenceDetail` 子指标得分卡，以及 `ComparisonPkDialog` 2～4 场排行、4 联战局卡与可折叠工具轨迹 Diff。
 - [出题大师防呆校验与 eval-runner 评测执行/断言治理](projects/20261201-eval-copilot-and-runner-hardening/README.md)：部分完成（partial — Task 1–4 本地实现与阶段验证已完成，待授权部署 `sshmy1` 完成 Final 实测）；Phase 1 补全 `eval_copilot` `validate_case_draft`（`answer_contains` 非空与正则拦截、兼容 `metadata.fixture`、语义互斥检查）与 `platform-web` `parseCandidateCases` 状态机防吞卡片；Phase 2 实现 `rules.py` `answer_contains` 轻标准化、Turn 0 夹具归一化、`runtime-service` 受控内部 `raw=true` 夹具通道防损坏 `.json` 422 误杀、`platform-api` 移除吞错返假 `200`、`eval-runner` 建流前 `503` 3 次退避重试与完整错误透传，并定位修复 `RuntimeUsageCallback._finish_collection` 提前清除后台 `memory_extraction` 租约引发的连续评测 `503 BUDGET_ACCOUNTING_UNAVAILABLE` 竞态。
 - [AI 诊断大师精确供数与自适应多智能体架构升级](projects/20261201-eval-diagnosis-packet-and-subagent-architecture/README.md)：已完成开发并部署 `sshmy1` 实测通过（待专项 Tasks 收尾与文档状态终审）；已交付控制面合成包 `CaseDiagnosisPacket`、`case_auditor` 自适应子智能体与前端结构化诊断卡片优化，并产出[结构化卡片 UI 模式指南](knowledge/agent-structured-card-ui-pattern.md)与[三代诊断演进报告](projects/20261201-eval-diagnosis-packet-and-subagent-architecture/evolution-report.md)。
 - [AI 出题专家与 AI 诊断专家工业级改造](projects/20261129-eval-experts-industrial-upgrade/README.md)：部分完成（partial）；一期 Task 1–4 已完成并通过全栈验收与主线交付；二期 Task 5–7 与 Task 9 已全部完成并部署至 `sshmy1`（`platform_assistant` `run_limit=30` / `eval_copilot` `run_limit=48` / `eval_diagnosis` `run_limit=32` 全部切换至 `SoftToolCallBudgetMiddleware`，评测双专家均支持批量 `calculate`，`observability/router.py` 支持 `hours=1~24` 且前端 `TraceDiagnosticsPage.vue` 默认 `6h` 切换并按 `.env.production` 重编部署 `/www/wwwroot/agent-platform`；三端回归 `72 passed` / `8 passed` / Web `8 passed` + `vue-tsc`/`vite build` 通过，`sshmy1` 三服务 `active`、`NRestarts=0`、`8123/ok` & `80` 首页 `200`），Task 8 待用户线上实测收口，同步沉淀[排障实战手册](knowledge/eval-diagnosis-troubleshooting-playbook.md)。

@@ -1,10 +1,12 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { describe, expect, it, vi } from "vitest";
+import ComparisonPkDialog from "@/modules/evaluation/components/ComparisonPkDialog.vue";
 import RunEvidenceDetail from "@/modules/evaluation/components/RunEvidenceDetail.vue";
 import RunLogTerminalDialog from "@/modules/evaluation/components/RunLogTerminalDialog.vue";
 import RunResultsPanel from "@/modules/evaluation/components/RunResultsPanel.vue";
 import SuiteHistoryMetricsDialog from "@/modules/evaluation/components/SuiteHistoryMetricsDialog.vue";
 import type {
+  CompareRunsResult,
   EvalRunCaseItem,
   EvalRunItem,
   EvalSuiteItem,
@@ -210,8 +212,7 @@ const mockRunCases: EvalRunCaseItem[] = [
 const commonStubs = {
   BaseButton: {
     props: ["disabled", "variant", "size"],
-    template:
-      '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>',
+    template: '<button :disabled="disabled"><slot /></button>',
   },
   BaseInput: {
     props: ["modelValue", "placeholder"],
@@ -671,5 +672,282 @@ describe("Task Hall Optimization Components", () => {
     expect(partialWithErrorPill?.attributes("data-tone")).toBe("warning");
     expect(errorPill?.attributes("data-tone")).toBe("danger");
     expect(successPill?.attributes("data-tone")).toBe("success");
+  });
+
+  it("RunResultsPanel defaults to expanding only the first suite group and preserves toggle state across updates", async () => {
+    const suite2: EvalSuiteItem = {
+      ...mockSuites[0],
+      id: "suite-2",
+      name: "工具自愈二号集",
+    };
+    const suite2Run: EvalRunItem = {
+      ...historyRun1,
+      id: "run-suite2-1",
+      suite_id: "suite-2",
+      suite_name: "工具自愈二号集",
+      created_at: "2026-11-27T08:00:00Z",
+    };
+
+    const wrapper = mount(RunResultsPanel, {
+      props: {
+        runs: [historyRun2, suite2Run],
+        suites: [mockSuites[0], suite2],
+        activeRun: null,
+        runCases: [],
+      },
+      global: { stubs: commonStubs },
+    });
+
+    // 首组展开，第二组默认折叠
+    expect(wrapper.find('[data-run-id="run-hist-2222"]').exists()).toBe(true);
+    expect(wrapper.find('[data-run-id="run-suite2-1"]').exists()).toBe(false);
+
+    // 点击第二组头部展开
+    await wrapper.find('[data-suite-group="suite-2"] > div').trigger("click");
+    expect(wrapper.find('[data-run-id="run-suite2-1"]').exists()).toBe(true);
+
+    // 模拟轮询刷新 runs：用户的展开选择应被保留
+    await wrapper.setProps({
+      runs: [{ ...historyRun2 }, { ...suite2Run }],
+    });
+    expect(wrapper.find('[data-run-id="run-suite2-1"]').exists()).toBe(true);
+  });
+
+  it("RunResultsPanel aggregates matrix_group_id runs and renders FloatingCompareDock for selected runs", async () => {
+    const matrixA: EvalRunItem = {
+      ...historyRun2,
+      id: "run-mx-a",
+      matrix_group_id: "mx-group-1",
+      target_model_name: "DeepSeek-V4",
+    };
+    const matrixB: EvalRunItem = {
+      ...historyRun1,
+      id: "run-mx-b",
+      matrix_group_id: "mx-group-1",
+      target_model_name: "Qwen-3.8",
+      created_at: "2026-11-28T09:00:00Z",
+    };
+
+    const wrapper = mount(RunResultsPanel, {
+      props: {
+        runs: [matrixA, matrixB],
+        suites: mockSuites,
+        activeRun: null,
+        runCases: [],
+      },
+      global: { stubs: commonStubs },
+    });
+
+    const matrixCard = wrapper.find('[data-testid="matrix-group-card"]');
+    expect(matrixCard.exists()).toBe(true);
+    expect(matrixCard.text()).toContain("多模型矩阵打擂 (2 组并行)");
+    expect(matrixCard.text()).toContain("DeepSeek-V4");
+    expect(matrixCard.text()).toContain("Qwen-3.8");
+
+    // 勾选两场打擂后弹出底部悬浮动作栏
+    const compareToggleBtns = matrixCard
+      .findAll("button")
+      .filter((b) => b.text().includes("+ 对比"));
+    expect(compareToggleBtns.length).toBe(2);
+    await compareToggleBtns[0].trigger("click");
+    expect(wrapper.find('[data-testid="floating-compare-dock"]').exists()).toBe(
+      true,
+    );
+    await compareToggleBtns[1].trigger("click");
+
+    const launchBtn = wrapper.find(
+      '[data-testid="floating-compare-launch-btn"]',
+    );
+    expect(launchBtn.text()).toContain("启动多维深度对比 (2)");
+    await launchBtn.trigger("click");
+    expect(wrapper.emitted("compareGroup")?.[0]?.[0]).toEqual([
+      "run-mx-a",
+      "run-mx-b",
+    ]);
+  });
+
+  it("RunEvidenceDetail renders metrics_breakdown cards and compact answer preview", () => {
+    const wrapper = mount(RunEvidenceDetail, {
+      props: {
+        activeRun: historyRun2,
+        runCases: [
+          {
+            ...mockRunCases[0],
+            case_snapshot: {
+              mode: "single_turn",
+              prompt_summary: "核对账单",
+              turns: [{ role: "user", content: "核对账单" }],
+              simulation: null,
+              expected_answer: "账单总额为 100 元",
+              expectations: {},
+              metrics: [],
+              fixtures: [],
+            },
+            results: {
+              final_answer: "已核对，账单总额为 100 元。",
+              metrics: [
+                {
+                  name: "completion",
+                  layer: "L1",
+                  passed: true,
+                  score: 1,
+                  reason: "命中关键词",
+                },
+              ],
+            },
+          },
+        ],
+      },
+      global: { stubs: commonStubs },
+    });
+
+    const breakdown = wrapper.find('[data-testid="metrics-breakdown-cards"]');
+    expect(breakdown.exists()).toBe(true);
+    expect(breakdown.text()).toContain("completion");
+    expect(breakdown.text()).toContain("faithfulness");
+    expect(wrapper.text()).toContain("账单总额为 100 元");
+    expect(wrapper.text()).toContain("已核对，账单总额为 100 元。");
+  });
+
+  it("ComparisonPkDialog renders 4-card macro KPI, tool trajectory diff, and expandable case reasons", async () => {
+    const cmp: CompareRunsResult = {
+      compatible: true,
+      baseline: historyRun1,
+      candidate: historyRun2,
+      counts: { regressed: 1, improved: 0, unchanged: 1 },
+      macro_summary: {
+        metric_diffs: {
+          completion: {
+            layer: "L1",
+            baseline: 0.5,
+            candidate: 1.0,
+            delta: 0.5,
+            percentage_delta: 100,
+          },
+        },
+        win_tie_loss: {
+          total_cases: 2,
+          candidate_won: 0,
+          baseline_won: 1,
+          tie: 1,
+          regressed: 1,
+          improved: 0,
+        },
+      },
+      regressed: [
+        {
+          case_key: "CASE-REG-1",
+          attempt_idx: 1,
+          question: "如何读取配置",
+          expected_answer: "先读 config.yaml",
+          baseline_score: 0.9,
+          candidate_score: 0.3,
+          baseline_status: "completed",
+          candidate_status: "failed",
+          baseline_ttft_ms: 800,
+          candidate_ttft_ms: 1200,
+          tool_diff: {
+            jaccard_similarity: 0.3333,
+            shared_tools: ["read_file"],
+            baseline_unique_tools: ["grep"],
+            candidate_unique_tools: ["bash"],
+            baseline_count: 2,
+            candidate_count: 2,
+          },
+          baseline: {
+            status: "completed",
+            rule_passed: true,
+            overall_score: 0.9,
+            ttft_ms: 800,
+            duration_ms: 2000,
+            cost_usd: 0.001,
+            final_answer: "通过 read_file 读取 config.yaml",
+            tool_events: [
+              { name: "read_file", status: "executed" },
+              { name: "grep", status: "executed" },
+            ],
+            metrics: [
+              {
+                name: "completion",
+                layer: "L1",
+                passed: true,
+                score: 1,
+                reason: "正确回答",
+              },
+            ],
+          },
+          candidate: {
+            status: "failed",
+            rule_passed: false,
+            overall_score: 0.3,
+            ttft_ms: 1200,
+            duration_ms: 2500,
+            cost_usd: 0.002,
+            final_answer: "未找到配置",
+            tool_events: [
+              { name: "read_file", status: "executed" },
+              { name: "bash", status: "error" },
+            ],
+            metrics: [
+              {
+                name: "completion",
+                layer: "L1",
+                passed: false,
+                score: 0,
+                reason: "工具 bash 执行报错且遗漏核心配置项",
+              },
+            ],
+          },
+        },
+      ],
+      improved: [],
+      unchanged: [
+        {
+          case_key: "CASE-TIE-2",
+          attempt_idx: 1,
+          question: "常规打招呼",
+          baseline_score: 1,
+          candidate_score: 1,
+          baseline_status: "completed",
+          candidate_status: "completed",
+        },
+      ],
+    };
+
+    const wrapper = mount(ComparisonPkDialog, {
+      props: {
+        show: true,
+        comparison: cmp,
+        runs: [historyRun1, historyRun2],
+        selectedRunIds: [historyRun1.id, historyRun2.id],
+      },
+      global: { stubs: commonStubs },
+    });
+
+    // Tab 1 战局 4 联 KPI 卡与子指标差分
+    const kpiCards = wrapper.find('[data-testid="pk-macro-kpi-cards"]');
+    expect(kpiCards.exists()).toBe(true);
+    expect(kpiCards.text()).toContain("退化预警");
+    expect(kpiCards.text()).toContain("1 道");
+    expect(wrapper.text()).toContain("completion");
+
+    // 切换到 Tab 2 用例胜负榜
+    const casesTabBtn = wrapper
+      .findAll("button")
+      .find((b) => b.text().includes("用例胜负榜"));
+    expect(casesTabBtn).toBeDefined();
+    await casesTabBtn!.trigger("click");
+
+    expect(wrapper.find('[data-testid="case-tool-jaccard"]').text()).toContain(
+      "工具重合: 33%",
+    );
+    // 第 1 道退化题默认展开并直接展示裁判理由与工具归因
+    expect(wrapper.text()).toContain("工具 bash 执行报错且遗漏核心配置项");
+    expect(wrapper.text()).toContain("A独占: grep");
+    expect(wrapper.text()).toContain("B独占: bash");
+    // 持平题默认折叠
+    expect(wrapper.find('[data-case-diff-key="CASE-TIE-2-1"]').exists()).toBe(
+      true,
+    );
   });
 });

@@ -44,6 +44,7 @@ const emit = defineEmits<{
 type CaseStatusFilter = "all" | "running" | "pending" | "completed" | "issue";
 
 const expandedCaseId = ref<string | null>(null);
+const showFullAnswerByCase = ref<Record<string, boolean>>({});
 const reviewNotes = ref<Record<string, string>>({});
 const promoteMetricByCase = ref<Record<string, string>>({});
 const promoteTierByCase = ref<Record<string, string>>({});
@@ -138,6 +139,38 @@ watch(
 const summary = computed(
   () => (props.activeRun.summary_metrics ?? {}) as Record<string, any>,
 );
+
+const breakdownItems = computed(() => {
+  const bd = summary.value?.metrics_breakdown;
+  if (!bd || typeof bd !== "object") return [];
+  return Object.entries(bd as Record<string, any>)
+    .map(([name, info]) => {
+      const avg =
+        typeof info?.avg_score === "number"
+          ? info.avg_score
+          : typeof info?.pass_rate === "number"
+            ? info.pass_rate
+            : null;
+      const passRate =
+        typeof info?.pass_rate === "number" ? info.pass_rate : null;
+      return {
+        name,
+        layer: String(info?.layer || "L1"),
+        scorePct: avg !== null ? Math.round(avg * 1000) / 10 : null,
+        passRatePct: passRate !== null ? Math.round(passRate * 100) : null,
+        sampleCount: Number(info?.sample_count ?? 0),
+      };
+    })
+    .sort(
+      (a, b) => a.layer.localeCompare(b.layer) || a.name.localeCompare(b.name),
+    );
+});
+
+function caseFinalAnswer(rc: EvalRunCaseItem): string {
+  return String(
+    (rc.results as Record<string, unknown> | undefined)?.final_answer ?? "",
+  ).trim();
+}
 
 const hasResumableCases = computed(() => {
   if (props.runCases.length > 0) {
@@ -565,6 +598,58 @@ function barPct(count: number) {
       />
     </section>
 
+    <!-- 核心维度指标得分卡 (Metrics Breakdown) -->
+    <div
+      v-if="breakdownItems.length"
+      data-testid="metrics-breakdown-cards"
+      class="space-y-2"
+    >
+      <div class="text-xs font-semibold text-gray-700 dark:text-dark-200">
+        核心维度指标得分卡 (Metrics Breakdown)
+      </div>
+      <div class="grid gap-2.5 grid-cols-2 md:grid-cols-4 xl:grid-cols-5">
+        <div
+          v-for="item in breakdownItems"
+          :key="item.name"
+          class="p-2.5 rounded-lg bg-white dark:bg-dark-800 border border-gray-200/80 dark:border-dark-700 space-y-1 text-xs"
+        >
+          <div class="flex items-center justify-between gap-1">
+            <span class="font-mono font-semibold truncate" :title="item.name">
+              {{ item.name }}
+            </span>
+            <span
+              class="px-1.5 py-0.5 rounded text-[10px] font-mono border"
+              :class="
+                item.layer === 'L1'
+                  ? 'bg-sky-50 border-sky-200 text-sky-700 dark:bg-sky-950/40 dark:border-sky-800 dark:text-sky-300'
+                  : 'bg-purple-50 border-purple-200 text-purple-700 dark:bg-purple-950/40 dark:border-purple-800 dark:text-purple-300'
+              "
+            >
+              {{ item.layer }}
+            </span>
+          </div>
+          <div class="flex items-baseline justify-between font-mono">
+            <span
+              class="text-base font-bold"
+              :class="
+                (item.scorePct ?? 0) >= 80
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : (item.scorePct ?? 0) >= 50
+                    ? 'text-indigo-600 dark:text-indigo-400'
+                    : 'text-rose-600 dark:text-rose-400'
+              "
+            >
+              {{ item.scorePct !== null ? `${item.scorePct}` : "N/A" }}
+            </span>
+            <span class="text-[10px] text-gray-500">
+              通过率
+              {{ item.passRatePct !== null ? `${item.passRatePct}%` : "--" }}
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- 用例执行进度看板 (Case Progress Matrix) -->
     <div
       class="p-3 rounded-lg border border-gray-200 dark:border-dark-700 bg-white dark:bg-dark-800/80 space-y-2.5 text-xs"
@@ -754,6 +839,78 @@ function barPct(count: number) {
             >
               {{ expandedCaseId === rc.id ? "收起白盒详情" : "白盒证据详情" }}
             </BaseButton>
+          </div>
+        </div>
+
+        <!-- 折叠态轻量双列对照：黄金答案 vs 模型实际回答 + L1/L2 打分药丸 -->
+        <div
+          v-if="
+            expandedCaseId !== rc.id &&
+            (rc.case_snapshot?.expected_answer ||
+              caseFinalAnswer(rc) ||
+              caseMetrics(rc).length)
+          "
+          class="px-3 pb-3 space-y-2"
+        >
+          <div
+            v-if="rc.case_snapshot?.expected_answer || caseFinalAnswer(rc)"
+            class="grid gap-2 md:grid-cols-2 text-[11px]"
+          >
+            <div
+              class="p-2 rounded-md bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200/70 dark:border-emerald-900/40"
+            >
+              <div
+                class="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 mb-0.5"
+              >
+                标准黄金答案 (Ground Truth)
+              </div>
+              <div class="text-gray-700 dark:text-dark-200 line-clamp-3">
+                {{
+                  rc.case_snapshot?.expected_answer || "（未设置固定参考答案）"
+                }}
+              </div>
+            </div>
+            <div
+              class="p-2 rounded-md bg-indigo-50/40 dark:bg-indigo-950/20 border border-indigo-200/70 dark:border-indigo-900/40"
+            >
+              <div
+                class="flex items-center justify-between text-[10px] font-semibold text-indigo-700 dark:text-indigo-300 mb-0.5"
+              >
+                <span>模型实际回答 (Actual Answer)</span>
+                <button
+                  v-if="caseFinalAnswer(rc).length > 90"
+                  type="button"
+                  class="text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer font-normal"
+                  @click="
+                    showFullAnswerByCase[rc.id] = !showFullAnswerByCase[rc.id]
+                  "
+                >
+                  {{ showFullAnswerByCase[rc.id] ? "收起" : "展开全文" }}
+                </button>
+              </div>
+              <div
+                class="text-gray-700 dark:text-dark-200 whitespace-pre-wrap"
+                :class="!showFullAnswerByCase[rc.id] ? 'line-clamp-3' : ''"
+              >
+                {{ caseFinalAnswer(rc) || "（暂无输出正文）" }}
+              </div>
+            </div>
+          </div>
+
+          <div v-if="caseMetrics(rc).length" class="flex flex-wrap gap-1.5">
+            <span
+              v-for="m in caseMetrics(rc)"
+              :key="`pill-${rc.id}-${String(m.name)}`"
+              class="px-2 py-0.5 rounded border font-mono text-[10px]"
+              :class="
+                m.passed
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-950/30 dark:border-emerald-800 dark:text-emerald-300'
+                  : 'bg-rose-50 border-rose-200 text-rose-700 dark:bg-rose-950/30 dark:border-rose-800 dark:text-rose-300'
+              "
+              :title="String(m.reason || '')"
+            >
+              [{{ m.layer }}] {{ m.name }}: {{ m.score ?? "-" }}
+            </span>
           </div>
         </div>
 
