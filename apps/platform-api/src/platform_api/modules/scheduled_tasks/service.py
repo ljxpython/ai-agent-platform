@@ -293,6 +293,7 @@ class ScheduledTasksService:
             multitask_strategy="enqueue",
             metadata={
                 "project_id": project_id,
+                "graph_id": spec.agent_key,
                 "scheduled_owner": self._owner(actor),
                 "scheduled_tenant": self.tenant_id,
                 "task_spec": spec.model_dump(mode="json"),

@@ -190,6 +190,56 @@ class WorkspaceGatewayTest(unittest.IsolatedAsyncioTestCase):
                 "thread-1", "artifacts", {"limit": 17, "cursor": "opaque"}
             )
 
+    async def test_scheduled_thread_workspace_falls_back_to_task_spec_agent_key(self):
+        self.upstream.get_thread.return_value = {
+            "metadata": {
+                "project_id": "project-a",
+                "cron_id": "cron-1",
+                "task_spec": {
+                    "agent_key": "dearflow_agent",
+                    "thread_mode": "fresh",
+                },
+            }
+        }
+        self.upstream.get_graph_capabilities = AsyncMock(
+            return_value={"workspace": True, "artifacts": True}
+        )
+        delegation_mock = Mock(side_effect=self.delegation)
+        self.service._delegation_headers_factory = delegation_mock
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app), base_url="http://test"
+        ) as client:
+            headers = {"x-project-id": "project-a"}
+            tree_res = await client.get(
+                "/api/langgraph/threads/thread-1/workspace/tree",
+                params={"path": "/workspace"},
+                headers=headers,
+            )
+            self.assertEqual(tree_res.status_code, 200)
+            artifacts_res = await client.get(
+                "/api/langgraph/threads/thread-1/artifacts",
+                headers=headers,
+            )
+            self.assertEqual(artifacts_res.status_code, 200)
+            caps_res = await client.get(
+                "/api/langgraph/threads/thread-1/capabilities",
+                headers=headers,
+            )
+            self.assertEqual(caps_res.status_code, 200)
+
+        workspace_calls = [
+            call
+            for call in delegation_mock.call_args_list
+            if call.kwargs.get("operation") == "workspace-file-read"
+        ]
+        self.assertEqual(len(workspace_calls), 2)
+        self.assertTrue(
+            all(
+                call.kwargs["agent_key"] == "dearflow_agent" for call in workspace_calls
+            )
+        )
+
     async def test_real_two_service_http(self):
         await self._check_two_service_http("showcase_demo", terminal=True)
 

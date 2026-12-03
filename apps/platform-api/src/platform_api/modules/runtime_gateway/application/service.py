@@ -527,7 +527,22 @@ def _thread_graph_id(thread: dict[str, Any]) -> str | None:
         legacy_graph_id = clean_str(metadata.get("assistant_id"))
         if legacy_graph_id:
             return legacy_graph_id
+    # 定时任务（cron）创建线程时可能只在 task_spec.agent_key 记录了智能体标识
+    task_spec_graph_id = clean_str(
+        ensure_dict(metadata.get("task_spec")).get("agent_key")
+    )
+    if task_spec_graph_id:
+        return task_spec_graph_id
     return None
+
+
+def _require_thread_graph_id(thread: dict[str, Any]) -> str:
+    graph_id = _thread_graph_id(thread)
+    if not graph_id:
+        raise BadRequestError(
+            code="graph_id_required", message="Thread graph is missing"
+        )
+    return graph_id
 
 
 def _thread_access_policy(thread: dict[str, Any]) -> str:
@@ -544,6 +559,8 @@ def _promote_thread_graph_id(payload: dict[str, Any]) -> dict[str, Any]:
     graph_id = clean_str(metadata.get("graph_id"))
     if not graph_id and clean_str(metadata.get("target_type")) == "graph":
         graph_id = clean_str(metadata.get("assistant_id"))
+    if not graph_id:
+        graph_id = clean_str(ensure_dict(metadata.get("task_spec")).get("agent_key"))
 
     if graph_id:
         next_payload["graph_id"] = graph_id
@@ -1170,14 +1187,7 @@ class RuntimeGatewayService:
             write=True,
             action="comment",
         )
-        metadata = (
-            thread.get("metadata") if isinstance(thread.get("metadata"), dict) else {}
-        )
-        agent_key = clean_str(metadata.get("graph_id"))
-        if not agent_key:
-            raise BadRequestError(
-                code="graph_id_required", message="Thread graph is missing"
-            )
+        agent_key = _require_thread_graph_id(thread)
         if agent_key not in {"reference_agent", "showcase_demo", "dearflow_agent"}:
             raise ConflictError(
                 code="queue_not_supported",
@@ -1259,10 +1269,7 @@ class RuntimeGatewayService:
         thread = await self._load_thread(
             actor=actor, project_id=project_id, thread_id=thread_id, write=False
         )
-        metadata = (
-            thread.get("metadata") if isinstance(thread.get("metadata"), dict) else {}
-        )
-        agent_key = clean_str(metadata.get("graph_id"))
+        agent_key = _thread_graph_id(thread) or ""
         upstream = self._upstream
         if self._delegation_headers_factory:
             upstream = upstream.with_forwarded_headers(
@@ -1326,14 +1333,7 @@ class RuntimeGatewayService:
         thread = await self._load_thread(
             actor=actor, project_id=project_id, thread_id=thread_id, write=True
         )
-        metadata = (
-            thread.get("metadata") if isinstance(thread.get("metadata"), dict) else {}
-        )
-        agent_key = clean_str(metadata.get("graph_id"))
-        if not agent_key:
-            raise BadRequestError(
-                code="graph_id_required", message="Thread graph is missing"
-            )
+        agent_key = _require_thread_graph_id(thread)
 
         upstream = self._upstream
         if self._delegation_headers_factory:
@@ -1426,14 +1426,7 @@ class RuntimeGatewayService:
         thread = await self._load_thread(
             actor=actor, project_id=project_id, thread_id=thread_id, write=False
         )
-        metadata = (
-            thread.get("metadata") if isinstance(thread.get("metadata"), dict) else {}
-        )
-        agent_key = clean_str(metadata.get("graph_id"))
-        if not agent_key:
-            raise BadRequestError(
-                code="graph_id_required", message="Thread graph is missing"
-            )
+        agent_key = _require_thread_graph_id(thread)
 
         upstream = self._upstream
         if self._delegation_headers_factory:
@@ -1511,14 +1504,7 @@ class RuntimeGatewayService:
         thread = await self._load_thread(
             actor=actor, project_id=project_id, thread_id=thread_id, write=True
         )
-        metadata = (
-            thread.get("metadata") if isinstance(thread.get("metadata"), dict) else {}
-        )
-        agent_key = clean_str(metadata.get("graph_id"))
-        if not agent_key:
-            raise BadRequestError(
-                code="graph_id_required", message="Thread graph is missing"
-            )
+        agent_key = _require_thread_graph_id(thread)
 
         upstream = self._upstream
         if self._delegation_headers_factory:
@@ -1692,7 +1678,7 @@ class RuntimeGatewayService:
                 code="memory_thread_shared",
                 message="Personal memory is unavailable in shared Threads",
             )
-        agent_key = clean_str(ensure_dict(thread.get("metadata")).get("graph_id"))
+        agent_key = _thread_graph_id(thread)
         if agent_key != "dearflow_agent":
             raise BadRequestError(
                 code="dear_agent_required", message="Dear Agent thread required"
@@ -1753,11 +1739,7 @@ class RuntimeGatewayService:
         thread = await self._load_thread(
             actor=actor, project_id=project_id, thread_id=thread_id, write=False
         )
-        agent_key = clean_str(ensure_dict(thread.get("metadata")).get("graph_id"))
-        if not agent_key:
-            raise BadRequestError(
-                code="graph_id_required", message="Thread graph is missing"
-            )
+        agent_key = _require_thread_graph_id(thread)
         await run_in_threadpool(
             self._assert_runtime_target_allowed,
             project_id=project_id,
@@ -1941,7 +1923,7 @@ class RuntimeGatewayService:
         thread_access.require_action(
             actor, project_id, _thread_metadata(thread), "terminal"
         )
-        agent_key = clean_str(ensure_dict(thread.get("metadata")).get("graph_id"))
+        agent_key = _thread_graph_id(thread) or ""
         await run_in_threadpool(
             self._assert_runtime_target_allowed,
             project_id=project_id,
@@ -2007,11 +1989,7 @@ class RuntimeGatewayService:
         thread = await self._load_thread(
             actor=actor, project_id=project_id, thread_id=thread_id, write=False
         )
-        agent_key = clean_str(ensure_dict(thread.get("metadata")).get("graph_id"))
-        if not agent_key:
-            raise BadRequestError(
-                code="graph_id_required", message="Thread graph is missing"
-            )
+        agent_key = _require_thread_graph_id(thread)
         await run_in_threadpool(
             self._assert_runtime_target_allowed,
             project_id=project_id,
@@ -2065,14 +2043,7 @@ class RuntimeGatewayService:
         thread = await self._load_thread(
             actor=actor, project_id=project_id, thread_id=thread_id, write=False
         )
-        metadata = (
-            thread.get("metadata") if isinstance(thread.get("metadata"), dict) else {}
-        )
-        agent_key = clean_str(metadata.get("graph_id"))
-        if not agent_key:
-            raise BadRequestError(
-                code="graph_id_required", message="Thread graph is missing"
-            )
+        agent_key = _require_thread_graph_id(thread)
 
         upstream = self._upstream
         if self._delegation_headers_factory:
