@@ -172,6 +172,55 @@ function caseFinalAnswer(rc: EvalRunCaseItem): string {
   ).trim();
 }
 
+function caseExtractedAnswer(rc: EvalRunCaseItem): string | null {
+  const ans = caseFinalAnswer(rc);
+  if (!ans) return null;
+  const matches = [...ans.matchAll(/FINAL\s+ANSWER\s*[:：]\s*(.+)/gi)];
+  if (!matches.length) return null;
+  return String(matches[matches.length - 1][1] ?? "").trim() || null;
+}
+
+function caseSystemError(rc: EvalRunCaseItem): string {
+  const err = (rc.results as Record<string, unknown> | undefined)?.error;
+  return typeof err === "string" ? err.trim() : err ? JSON.stringify(err) : "";
+}
+
+function caseFailedTools(
+  rc: EvalRunCaseItem,
+): Array<{ name: string; status: string }> {
+  const events = (rc.results as Record<string, unknown> | undefined)
+    ?.tool_events;
+  if (!Array.isArray(events)) return [];
+  return events
+    .filter(
+      (ev): ev is Record<string, unknown> =>
+        Boolean(ev) &&
+        typeof ev === "object" &&
+        ev.status !== undefined &&
+        ev.status !== "executed",
+    )
+    .map((ev) => ({
+      name: String(ev.name || "unknown"),
+      status: String(ev.status || "error"),
+    }));
+}
+
+function caseFailedMetrics(rc: EvalRunCaseItem) {
+  return caseMetrics(rc).filter((m) => m.passed === false);
+}
+
+function casePassedMetrics(rc: EvalRunCaseItem) {
+  return caseMetrics(rc).filter((m) => m.passed !== false);
+}
+
+function isCaseFailure(rc: EvalRunCaseItem): boolean {
+  return (
+    ["failed", "error", "cancelled"].includes(rc.status) ||
+    Boolean(caseSystemError(rc)) ||
+    caseFailedMetrics(rc).length > 0
+  );
+}
+
 const hasResumableCases = computed(() => {
   if (props.runCases.length > 0) {
     return props.runCases.some((rc) =>
@@ -791,26 +840,15 @@ function barPct(count: number) {
             </div>
 
             <div
-              v-if="
-                rc.case_snapshot?.prompt_summary ||
-                rc.case_snapshot?.expected_answer
-              "
-              class="text-[11px] text-gray-600 dark:text-dark-300 flex flex-wrap items-center gap-x-3 gap-y-0.5"
+              v-if="rc.case_snapshot?.prompt_summary"
+              class="text-[11px] text-gray-600 dark:text-dark-300"
             >
               <span
-                v-if="rc.case_snapshot?.prompt_summary"
-                class="truncate max-w-2xl"
+                class="line-clamp-2"
                 :title="rc.case_snapshot.prompt_summary"
               >
                 <span class="text-gray-400">题目：</span
                 >{{ rc.case_snapshot.prompt_summary }}
-              </span>
-              <span
-                v-if="rc.case_snapshot?.expected_answer"
-                class="font-mono text-emerald-700 dark:text-emerald-300 shrink-0"
-              >
-                <span class="text-gray-400 font-sans">标准答案：</span
-                >{{ rc.case_snapshot.expected_answer }}
               </span>
             </div>
           </div>
@@ -842,16 +880,25 @@ function barPct(count: number) {
           </div>
         </div>
 
-        <!-- 折叠态轻量双列对照：黄金答案 vs 模型实际回答 + L1/L2 打分药丸 -->
+        <!-- 折叠态轻量对照：直达附件下载/预览 + 黄金答案 vs 模型实际回答 + 失败归因与裁判评判理由 -->
         <div
           v-if="
             expandedCaseId !== rc.id &&
-            (rc.case_snapshot?.expected_answer ||
+            (rc.case_snapshot?.fixtures?.length ||
+              rc.case_snapshot?.expected_answer ||
               caseFinalAnswer(rc) ||
-              caseMetrics(rc).length)
+              caseMetrics(rc).length ||
+              caseSystemError(rc))
           "
           class="px-3 pb-3 space-y-2"
         >
+          <FixturePreviewList
+            v-if="rc.case_snapshot?.fixtures?.length"
+            data-testid="inline-fixture-preview"
+            :snapshots="rc.case_snapshot.fixtures"
+            inline
+          />
+
           <div
             v-if="rc.case_snapshot?.expected_answer || caseFinalAnswer(rc)"
             class="grid gap-2 md:grid-cols-2 text-[11px]"
@@ -871,10 +918,10 @@ function barPct(count: number) {
               </div>
             </div>
             <div
-              class="p-2 rounded-md bg-indigo-50/40 dark:bg-indigo-950/20 border border-indigo-200/70 dark:border-indigo-900/40"
+              class="p-2 rounded-md bg-indigo-50/40 dark:bg-indigo-950/20 border border-indigo-200/70 dark:border-indigo-900/40 space-y-1"
             >
               <div
-                class="flex items-center justify-between text-[10px] font-semibold text-indigo-700 dark:text-indigo-300 mb-0.5"
+                class="flex items-center justify-between text-[10px] font-semibold text-indigo-700 dark:text-indigo-300"
               >
                 <span>模型实际回答 (Actual Answer)</span>
                 <button
@@ -889,6 +936,13 @@ function barPct(count: number) {
                 </button>
               </div>
               <div
+                v-if="caseExtractedAnswer(rc)"
+                class="px-1.5 py-0.5 rounded bg-indigo-100/70 dark:bg-indigo-900/40 text-indigo-800 dark:text-indigo-200 font-mono text-[10px] truncate"
+                :title="caseExtractedAnswer(rc)!"
+              >
+                提取结论: {{ caseExtractedAnswer(rc) }}
+              </div>
+              <div
                 class="text-gray-700 dark:text-dark-200 whitespace-pre-wrap"
                 :class="!showFullAnswerByCase[rc.id] ? 'line-clamp-3' : ''"
               >
@@ -897,16 +951,89 @@ function barPct(count: number) {
             </div>
           </div>
 
-          <div v-if="caseMetrics(rc).length" class="flex flex-wrap gap-1.5">
+          <!-- 失败/异常题：直接显式呈现系统报错、失败工具与完整裁判/断言评判理由 -->
+          <div
+            v-if="isCaseFailure(rc)"
+            data-testid="case-failure-reasons"
+            class="rounded-lg border border-rose-200/90 dark:border-rose-900/60 bg-rose-50/60 dark:bg-rose-950/20 p-2.5 space-y-1.5 text-[11px]"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span
+                class="font-semibold text-rose-700 dark:text-rose-300 text-[11px]"
+              >
+                失败归因与裁判评判理由
+              </span>
+              <span
+                v-if="caseFailedTools(rc).length"
+                class="font-mono text-[10px] text-rose-600 dark:text-rose-400"
+              >
+                异常工具:
+                {{
+                  caseFailedTools(rc)
+                    .map((t) => `${t.name}[${t.status}]`)
+                    .join("、")
+                }}
+              </span>
+            </div>
+
+            <div
+              v-if="caseSystemError(rc)"
+              class="p-2 rounded bg-white/90 dark:bg-dark-900 border border-rose-200/80 dark:border-rose-900/50 font-mono text-[11px] text-rose-700 dark:text-rose-300 whitespace-pre-wrap"
+            >
+              执行异常：{{ caseSystemError(rc) }}
+            </div>
+
+            <div
+              v-for="m in caseFailedMetrics(rc)"
+              :key="`fail-${rc.id}-${String(m.name)}`"
+              class="p-2 rounded bg-white/90 dark:bg-dark-900 border border-rose-200/70 dark:border-rose-900/50 space-y-0.5"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span
+                  class="font-mono font-semibold text-rose-700 dark:text-rose-300"
+                >
+                  [{{ m.layer }}] {{ m.name }}
+                </span>
+                <span
+                  class="px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-900/50 text-rose-700 dark:text-rose-300 font-mono text-[10px] font-semibold"
+                >
+                  FAIL ({{ m.score ?? 0 }})
+                </span>
+              </div>
+              <div
+                class="text-gray-700 dark:text-dark-200 whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed"
+              >
+                {{
+                  m.reason ||
+                  "未提供详细评判理由，可点击「AI 诊断此题」或「白盒证据详情」排查。"
+                }}
+              </div>
+            </div>
+
+            <div
+              v-if="casePassedMetrics(rc).length"
+              class="flex flex-wrap gap-1.5 pt-0.5"
+            >
+              <span
+                v-for="m in casePassedMetrics(rc)"
+                :key="`pass-${rc.id}-${String(m.name)}`"
+                class="px-2 py-0.5 rounded border font-mono text-[10px] bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-950/30 dark:border-emerald-800 dark:text-emerald-300"
+                :title="String(m.reason || '')"
+              >
+                [{{ m.layer }}] {{ m.name }}: {{ m.score ?? "-" }}
+              </span>
+            </div>
+          </div>
+
+          <!-- 通过题：保留紧凑绿色指标药丸 -->
+          <div
+            v-else-if="caseMetrics(rc).length"
+            class="flex flex-wrap gap-1.5"
+          >
             <span
               v-for="m in caseMetrics(rc)"
               :key="`pill-${rc.id}-${String(m.name)}`"
-              class="px-2 py-0.5 rounded border font-mono text-[10px]"
-              :class="
-                m.passed
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-950/30 dark:border-emerald-800 dark:text-emerald-300'
-                  : 'bg-rose-50 border-rose-200 text-rose-700 dark:bg-rose-950/30 dark:border-rose-800 dark:text-rose-300'
-              "
+              class="px-2 py-0.5 rounded border font-mono text-[10px] bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-950/30 dark:border-emerald-800 dark:text-emerald-300"
               :title="String(m.reason || '')"
             >
               [{{ m.layer }}] {{ m.name }}: {{ m.score ?? "-" }}
@@ -999,6 +1126,12 @@ function barPct(count: number) {
               >
                 {{ errorCategoryLabel(rc.error_category).text }} —
                 {{ errorCategoryLabel(rc.error_category).hint }}
+              </div>
+              <div
+                v-if="caseSystemError(rc)"
+                class="p-2 rounded bg-rose-50/60 dark:bg-rose-950/20 border border-rose-200/70 dark:border-rose-900/40 font-mono text-[11px] text-rose-700 dark:text-rose-300 whitespace-pre-wrap"
+              >
+                执行异常：{{ caseSystemError(rc) }}
               </div>
             </div>
           </div>

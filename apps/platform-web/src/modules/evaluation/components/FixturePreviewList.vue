@@ -7,6 +7,7 @@ const props = defineProps<{
   snapshots?: EvalCaseFixturePreview[] | null;
   rawFixtures?: Record<string, unknown> | null;
   compact?: boolean;
+  inline?: boolean;
 }>();
 
 const lightboxItem = ref<EvalCaseFixturePreview | null>(null);
@@ -83,11 +84,17 @@ function toggleTextPreview(name: string) {
 </script>
 
 <template>
-  <div v-if="items.length" class="space-y-2">
+  <div
+    v-if="items.length"
+    :class="inline ? 'flex flex-wrap gap-2' : 'space-y-2'"
+  >
     <div
       v-for="item in items"
       :key="item.name"
-      class="rounded-lg border border-gray-200 dark:border-dark-700 bg-white dark:bg-dark-900 p-2 text-xs space-y-1.5"
+      class="rounded-lg border border-gray-200 dark:border-dark-700 bg-white dark:bg-dark-900 text-xs"
+      :class="
+        inline ? 'px-2.5 py-1.5 space-y-1.5 max-w-full' : 'p-2 space-y-1.5'
+      "
     >
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-1.5 min-w-0">
@@ -96,6 +103,7 @@ function toggleTextPreview(name: string) {
           }}</span>
           <span
             class="font-mono font-medium text-gray-800 dark:text-dark-100 truncate"
+            :class="inline ? 'max-w-[200px]' : ''"
             :title="item.name"
             >{{ item.name }}</span
           >
@@ -125,7 +133,7 @@ function toggleTextPreview(name: string) {
             v-if="item.data_url"
             :href="item.data_url"
             :download="item.name"
-            class="text-[11px] text-emerald-600 hover:underline"
+            class="text-[11px] text-emerald-600 hover:underline font-medium"
           >
             下载
           </a>
@@ -133,7 +141,7 @@ function toggleTextPreview(name: string) {
       </div>
 
       <div
-        v-if="item.kind === 'image' && item.data_url"
+        v-if="!inline && item.kind === 'image' && item.data_url"
         class="pt-1 flex items-start"
       >
         <img

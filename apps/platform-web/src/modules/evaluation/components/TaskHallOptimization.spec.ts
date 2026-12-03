@@ -766,7 +766,7 @@ describe("Task Hall Optimization Components", () => {
     ]);
   });
 
-  it("RunEvidenceDetail renders metrics_breakdown cards and compact answer preview", () => {
+  it("RunEvidenceDetail renders metrics_breakdown cards and compact answer preview without duplicate expected_answer", () => {
     const wrapper = mount(RunEvidenceDetail, {
       props: {
         activeRun: historyRun2,
@@ -778,13 +778,13 @@ describe("Task Hall Optimization Components", () => {
               prompt_summary: "核对账单",
               turns: [{ role: "user", content: "核对账单" }],
               simulation: null,
-              expected_answer: "账单总额为 100 元",
+              expected_answer: "UNIQUE_GROUND_TRUTH_100",
               expectations: {},
               metrics: [],
               fixtures: [],
             },
             results: {
-              final_answer: "已核对，账单总额为 100 元。",
+              final_answer: "已核对，实际输出为 100。",
               metrics: [
                 {
                   name: "completion",
@@ -796,6 +796,7 @@ describe("Task Hall Optimization Components", () => {
               ],
             },
           },
+          { ...mockRunCases[1], id: "rc-other" },
         ],
       },
       global: { stubs: commonStubs },
@@ -805,8 +806,80 @@ describe("Task Hall Optimization Components", () => {
     expect(breakdown.exists()).toBe(true);
     expect(breakdown.text()).toContain("completion");
     expect(breakdown.text()).toContain("faithfulness");
-    expect(wrapper.text()).toContain("账单总额为 100 元");
-    expect(wrapper.text()).toContain("已核对，账单总额为 100 元。");
+    // 标准答案只在折叠对照卡出现一次，不重复出现
+    const answerHits = wrapper.text().match(/UNIQUE_GROUND_TRUTH_100/g) ?? [];
+    expect(answerHits.length).toBe(1);
+    expect(wrapper.text()).toContain("已核对，实际输出为 100。");
+  });
+
+  it("RunEvidenceDetail renders inline fixture download/preview and explicit failure reasons in collapsed card", () => {
+    const wrapper = mount(RunEvidenceDetail, {
+      props: {
+        activeRun: historyRun1,
+        runCases: [
+          {
+            ...mockRunCases[0],
+            id: "rc-gaia-fail",
+            case_key: "gaia-val-3cef",
+            status: "failed",
+            overall_score: 0,
+            case_snapshot: {
+              mode: "single_turn",
+              prompt_summary: "Create a list of vegetables",
+              turns: [{ role: "user", content: "Create a list of vegetables" }],
+              simulation: null,
+              expected_answer: "broccoli, celery, fresh basil",
+              expectations: {},
+              metrics: [],
+              fixtures: [
+                {
+                  name: "grocery.csv",
+                  kind: "text",
+                  mime: "text/csv",
+                  size_bytes: 128,
+                  text_preview: "item,kind\nbroccoli,veg",
+                  data_url: "data:text/csv;base64,aXRlbSxraW5k",
+                },
+              ],
+            },
+            results: {
+              final_answer:
+                "Thought process...\n\nFINAL ANSWER: broccoli, celery",
+              error: "",
+              tool_events: [{ name: "read_file", status: "error" }],
+              metrics: [
+                {
+                  name: "gaia_exact_match",
+                  layer: "L1",
+                  passed: false,
+                  score: 0,
+                  reason:
+                    "extracted='broccoli, celery',expected='broccoli, celery, fresh basil'",
+                },
+              ],
+            },
+          },
+          { ...mockRunCases[1], id: "rc-gaia-pass" },
+        ],
+      },
+      global: { stubs: commonStubs },
+    });
+
+    // 1. 折叠态直接展示附件名与下载链接
+    const inlineFixture = wrapper.find(
+      '[data-testid="inline-fixture-preview"]',
+    );
+    expect(inlineFixture.exists()).toBe(true);
+    expect(inlineFixture.text()).toContain("grocery.csv");
+    expect(inlineFixture.find("a[download='grocery.csv']").exists()).toBe(true);
+
+    // 2. 提取结论与显式失败原因/裁判评判理由直接可见
+    expect(wrapper.text()).toContain("提取结论: broccoli, celery");
+    const reasonBox = wrapper.find('[data-testid="case-failure-reasons"]');
+    expect(reasonBox.exists()).toBe(true);
+    expect(reasonBox.text()).toContain("gaia_exact_match");
+    expect(reasonBox.text()).toContain("extracted='broccoli, celery'");
+    expect(reasonBox.text()).toContain("read_file[error]");
   });
 
   it("ComparisonPkDialog renders 4-card macro KPI, tool trajectory diff, and expandable case reasons", async () => {

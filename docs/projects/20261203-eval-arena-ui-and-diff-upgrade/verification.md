@@ -47,3 +47,19 @@
   4. **深度对比弹窗 3 场排行、Tab 1 宏观对决与雷达图回归**：点击启动对比打开 `ComparisonPkDialog`，`GET /api/evaluation/studio/runs/compare` 返回 HTTP 200；顶部渲染 3 组同屏排行榜（🏆 `#21b429` 81.7%、`#283f1d` 80%、`#c2af1e` 69.2%）与设为 A/B 切换按钮；Tab 1 展示 4 联战局卡、ECharts 雷达图与 7 维+5 项 L1/L2 子指标差分矩阵。首轮实测发现左侧 `ConversationalGEval` 略微贴边裁切，当场将雷达半径调至 `52%` 并增加 14 字符自动换行后重新构建部署并强刷复验，标签全部完整显示、无裁切。
   5. **Tab 2 用例胜负榜工具轨迹 Diff 与 Tab 3 性能剖析**：切换至 Tab 2 显示默认折叠的单行列表及工具重合徽标（`SX-NIGHT-SKY-STARS-01` 显示 `工具重合: 50%`、`63.3% → 93.3%`）；展开后双列清晰对照基线 `search_web`（2 步）与对比组 `search_web` + `B独占: fetch_page [executed]`（3 步），下方直接可见每项 L1/L2 得分与裁判理由原文；切换至 Tab 3「性能与时延剖析」Token、费用与耗时进度条正常渲染；全程零控制台报错、零失败请求。
 - **未覆盖说明**：当前 `sshmy1` 线上库中暂无 `matrix_group_id` 非空的多模型并行组记录，矩阵组卡 `MatrixGroupCard` 聚合形态由本地 Vitest 覆盖验收。
+
+### 2026-12-03 · 取证卡片体验二次优化与 `sshmy1` `/browser` 复验（标准答案去重、内联附件预览下载与显式失败归因）
+
+- **改动原因与内容**：
+  1. `RunEvidenceDetail.vue` 去除顶部题目摘要行中重复的 `标准答案：...`，保留双列绿色「标准黄金答案 (Ground Truth)」；
+  2. 为 `FixturePreviewList.vue` 增加 `inline` 紧凑横条模式并在折叠态用例卡片中直接渲染，无需展开「白盒证据详情」即可直接查看附件文件名、体积、放大预览图片 / 查看文本源码与下载原文件；
+  3. 折叠态实际回答顶部高亮提取 `FINAL ANSWER:`（`提取结论:`），未达标或出错用例下方新增醒目「失败归因与裁判评判理由」面板，直接展示系统报错、失败工具与全部未通过指标的完整 `reason` 原文（如 L1 `extracted=...` / `expected=...` 及 L2 中文裁判理由）。
+- **本地验证**：
+  - `cd apps/platform-web && pnpm test:run src/modules/evaluation`：`11 passed (11)` 测试文件、`65 passed (65)` 用例全通过（`TaskHallOptimization.spec.ts` `14 passed`）；
+  - `ESLint`（3 个改动文件）：0 errors；
+  - `pnpm build`（含 `vue-tsc --noEmit && vite build`）：成功（产出 `index-DH7jjGgi.js` / `EvaluationStudioPage-B1SJ3_rZ.js`）。
+- **线上部署与 `/browser` 实测（`http://49.233.222.54`）**：
+  - 静态前端发布至 `/www/wwwroot/agent-platform`，外网首页与 `assets/index-DH7jjGgi.js` 均返回 HTTP 200；
+  - **GAIA 失败用例（`#e20e36aa` · `gaia-val-3cef3a44-215e-4aed-8e3b-b1e3f08063b7`）**：确认顶部摘要不再重复标准答案；右侧高亮 `提取结论: broccoli, celery, lettuce, sweet potatoes`；红框「失败归因与裁判评判理由」完整呈现 `[L1] gaia_exact_match FAIL (0)` 与 `extracted=..., expected=...`；
+  - **GAIA 折叠态内联附件（`#e20e36aa` 共 20 题含附件）**：图片用例 `gaia-val-6359a0b1-8f7b-499b-9336-840f9ab90688` 点击 `放大预览` 正常弹出原图预览窗与 `下载原图 (6.0 KB)`；文本用例 `gaia-val-389793a7-ca17-4e82-81cb-2b3a2391b4b9` 点击 `查看源码` 直接原地展开文件源码并支持一键 `下载`；`.xlsx` 等办公附件展示文件名、体积与下载链接；
+  - **`数星星` L2 失败用例（`#c2af1e86`）**：`SX-NIGHT-SKY-STARS-01` 与 `SX-STARS-SAND-SIM-03` 均在「失败归因与裁判评判理由」清晰呈现完整 `[L2] BusinessFacts` / `[L2] EvidenceBoundary` / `[L2] KnowledgeRetention` 裁判理由原文。

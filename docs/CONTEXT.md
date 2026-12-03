@@ -18,7 +18,7 @@ Task23当前批准的双机迁移、单并发连续容量及合并后联合读�
 
 用户于2026-11-21批准沉淀OOM经验：Runtime内部CHAIN采集去重写入本仓经验库；有界取证、软内存阈值与Loki标签治理写入关联EvalFlow经验库，索引已更新。该知识提交仅文档；随后Task22的正式加载与生产验收单独留证。
 
-> **最后更新：** 2026-12-03（已完成 [评测打擂大厅与多维深度对比链路升级](projects/20261203-eval-arena-ui-and-diff-upgrade/README.md) 全栈交付与 `sshmy1` 真实浏览器端到端 Final 验收：代码已提交推送 `origin/main` 并部署 `sshmy1`（`agent-platform-api` `active`/探针 `ready` + `/www/wwwroot/agent-platform` `EvaluationStudioPage-DJmuV-XZ.js` `200`）；`platform-api` `21 passed`、`platform-web` `11 文件 64 passed`/ESLint/`vue-tsc`/`vite build` 及 `/browser` 对 `test` 项目 7 个评测集 20 场打擂实测全部通过并顺手修复雷达图长标签折行）。
+> **最后更新：** 2026-12-03（已完成 [评测打擂大厅与多维深度对比链路升级](projects/20261203-eval-arena-ui-and-diff-upgrade/README.md) 及单场取证卡片二次体验优化与 `sshmy1` `/browser` Final 复验：已部署 `sshmy1` `/www/wwwroot/agent-platform` `EvaluationStudioPage-B1SJ3_rZ.js` `200`；`platform-api` `21 passed`、`platform-web` `11 文件 65 passed`/ESLint/`vue-tsc`/`vite build` 通过，已线上验证 GAIA 38 题与 `数星星` 真实失败样本的标准答案去重、折叠态内联附件预览下载、`FINAL ANSWER` 提取高亮及显式失败归因/裁判理由展示）。
 > **AI 读取规则：** 每次新会话开始前主动读此文件；改动完成后更新对应行。
 > **维护规则（渐进式快照）：**
 > - 「最近改动」只保留最新一条完整描述；新条目写入时将上一条折叠进「本月归并」
@@ -134,7 +134,7 @@ EvalFlow全链路专项在本仓仅追加通知同origin判定、旧评测工作
 
 ## 最近改动
 
-2026-12-03 | **评测打擂大厅与多维深度对比链路升级（已提交部署 `sshmy1` 并通过 `/browser` Final 验收）**：完成 [20261203-eval-arena-ui-and-diff-upgrade](projects/20261203-eval-arena-ui-and-diff-upgrade/README.md)（Task 1–Task 4）：1）`platform-api` 在 `compare_runs` 向后兼容增量输出 `tool_events` 精简列表、`simulation` 摘要、`tool_diff`（工具名去重 Jaccard 相似度、共有/A独占/B独占工具）与 `macro_summary`（`metric_diffs` 子指标差分 + `win_tie_loss`）；2）`platform-web` 重构 `RunResultsPanel.vue`（首组默认展开其余折叠且保留手工状态、整行点击折叠、评测集/关键词/双视图切换）、抽离 `MatrixGroupCard.vue` 按 `matrix_group_id` 聚合多模型并行打擂与 `FloatingCompareDock.vue` 底部悬浮对比栏（支持 1～4 场选中高亮与统一触发）；3）升级 `RunEvidenceDetail.vue` 展示 `metrics_breakdown` 得分卡与折叠态黄金答案/模型回答对照，升级 `ComparisonPkDialog.vue` 支持 2～4 场 `MultiRunMatrixOverview.vue` 横向排行、4 联战局卡、L1/L2 子指标差分矩阵及可折叠逐题工具链归因与显式裁判理由。`platform-api` `21 passed`、`platform-web` `11 文件 64 passed`/ESLint/`vue-tsc`/`vite build` 通过，已同步部署 `sshmy1` 并使用 `/browser` 完成全部场景实测与雷达图切字回归复验（0 报错）。
+2026-12-03 | **评测打擂大厅与多维深度对比链路升级（已提交部署 `sshmy1` 并通过 `/browser` Final 验收）**：完成 [20261203-eval-arena-ui-and-diff-upgrade](projects/20261203-eval-arena-ui-and-diff-upgrade/README.md)（Task 1–Task 4 + 取证卡片体验优化）：1）`platform-api` 在 `compare_runs` 向后兼容增量输出 `tool_events`、`simulation`、`tool_diff` 与 `macro_summary`；2）`platform-web` 重构 `RunResultsPanel.vue`（首组默认展开其余折叠且保留手工状态、整行点击折叠、评测集/关键词/双视图切换）、抽离 `MatrixGroupCard.vue` 与 `FloatingCompareDock.vue`（1～4 场联动对比）；3）升级 `RunEvidenceDetail.vue` 与 `FixturePreviewList.vue`（`metrics_breakdown` 得分卡、折叠态双列标准答案去重、`FINAL ANSWER` 提取高亮、内联附件预览/源码查看/下载及显式「失败归因与裁判评判理由」面板）与 `ComparisonPkDialog.vue`（2～4 场 `MultiRunMatrixOverview.vue`、4 联战局卡、L1/L2 子指标差分矩阵及可折叠工具轨迹 Diff）。`platform-api` `21 passed`、`platform-web` `11 文件 65 passed`/ESLint/`vue-tsc`/`vite build` 通过，已部署 `sshmy1`（`index-DH7jjGgi.js` / `EvaluationStudioPage-B1SJ3_rZ.js` `200`）并用 `/browser` 对 GAIA 失败归因、内联图片/文本附件与 `数星星` L2 裁判理由复验通过（0 报错）。
 
 ## 近期评测基础
 

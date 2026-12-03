@@ -68,5 +68,5 @@
 - [x] 运行 `platform-api` 目标 `pytest` 与 `platform-web` `vitest` / `eslint` / `vue-tsc` / `vite build`
 - [x] 运行 `python scripts/check_docs.py` 校验文档规范，更新 `CONTEXT.md` / `FEATURES.md` / `CHANGELOG.md`
 
-**开发与验证进度：** 后端 `test_evaluation_studio.py` 21 passed；前端 `src/modules/evaluation` 11 文件 64 passed、ESLint 0 issues、`vue-tsc` 0 错误、`vite build` 成功（49.74s）；文档检查已同步更新，详见 [verification.md](verification.md)。
-**下一步：** 本地开发与自动化阶段验证全部收口；若需线上验证，请先授权部署后运行真实对比数据 Final 复验。
+**开发与验证进度：** 后端 `test_evaluation_studio.py` 21 passed；前端 `src/modules/evaluation` 11 文件 65 passed、ESLint 0 issues、`vue-tsc` 0 错误、`vite build` 成功；文档检查已同步更新，详见 [verification.md](verification.md)。
+**下一步：** 已完成 `sshmy1` 生产部署与 `/browser` 全链路（含标准答案去重、折叠态内联附件预览下载与显式失败归因）真实样本验收收口。
