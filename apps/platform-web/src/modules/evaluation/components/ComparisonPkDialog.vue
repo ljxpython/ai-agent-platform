@@ -431,8 +431,17 @@ function renderRadar() {
       tooltip: { trigger: "item" },
       legend: { bottom: 0, data: ["基线版本", "候选版本"] },
       radar: {
-        radius: "62%",
-        center: ["50%", "45%"],
+        radius: "52%",
+        center: ["50%", "46%"],
+        axisNameGap: 10,
+        axisName: {
+          fontSize: 11,
+          lineHeight: 14,
+          formatter: (val?: string) =>
+            val && val.length > 14
+              ? `${val.slice(0, 12)}\n${val.slice(12)}`
+              : val || "",
+        },
         indicator,
       },
       series: [

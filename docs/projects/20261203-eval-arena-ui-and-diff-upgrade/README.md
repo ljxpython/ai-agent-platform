@@ -1,6 +1,6 @@
 # 评测打擂大厅与多维深度对比链路升级
 
-> **当前状态：** 部分完成（partial）—— Task 1–Task 4 本地编码开发与自动化阶段验证（`platform-api` `21 passed`、`platform-web` `11 文件 64 passed`、ESLint 0 issues、`vue-tsc` 0 错误、`vite build` 通过）均已完成；待真实浏览器/隔离全栈 Final 复验。
+> **当前状态：** 已完成（done）—— Task 1–Task 4 本地编码、单元/静态/构建验证均已通过，代码已提交推送至 `origin/main` 并部署至 `sshmy1`（`http://49.233.222.54`），经 `/browser` 真实浏览器全链路 5 大核心场景与雷达图切字回归复验全部通过。
 > **改动级别：** 链路改动（涉及 `platform-api` 对比接口向后兼容扩展与 `platform-web` 评测中心前端交互重构，不涉及数据库表结构变更）。
 
 ---
@@ -25,11 +25,11 @@
 | 文档 | 用途 | 当前状态 |
 |---|---|---|
 | [plan.md](plan.md) | 方案设计、跨服务契约扩展定义、前后端职责与风险边界 | 已制定 |
-| [tasks.md](tasks.md) | 有序任务清单（Task 1–Task 4）及验收条件 | 4/4 本地开发与阶段验证完成（done） |
-| [verification.md](verification.md) | 阶段验证与联调验收记录 | Phase 已通过；Final 待真实浏览器复验 |
+| [tasks.md](tasks.md) | 有序任务清单（Task 1–Task 4）及验收条件 | 4/4 已完成（done） |
+| [verification.md](verification.md) | 阶段验证与联调验收记录 | Phase 与 `sshmy1` 真实浏览器 Final 均已通过 |
 
 ---
 
 ## 3. 下一步
 
-1. 本地全端单元、静态检查与生产构建已就绪，如需在本机或 `sshmy1` 验收真实对比交互，启动或部署 `platform-api` 与 `platform-web` 后执行页面端到端核对并补写 [verification.md](verification.md) 的 Final 记录。
+1. 当前批准范围与 `sshmy1` 线上实测验收均已收口；后续在 `sshmy1` 发起一次多模型矩阵打擂后，可顺带查看 `MatrixGroupCard` 在真实数据下的聚合呈现。
