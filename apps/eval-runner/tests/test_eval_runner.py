@@ -1344,3 +1344,217 @@ def test_deepeval_metrics_includes_generic_geval():
 
     assert "GEval" in DEEPEVAL_METRICS
     assert "ConversationalGEval" in DEEPEVAL_METRICS
+
+
+def test_retry_failed_patrol_report_and_return_use_full_run_summary(tmp_path, monkeypatch):
+    from sqlalchemy import create_engine, text
+    from eval_runner.domain.contracts import Evidence
+    from eval_runner.worker import poll_and_execute_once
+
+    db_url = f"sqlite:///{tmp_path / 'eval_retry_full_summary.db'}"
+    engine = create_engine(db_url)
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE eval_suite_versions (id TEXT PRIMARY KEY, frozen_cases_json TEXT)"))
+        conn.execute(
+            text(
+                "CREATE TABLE eval_patrol_schedules (id TEXT PRIMARY KEY, cron_expr TEXT, timezone TEXT, "
+                "enabled BOOLEAN, next_run_at TIMESTAMP, gate_config_json TEXT, updated_at TIMESTAMP)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE eval_runs (id TEXT PRIMARY KEY, version_id TEXT, target_project_id TEXT, "
+                "judge_model_id TEXT, concurrency INT, repeat_k INT, status TEXT, gate_exit_code INT, "
+                "summary_metrics_json TEXT, patrol_schedule_id TEXT, created_at TEXT, finished_at TEXT)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE eval_run_cases (id TEXT PRIMARY KEY, run_id TEXT, case_key TEXT, "
+                "attempt_idx INT, status TEXT, thread_id TEXT, trace_ids_json TEXT, rule_passed BOOLEAN, "
+                "overall_score FLOAT, duration_ms INT, ttft_ms INT, token_usage_json TEXT, cost_usd FLOAT, "
+                "error_category TEXT, results_json TEXT, updated_at TEXT)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE eval_run_logs (id TEXT PRIMARY KEY, run_id TEXT, seq INT, "
+                "level TEXT, case_key TEXT, message TEXT, created_at TEXT)"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO eval_patrol_schedules VALUES ('p-retry', '0 * * * *', 'Asia/Shanghai', 1, "
+                "'2026-11-28 01:00:00+00:00', :gcfg, '2026-11-28 00:00:00+00:00')"
+            ),
+            {"gcfg": json.dumps({"min_tsr": 0.5, "min_l1_pass_rate": 0.5})},
+        )
+        conn.execute(
+            text("INSERT INTO eval_suite_versions VALUES ('v1', :cases)"),
+            {
+                "cases": json.dumps(
+                    [
+                        {"case_key": "c1", "turns": [{"role": "user", "content": "q1"}], "metrics": ["completion"]},
+                        {"case_key": "c2", "turns": [{"role": "user", "content": "q2"}], "metrics": ["completion"]},
+                    ]
+                )
+            },
+        )
+        conn.execute(
+            text(
+                "INSERT INTO eval_runs (id, version_id, target_project_id, judge_model_id, concurrency, repeat_k, status, patrol_schedule_id, created_at) "
+                "VALUES ('r-retry', 'v1', 'proj-1', NULL, 1, 1, 'queued', 'p-retry', '2026-11-28T02:00:00Z')"
+            )
+        )
+        # c1 已在上一轮 completed (score=0.6)，c2 是 retry_failed 重置为 pending 的病例
+        conn.execute(
+            text(
+                "INSERT INTO eval_run_cases VALUES "
+                "('rc1', 'r-retry', 'c1', 1, 'completed', 'th1', '[]', 1, 0.6, 100, 20, '{\"total_tokens\": 10}', 0.01, 'none', "
+                "'{\"metrics\": [{\"name\": \"completion\", \"score\": 0.6, \"passed\": true}]}', '2026-11-28T02:01:00Z')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO eval_run_cases (id, run_id, case_key, attempt_idx, status) "
+                "VALUES ('rc2', 'r-retry', 'c2', 1, 'pending')"
+            )
+        )
+
+    reported: list[dict] = []
+
+    class _FakePatrolClient:
+        def __init__(self, base_url, secret):
+            pass
+
+        def report_patrol(self, **kwargs):
+            reported.append(kwargs)
+            return {"ok": True}
+
+    monkeypatch.setattr("eval_runner.worker.PatrolInternalClient", _FakePatrolClient)
+
+    res = poll_and_execute_once(
+        db_url,
+        execute_fn=lambda c, k: Evidence(case_key=c.case_key, attempt_idx=k, final_answer="", terminal_status="error", errors=["fail_again"], duration_ms=120, ttft_ms=30),
+        base_url="http://127.0.0.1:2142",
+        internal_secret="sec",
+    )
+    assert res is not None
+    assert res["status"] == "failed"
+    assert res["summary"]["total_cases"] == 2
+    assert res["summary"]["tsr_pass_at_1"] == 0.5
+    assert res["summary"]["overall_score"] == 0.3
+    assert len(res["cases"]) == 2
+    assert len(reported) == 1
+    assert reported[0]["verdict"] == "passed"
+    assert reported[0]["metrics_snapshot"]["tsr_pass_at_1"] == 0.5
+    assert reported[0]["metrics_snapshot"]["overall_score"] == 0.3
+    assert reported[0]["metrics_snapshot"]["l1_pass_rate"] == 0.5
+
+
+def test_cli_live_gate_exit_codes_with_mock_api(monkeypatch):
+    import httpx
+    from typer.testing import CliRunner
+    from eval_runner.cli import app as cli_app
+    from eval_runner.targets.platform_client import StudioGateClient
+
+    state = {"polls": 0, "scenario": "pass"}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.method == "GET" and path == "/api/evaluation/studio/suites/suite-1":
+            return httpx.Response(200, json={"id": "suite-1", "versions": [{"id": "ver-9", "version_num": 9}]})
+        if request.method == "POST" and path == "/api/evaluation/studio/readiness":
+            body = json.loads(request.content)
+            assert body["split_filter"] == "holdout"
+            return httpx.Response(200, json={"contract_ok": True, "missing_models": [], "is_sandbox": True})
+        if request.method == "POST" and path == "/api/evaluation/studio/runs":
+            body = json.loads(request.content)
+            assert body["version_id"] == "ver-9"
+            assert body["split_filter"] == "holdout"
+            return httpx.Response(201, json={"id": "run-gate-1", "status": "queued"})
+        if request.method == "GET" and path == "/api/evaluation/studio/runs/run-gate-1":
+            state["polls"] += 1
+            if state["polls"] == 1:
+                return httpx.Response(200, json={"run": {"id": "run-gate-1", "status": "running"}, "cases": []})
+            if state["scenario"] == "infra_error":
+                return httpx.Response(200, json={"run": {"id": "run-gate-1", "status": "error"}, "cases": []})
+            if state["scenario"] == "fail":
+                return httpx.Response(
+                    200,
+                    json={
+                        "run": {
+                            "id": "run-gate-1",
+                            "status": "failed",
+                            "summary_metrics": {
+                                "total_cases": 2,
+                                "tsr_pass_at_1": 0.5,
+                                "l1_pass_rate": 1.0,
+                                "loop_rate": 0.0,
+                                "ttft_ms": {"p95": 400},
+                            },
+                        },
+                        "cases": [],
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "run": {
+                        "id": "run-gate-1",
+                        "status": "completed",
+                        "summary_metrics": {
+                            "total_cases": 2,
+                            "tsr_pass_at_1": 1.0,
+                            "l1_pass_rate": 1.0,
+                            "loop_rate": 0.0,
+                            "ttft_ms": {"p95": 400},
+                        },
+                    },
+                    "cases": [
+                        {
+                            "case_key": "H-1",
+                            "results": {"metrics": [{"name": "no_write", "passed": True}]},
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(404, json={"detail": "not found"})
+
+    transport = httpx.MockTransport(_handler)
+    orig_init = StudioGateClient.__init__
+
+    def _patched_init(self, base_url, *, bearer_token, project_id, timeout=30.0, **_kw):
+        orig_init(self, base_url, bearer_token=bearer_token, project_id=project_id, timeout=timeout, transport=transport)
+
+    monkeypatch.setattr(StudioGateClient, "__init__", _patched_init)
+
+    runner = CliRunner()
+    base_args = [
+        "gate",
+        "--api-url", "http://127.0.0.1:2142",
+        "--token", "tok",
+        "--project-id", "proj-1",
+        "--suite-id", "suite-1",
+        "--target-project-id", "proj-sandbox",
+        "--agent-id", "agent-1",
+        "--model-id", "model-1",
+        "--split", "holdout",
+        "--poll-interval", "0.2",
+        "--min-tsr", "0.85",
+    ]
+
+    r_pass = runner.invoke(cli_app, base_args)
+    assert r_pass.exit_code == 0, r_pass.output
+    assert json.loads(r_pass.stdout)["gate"]["passed"] is True
+
+    state["polls"] = 0
+    state["scenario"] = "fail"
+    r_fail = runner.invoke(cli_app, base_args)
+    assert r_fail.exit_code == 1
+    assert json.loads(r_fail.stdout)["gate"]["passed"] is False
+
+    state["polls"] = 0
+    state["scenario"] = "infra_error"
+    r_err = runner.invoke(cli_app, base_args)
+    assert r_err.exit_code == 2

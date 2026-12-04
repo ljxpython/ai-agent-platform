@@ -1,6 +1,6 @@
 # 专题 16：专家对话停止生成、MLflow 整会话 Trace 跳转与打擂整组 AI 诊断
 
-> 所属项目：[独立评测中台迁移与平台原生化改造方案](README.md)｜状态：**部分完成（partial：Task 16.1–16.3 三端编码、单测、生产构建与 `sshmy1` 部署/服务端读回验证全部通过；尚待真实浏览器页面交互复验）**
+> 所属项目：[独立评测中台迁移与平台原生化改造方案](README.md)｜状态：**已完成（done：2026-12-04 Task 16.1–16.3 编码、单测、构建、修复 `MLflow Trace ↗` 异步弹窗拦截、部署 `sshmy1` 及 `/browser` 真实浏览器全链路验收全部通过）**
 
 ---
 
@@ -54,7 +54,7 @@
 
 解决出题专家与诊断分析师发送消息后无法中断长推理或长工具链、只能干等超时的问题。
 
-**状态：** 部分完成（partial：三端编码与单测通过，待真实浏览器复验）。
+**状态：** 已完成（done：2026-12-04 `sshmy1` `/browser` 真实流式停止复验通过）。
 **完成标准：**
 - `platform-api` 新增 `/api/evaluation/studio/experts/threads/{thread_id}/cancel` 端点并覆盖权限校验与取消转发单测；
 - `platform-web` 流式发送期间按钮切换为可点击的「停止生成」，点击后立即中断前端 SSE 读取并请求后端取消后台 Run，保留已生成的半截回复且输入框立即可用；
@@ -72,8 +72,8 @@
 - [x] 前端为 `streamExpertTurn` 接入 `AbortController`，实现 `stopStreaming()` 并改造抽屉操作按钮交互。
 - [x] 补充后端接口单测与前端 `EvaluationExpertDrawer.spec.ts` / `useEvalExpertChat` 停止中断单测。
 
-**开发与验证进度：** 已完成后端 `ExpertTurnCancelRequest`、`cancel_expert_turn`（支持显式 `run_id` 与缺省自动查询 `running`/`pending` Run 取消）及前端 `AbortController` + `stopStreaming()` + `EvaluationExpertDrawer` 红色「停止生成」按钮改造；`pytest test_evaluation_studio.py`（19 passed）与 `EvaluationExpertDrawer.spec.ts`（8 passed）已通过。尚未在真实浏览器流式中断下复验。
-**下一步：** 待全栈或部署 `sshmy1` 后进行真实专家流式中断复验。
+**开发与验证进度：** 已完成后端 `ExpertTurnCancelRequest`、`cancel_expert_turn`及前端 `AbortController` + `stopStreaming()` + 红色「停止生成」按钮改造；`pytest test_evaluation_studio.py`（19 passed）与 `EvaluationExpertDrawer.spec.ts`（8 passed）已通过，并在 `sshmy1` `/browser`（`#cf1217ad` `df-resil-01` 单题诊断线程 `4ccd8205-e6a4-4e43-ba86-19b0e8651c6e`）实测流式中途点击「停止生成」立即中止、保留 818 字思考与工具调用、0 错误横幅且输入框即时解锁。
+**下一步：** 已完成收口。
 
 ---
 
@@ -81,7 +81,7 @@
 
 解决点击用例行上的 `MLflow Trace ↗` 只看到单个 Run/Trace 切片、看不到该用例完整多轮会话调用链的问题。
 
-**状态：** 部分完成（partial：前端改动与单测通过，待真实浏览器跳转复验）。
+**状态：** 已完成（done：2026-12-04 修复异步弹窗拦截并部署 `sshmy1` `/browser` 复验通过）。
 **完成标准：**
 - [RunEvidenceDetail.vue](../../../apps/platform-web/src/modules/evaluation/components/RunEvidenceDetail.vue) 中存在 `thread_id` 时，`openMlflowTrace` 一律构造 `view: "sessions"` 的直达 URL（`#/experiments/{experimentId}/chat-sessions/{threadId}`）；
 - 无 `thread_id` 仅存在 `trace_id` 时保持向后兼容，回退 `view: "trace"`；
@@ -94,8 +94,8 @@
 - [x] 修改 `openMlflowTrace` 跳转视图策略，优先以 `view: "sessions"` 打开整会话链接。
 - [x] 更新或补充前端单测覆盖有 `thread_id` 与无 `thread_id` 两种路径。
 
-**开发与验证进度：** 已更新 `RunEvidenceDetail.vue` 的 `openMlflowTrace` 优先以 `view: "sessions"` 跳转；`TaskHallOptimization.spec.ts` 已验证有 `thread_id` 时跳转 `#/experiments/23/chat-sessions/th-case-1`、无 `thread_id` 时回退 `/traces/tr-single-only`（7 passed）。
-**下一步：** 待部署或真实浏览器点击验证 MLflow 页面打开效果。
+**开发与验证进度：** 首次 `sshmy1` `/browser` 实测发现 `about:blank` 占位弹窗异步回填会被浏览器弹窗拦截器抑制，现已在 `RunEvidenceDetail.vue` 补齐后台 `fetchThreadTraces` 预热 `experimentId` 缓存并在点击时同步直达 `window.open(directUrl, "_blank", "noopener")`，前端 11 文件 `65 passed`、`vue-tsc`、`vite build`（`EvaluationStudioPage-BrJpn_gF.js`）通过并上线；已在 `sshmy1` `/browser` 点击 `#460bf130` `df-tool-01` 的 `MLflow Trace ↗` 实测直接弹出 `http://49.233.222.54:9128/#/experiments/54/chat-sessions/41cd78ee-028b-4a03-ae94-8ccb582b947d`。
+**下一步：** 已完成收口。
 
 ---
 
@@ -103,7 +103,7 @@
 
 让用户可以在打擂大厅对同一组多评测集任务发起全局 AI 分析与优化建议，同时保证单 Case、单场 Run 诊断上下文干净零污染。
 
-**状态：** 部分完成（partial：三端编码、单测与生产构建全部通过，待真实浏览器全链路验收）。
+**状态：** 已完成（done：2026-12-04 `sshmy1` `/browser` 整组诊断与三档隔离实测通过）。
 **完成标准：**
 - `platform-api` 新增 `/api/evaluation/internal/diagnosis-group-summary` 内部接口，接收 `project_id` 与 `run_ids`，按权限校验后返回各评测集精简对比摘要（评测集名、状态、综合分、TSR、L1 通过率、高频失败指标及 Top 3 失败 `case_key`），不返回冗余明细；
 - `runtime-service` 的 `eval_diagnosis` 新增 `summarize_group_runs(run_ids)` 工具，并在 [prompts.py](../../../apps/runtime-service/src/runtime_service/services/eval_diagnosis/prompts.py) 中明确三档作用域（单 Case 禁止扩散至全组；单 Run 不扩散至其他套件；整组先横向聚合再择优下钻）；
@@ -124,10 +124,10 @@
 - [x] 后端实现 `/api/evaluation/internal/diagnosis-group-summary` 聚合逻辑与项目权限过滤，并补单测。
 - [x] `eval_diagnosis` 注册 `summarize_group_runs` 工具并更新三档作用域 Prompt 隔离规范，补智能体工具单测。
 - [x] 前端在打擂大厅补充「AI 整组诊断」入口并打通 `groupRunIds` 上下文透传，确保单 Case / 单 Run 场景不携带 `groupRunIds`。
-- [ ] 全栈单测、前端 `vue-tsc` + `vite build` 及本地 `/browser` 端到端验证通过后再评估上线 `sshmy1`（已完成前三项，真实浏览器端到端与上线待执行）。
+- [x] 全栈单测、前端 `vue-tsc` + `vite build` 及 `sshmy1` `/browser` 端到端验证通过（已勾选 `#16465851` 与 `#cf1217ad` 点击 `🩺 AI 诊断已选` 发起整组线程 `f07ef404-255c-4046-81b9-1015c2935978` 并调用 `summarize_group_runs`，与单题上下文严格隔离）。
 
-**开发与验证进度：** 已完成后端 `get_diagnosis_group_summary` + `/internal/diagnosis-group-summary`、`eval_diagnosis` 的 `summarize_group_runs` 工具与三档作用域 Prompt 隔离，以及前端打擂大厅「AI 整组诊断」/单组诊断按钮与上下文隔离透传。实测 `platform-api` 19 passed、`runtime-service` 8 passed、`platform-web` 10 套件 49 passed 且 `vue-tsc --noEmit && vite build` 0 错误通过。
-**下一步：** 待用户确认后部署至 `sshmy1` 并执行真实浏览器端到端复验。
+**开发与验证进度：** 已完成后端 `get_diagnosis_group_summary` + `/internal/diagnosis-group-summary`、`eval_diagnosis` 的 `summarize_group_runs` 工具与三档作用域 Prompt 隔离，以及前端打擂大厅「AI 整组诊断」/单组诊断按钮与上下文隔离透传，并全部部署 `sshmy1` 完成 `/browser` 端到端复验（0 报错）。
+**下一步：** 已完成收口。
 
 ---
 

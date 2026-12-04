@@ -13,7 +13,15 @@ from types import SimpleNamespace
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    Query,
+    Request,
+    Response,
+    status,
+)
 from starlette.concurrency import run_in_threadpool
 
 from platform_api.core.context.models import ActorContext
@@ -334,6 +342,38 @@ async def list_studio_source_sessions(
         until=body.until,
         status=body.status,
         offset=body.offset,
+    )
+
+
+@router.get("/studio/bad-case-candidates")
+async def list_bad_case_candidates(
+    request: Request,
+    source_project_id: str | None = None,
+    days: int = Query(default=7, ge=1, le=90),
+    include_converted: bool = Query(default=False),
+    actor: ActorContext = Depends(get_actor_context),
+    gateway: RuntimeGatewayService = Depends(get_runtime_gateway_service),
+) -> dict[str, Any]:
+    pid = _authorize_project(request, actor, PermissionCode.PROJECT_EVALUATION_MANAGE)
+    source_pid = (source_project_id or "").strip() or pid
+    source_gateway = (
+        gateway
+        if source_pid == pid
+        else _resolve_project_gateway(request, actor, source_pid, gateway)
+    )
+    known = await run_in_threadpool(
+        studio_service.list_known_eval_thread_ids,
+        request.app.state.db_session_factory,
+        project_id=pid,
+    )
+    return await session_conversion.find_bad_case_candidates(
+        source_gateway,
+        actor=actor,
+        project_id=source_pid,
+        days=days,
+        converted_thread_ids=known["converted_thread_ids"],
+        eval_run_thread_ids=known["eval_run_thread_ids"],
+        include_converted=include_converted,
     )
 
 
@@ -682,10 +722,11 @@ async def readiness_check(
         project_id=pid,
         suite_id=str(body.suite_id),
     )
-    cases = detail["cases"]
-    if body.case_keys:
-        selected_set = set(body.case_keys)
-        cases = [c for c in cases if c.get("case_key") in selected_set]
+    cases = studio_service.filter_cases_by_scope(
+        detail["cases"],
+        case_keys=body.case_keys,
+        split_filter=body.split_filter,
+    )
     target_actor = _resolve_project_actor(request, actor, body.target_project_id)
     target_gateway = _resolve_project_gateway(
         request, target_actor, body.target_project_id, gateway
@@ -720,10 +761,11 @@ async def _prepare_and_create_eval_run(
         project_id=owner_project_id,
         suite_id=str(body.suite_id),
     )
-    suite_cases = detail["cases"]
-    if body.case_keys:
-        selected_set = set(body.case_keys)
-        suite_cases = [c for c in suite_cases if c.get("case_key") in selected_set]
+    suite_cases = studio_service.filter_cases_by_scope(
+        detail["cases"],
+        case_keys=body.case_keys,
+        split_filter=getattr(body, "split_filter", "all") or "all",
+    )
     target_actor = _resolve_project_actor(request, actor, body.target_project_id)
     target_gateway = _resolve_project_gateway(
         request, target_actor, body.target_project_id, gateway
@@ -832,6 +874,7 @@ async def create_matrix_runs(
             judge_position_swap=body.judge_position_swap,
             judge_reason_language=body.judge_reason_language,
             case_keys=body.case_keys,
+            split_filter=body.split_filter,
         )
         snap = await targets.snapshot(
             target_gateway,
@@ -947,6 +990,26 @@ def control_run(
         project_id=pid,
         run_id=str(run_id),
         action=body.action,
+    )
+
+
+@router.get("/studio/runs/{run_id}/review-sample")
+def sample_run_reviews(
+    request: Request,
+    run_id: UUID,
+    ratio: float = Query(default=0.15, ge=0.05, le=1.0),
+    blind: bool = Query(default=True),
+    include_reviewed: bool = Query(default=False),
+    actor: ActorContext = Depends(get_actor_context),
+) -> dict[str, Any]:
+    pid = _authorize_project(request, actor, PermissionCode.PROJECT_EVALUATION_REVIEW)
+    return studio_service.sample_reviews_for_run(
+        request.app.state.db_session_factory,
+        project_id=pid,
+        run_id=str(run_id),
+        ratio=ratio,
+        blind=blind,
+        include_reviewed=include_reviewed,
     )
 
 
@@ -1195,6 +1258,11 @@ async def _dispatch_patrol_schedule(
         confirm_non_sandbox=bool(sched.get("confirm_non_sandbox", False)),
         skip_incompatible=bool(sched.get("skip_incompatible", True)),
         case_keys=list(sched.get("case_keys") or []) or None,
+        split_filter=(
+            sched.get("split_filter")
+            if sched.get("split_filter") in {"all", "dev", "holdout"}
+            else "all"
+        ),
     )
     run = await _prepare_and_create_eval_run(
         request,

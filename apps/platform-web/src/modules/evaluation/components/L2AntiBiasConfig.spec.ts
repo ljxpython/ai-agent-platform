@@ -447,4 +447,182 @@ describe("L2 Anti-Bias Configuration UI", () => {
     expect(wrapper.text()).toContain("首次工具=780 ms");
     expect(wrapper.find('img[alt="poly.png"]').exists()).toBe(true);
   });
+
+  it("CalibrationLedgerDialog displays Cohen's Kappa warning and runs blind sample review", async () => {
+    const { flushPromises } = await import("@vue/test-utils");
+    const CalibrationLedgerDialog = (
+      await import("@/modules/evaluation/components/CalibrationLedgerDialog.vue")
+    ).default;
+
+    const listSpy = vi.spyOn(studioApi, "listHumanReviews").mockResolvedValue({
+      summary: {
+        total: 5,
+        pass_count: 3,
+        fail_count: 2,
+        aligned_count: 4,
+        override_count: 1,
+        compared_count: 5,
+        alignment_rate: 0.8,
+        cohens_kappa: 0.5455,
+        kappa_status: "warning",
+      },
+      items: [],
+    });
+    const fewSpy = vi.spyOn(studioApi, "listSuiteFewShots").mockResolvedValue({
+      suite_id: "s1",
+      suite_name: "S1",
+      can_manage: true,
+      latest_version_num: 1,
+      total_examples: 0,
+      items: [],
+    });
+    const sampleSpy = vi
+      .spyOn(studioApi, "getRunReviewSample")
+      .mockResolvedValue({
+        run_id: "run-1",
+        blind: true,
+        ratio: 0.15,
+        eligible_count: 10,
+        reviewed_count: 0,
+        remaining_count: 10,
+        sample_count: 1,
+        items: [
+          {
+            run_case_id: "rc-blind-1",
+            run_id: "run-1",
+            case_key: "BLIND-01",
+            attempt_idx: 1,
+            already_reviewed: false,
+            case_snapshot: {
+              mode: "single_turn",
+              prompt_summary: "盲评题干内容",
+              turns: [],
+              simulation: null,
+              expected_answer: "42",
+              expectations: {},
+              metrics: [],
+              fixtures: [],
+            },
+            final_answer: "最终答案是 42",
+            transcript: [],
+            tool_events: [{ name: "read_file", status: "executed" }],
+            simulation: null,
+          },
+        ],
+      });
+    const submitSpy = vi
+      .spyOn(studioApi, "submitHumanReview")
+      .mockResolvedValue({
+        id: "rev-new",
+        run_case_id: "rc-blind-1",
+        reviewer_id: "admin",
+        human_verdict: "pass",
+        reason: "准确",
+        aligned_with_judge: true,
+        created_at: "2026-12-04T12:00:00Z",
+      });
+
+    const wrapper = mount(CalibrationLedgerDialog, {
+      props: {
+        show: false,
+        projectId: "p1",
+        suites: [
+          {
+            id: "s1",
+            name: "S1",
+            description: "",
+            suite_type: "curated",
+            owner_project_id: "p1",
+            source_project_id: null,
+            default_graph_id: "dearflow_agent",
+            created_by: "u1",
+            archived_at: null,
+            created_at: null,
+            updated_at: null,
+          },
+        ],
+        runs: [
+          {
+            id: "run-1",
+            suite_id: "s1",
+            suite_name: "S1",
+            version_id: "v1",
+            owner_project_id: "p1",
+            target_project_id: "p1",
+            target_graph_id: "dearflow_agent",
+            target_agent_id: "a1",
+            target_model_id: "m1",
+            target_model_name: "DeepSeek",
+            judge_model_id: null,
+            embedding_model_id: null,
+            matrix_group_id: null,
+            mode: "regression",
+            concurrency: 3,
+            repeat_k: 1,
+            status: "completed",
+            gate_exit_code: 0,
+            summary_metrics: {},
+            created_by: "u1",
+            created_at: null,
+            finished_at: null,
+          },
+        ],
+        defaultRunId: "run-1",
+      },
+      global: {
+        stubs: {
+          ...commonStubs,
+          BaseDialog: {
+            props: ["show", "title"],
+            template: '<div v-if="show"><slot /></div>',
+          },
+          MetricCard: {
+            props: ["label", "value", "hint"],
+            template: "<div>{{ label }}: {{ value }} ({{ hint }})</div>",
+          },
+          StateBanner: {
+            props: ["title", "description"],
+            template: "<div>{{ title }} {{ description }}</div>",
+          },
+          EmptyState: { template: "<div />" },
+        },
+      },
+    });
+    await wrapper.setProps({ show: true });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("Cohen's Kappa: 0.545");
+    expect(wrapper.text()).toContain("一致性偏低 (Kappa < 0.8)");
+
+    const blindTabBtn = wrapper
+      .findAll("button")
+      .find((b) => b.text().includes("随机盲评抽检"));
+    expect(blindTabBtn).toBeTruthy();
+    await blindTabBtn!.trigger("click");
+    await flushPromises();
+
+    expect(sampleSpy).toHaveBeenCalledWith("p1", "run-1", {
+      ratio: 0.15,
+      blind: true,
+    });
+    expect(wrapper.text()).toContain("BLIND-01");
+    expect(wrapper.text()).toContain("盲评中（AI 分数已脱敏）");
+
+    const passBtn = wrapper
+      .findAll("button")
+      .find((b) => b.text().includes("人工判通过"));
+    await passBtn!.trigger("click");
+    await flushPromises();
+
+    expect(submitSpy).toHaveBeenCalledWith("p1", "rc-blind-1", {
+      human_verdict: "pass",
+      reason: "",
+    });
+    expect(wrapper.text()).toContain("已提交 · 与 AI 一致");
+
+    listSpy.mockRestore();
+    fewSpy.mockRestore();
+    sampleSpy.mockRestore();
+    submitSpy.mockRestore();
+  });
 });

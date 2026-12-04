@@ -3190,3 +3190,550 @@ def test_compare_runs_includes_tool_diff_and_macro_metric_diffs():
 
     unchanged_case = body["unchanged"][0]
     assert unchanged_case["tool_diff"]["jaccard_similarity"] == 1.0
+
+
+def test_retry_failed_clears_stale_case_metrics_and_gate_exit_code() -> None:
+    from platform_api.modules.evaluation.models import (
+        EvalRun,
+        EvalSuite,
+        EvalSuiteVersion,
+    )
+
+    app, factory, project_id, target_project_id, agent_id, model_id, _ = _make_app()
+    client = TestClient(app)
+    headers = {"x-project-id": project_id}
+    suite_id = str(uuid4())
+    version_id = str(uuid4())
+    run_id = str(uuid4())
+    passed_case_id = str(uuid4())
+    failed_case_id = str(uuid4())
+
+    with factory() as session:
+        session.add(
+            EvalSuite(
+                id=suite_id,
+                owner_project_id=project_id,
+                name="retry-cleanup-suite",
+                created_by="u1",
+            )
+        )
+        session.add(
+            EvalSuiteVersion(
+                id=version_id,
+                suite_id=suite_id,
+                version_num=1,
+                content_hash="hash-retry",
+                frozen_cases_json=[
+                    {"case_key": "C-PASS", "turns": [{"user": "ok"}]},
+                    {"case_key": "C-FAIL", "turns": [{"user": "fail"}]},
+                ],
+                published_by="u1",
+            )
+        )
+        session.add(
+            EvalRun(
+                id=run_id,
+                suite_id=suite_id,
+                version_id=version_id,
+                owner_project_id=project_id,
+                target_project_id=target_project_id,
+                target_graph_id="reference_agent",
+                target_agent_id=agent_id,
+                target_model_id=model_id,
+                status="failed",
+                gate_exit_code=1,
+                created_by="u1",
+            )
+        )
+        session.add_all(
+            [
+                EvalRunCase(
+                    id=passed_case_id,
+                    run_id=run_id,
+                    case_key="C-PASS",
+                    status="completed",
+                    thread_id="th-pass",
+                    trace_ids_json=["tr-pass"],
+                    rule_passed=True,
+                    overall_score=1.0,
+                    duration_ms=100,
+                    ttft_ms=20,
+                    token_usage_json={"total_tokens": 50},
+                    cost_usd=0.01,
+                    results_json={"final_answer": "good"},
+                ),
+                EvalRunCase(
+                    id=failed_case_id,
+                    run_id=run_id,
+                    case_key="C-FAIL",
+                    status="failed",
+                    thread_id="th-fail-old",
+                    trace_ids_json=["tr-fail-old"],
+                    rule_passed=False,
+                    overall_score=0.0,
+                    duration_ms=250,
+                    ttft_ms=80,
+                    token_usage_json={"total_tokens": 90},
+                    cost_usd=0.02,
+                    error_category="assertion_failed",
+                    results_json={"final_answer": "stale-bad"},
+                ),
+            ]
+        )
+        session.commit()
+
+    res = client.post(
+        f"/api/evaluation/studio/runs/{run_id}/control",
+        headers=headers,
+        json={"action": "retry_failed"},
+    )
+    assert res.status_code == 200
+    assert res.json()["status"] == "queued"
+
+    with factory() as session:
+        run = session.get(EvalRun, run_id)
+        assert run is not None
+        assert run.gate_exit_code is None
+        assert run.finished_at is None
+
+        kept = session.get(EvalRunCase, passed_case_id)
+        assert kept is not None
+        assert kept.status == "completed"
+        assert kept.overall_score == 1.0
+        assert kept.results_json == {"final_answer": "good"}
+
+        reset_case = session.get(EvalRunCase, failed_case_id)
+        assert reset_case is not None
+        assert reset_case.status == "pending"
+        assert reset_case.error_category is None
+        assert reset_case.thread_id is None
+        assert reset_case.trace_ids_json == []
+        assert reset_case.rule_passed is None
+        assert reset_case.overall_score is None
+        assert reset_case.duration_ms is None
+        assert reset_case.ttft_ms is None
+        assert reset_case.token_usage_json == {}
+        assert reset_case.cost_usd is None
+        assert reset_case.results_json == {}
+
+
+def test_split_filter_isolates_dev_holdout_across_readiness_run_and_patrol(
+    monkeypatch,
+) -> None:
+    from platform_api.modules.evaluation.models import EvalRunCase
+
+    app, factory, project_id, target_project_id, agent_id, model_id, _ = _make_app()
+    monkeypatch.setattr(
+        targets,
+        "configured_target",
+        lambda gateway, actor, pid, spec: (
+            {
+                "id": str(spec.agent_id),
+                "project_id": pid,
+                "name": "Ref Agent",
+                "graph_id": "reference_agent",
+                "status": "active",
+                "context": {},
+            },
+            {"model": {"model_id": str(spec.model_id)}},
+        ),
+    )
+    client = TestClient(app)
+    headers = {"x-project-id": project_id}
+
+    suite_resp = client.post(
+        "/api/evaluation/studio/suites",
+        headers=headers,
+        json={"name": "split-isolation-suite", "default_graph_id": "reference_agent"},
+    )
+    assert suite_resp.status_code == 201
+    suite_id = suite_resp.json()["id"]
+
+    cases_resp = client.post(
+        f"/api/evaluation/studio/suites/{suite_id}/cases/import",
+        headers=headers,
+        json={
+            "items": [
+                {
+                    "case_key": "DEV-01",
+                    "split": "dev",
+                    "turns": [{"role": "user", "content": "dev q1"}],
+                    "metrics": ["completion"],
+                },
+                {
+                    "case_key": "HOLD-01",
+                    "split": "holdout",
+                    "turns": [{"role": "user", "content": "holdout q1"}],
+                    "metrics": ["completion"],
+                },
+            ]
+        },
+    )
+    assert cases_resp.status_code == 200
+
+    pub_resp = client.post(
+        f"/api/evaluation/studio/suites/{suite_id}/publish",
+        headers=headers,
+        json={"note": "v1"},
+    )
+    assert pub_resp.status_code == 201
+    version_id = pub_resp.json()["id"]
+
+    readiness_dev = client.post(
+        "/api/evaluation/studio/readiness",
+        headers=headers,
+        json={
+            "suite_id": suite_id,
+            "target_project_id": target_project_id,
+            "agent_id": agent_id,
+            "model_id": model_id,
+            "split_filter": "dev",
+        },
+    )
+    assert readiness_dev.status_code == 200
+
+    run_holdout = client.post(
+        "/api/evaluation/studio/runs",
+        headers=headers,
+        json={
+            "suite_id": suite_id,
+            "version_id": version_id,
+            "target_project_id": target_project_id,
+            "agent_id": agent_id,
+            "model_id": model_id,
+            "confirm_non_sandbox": True,
+            "split_filter": "holdout",
+        },
+    )
+    assert run_holdout.status_code == 201
+    holdout_run_id = run_holdout.json()["id"]
+    assert run_holdout.json()["split_filter"] == "holdout"
+
+    with factory() as session:
+        rc_keys = [
+            r.case_key
+            for r in session.query(EvalRunCase)
+            .filter(EvalRunCase.run_id == holdout_run_id)
+            .all()
+        ]
+        assert rc_keys == ["HOLD-01"]
+
+    patrol_resp = client.post(
+        "/api/evaluation/studio/patrols",
+        headers=headers,
+        json={
+            "name": "holdout-nightly",
+            "suite_id": suite_id,
+            "version_policy": "latest_published",
+            "target_project_id": target_project_id,
+            "target_agent_id": agent_id,
+            "target_model_id": model_id,
+            "confirm_non_sandbox": True,
+            "split_filter": "holdout",
+            "cron_expr": "0 3 * * *",
+            "timezone": "Asia/Shanghai",
+            "enabled": True,
+        },
+    )
+    assert patrol_resp.status_code == 201
+    patrol = patrol_resp.json()
+    assert patrol["split_filter"] == "holdout"
+    assert "split_filter" not in patrol["gate_config"]
+
+    trig_resp = client.post(
+        f"/api/evaluation/studio/patrols/{patrol['id']}/trigger",
+        headers=headers,
+    )
+    assert trig_resp.status_code == 201
+    trig_run = trig_resp.json()["run"]
+    assert trig_run["split_filter"] == "holdout"
+    with factory() as session:
+        trig_keys = [
+            r.case_key
+            for r in session.query(EvalRunCase)
+            .filter(EvalRunCase.run_id == trig_run["id"])
+            .all()
+        ]
+        assert trig_keys == ["HOLD-01"]
+
+
+def test_human_reviews_cohens_kappa_and_blind_sampling() -> None:
+    from platform_api.modules.evaluation.models import (
+        EvalRun,
+        EvalSuite,
+        EvalSuiteVersion,
+    )
+
+    app, factory, project_id, target_project_id, agent_id, model_id, _ = _make_app()
+    client = TestClient(app)
+    headers = {"x-project-id": project_id}
+    suite_id = str(uuid4())
+    version_id = str(uuid4())
+    run_id = str(uuid4())
+    case_ids = [str(uuid4()) for _ in range(6)]
+
+    with factory() as session:
+        session.add(
+            EvalSuite(
+                id=suite_id,
+                owner_project_id=project_id,
+                name="kappa-blind-suite",
+                created_by="u1",
+            )
+        )
+        session.add(
+            EvalSuiteVersion(
+                id=version_id,
+                suite_id=suite_id,
+                version_num=1,
+                content_hash="hash-kappa",
+                frozen_cases_json=[
+                    {
+                        "case_key": f"K-{i}",
+                        "turns": [{"role": "user", "content": f"q{i}"}],
+                    }
+                    for i in range(6)
+                ],
+                published_by="u1",
+            )
+        )
+        session.add(
+            EvalRun(
+                id=run_id,
+                suite_id=suite_id,
+                version_id=version_id,
+                owner_project_id=project_id,
+                target_project_id=target_project_id,
+                target_graph_id="reference_agent",
+                target_agent_id=agent_id,
+                target_model_id=model_id,
+                status="completed",
+                created_by="u1",
+            )
+        )
+        for idx, cid in enumerate(case_ids):
+            is_pass = idx < 3
+            session.add(
+                EvalRunCase(
+                    id=cid,
+                    run_id=run_id,
+                    case_key=f"K-{idx}",
+                    status="completed" if is_pass else "failed",
+                    rule_passed=is_pass,
+                    overall_score=0.9 if is_pass else 0.2,
+                    results_json={
+                        "final_answer": f"ans-{idx}",
+                        "metrics": [
+                            {
+                                "name": "GEval",
+                                "score": 0.9 if is_pass else 0.2,
+                                "reason": "secret",
+                            }
+                        ],
+                    },
+                )
+            )
+        session.commit()
+
+    # 1. 盲评抽样：不泄露 AI 裁判分数/理由，且按比例分层抽出
+    sample_resp = client.get(
+        f"/api/evaluation/studio/runs/{run_id}/review-sample?ratio=0.35&blind=true",
+        headers=headers,
+    )
+    assert sample_resp.status_code == 200
+    s_body = sample_resp.json()
+    assert s_body["eligible_count"] == 6
+    assert s_body["sample_count"] == 3
+    for item in s_body["items"]:
+        assert "overall_score" not in item
+        assert "metrics" not in item
+        assert "judge_verdict" not in item
+        assert item["final_answer"].startswith("ans-")
+
+    # 2. 提交 5 条人工复核（3 条同判 PASS，1 条同判 FAIL，1 条人工推翻 FAIL -> PASS）
+    verdicts = ["pass", "pass", "pass", "pass", "fail"]
+    for idx in range(5):
+        rev_resp = client.post(
+            f"/api/evaluation/studio/run-cases/{case_ids[idx]}/review",
+            headers=headers,
+            json={"human_verdict": verdicts[idx], "reason": f"review-{idx}"},
+        )
+        assert rev_resp.status_code == 201
+
+    ledger_resp = client.get(
+        f"/api/evaluation/studio/reviews?run_id={run_id}",
+        headers=headers,
+    )
+    assert ledger_resp.status_code == 200
+    summary = ledger_resp.json()["summary"]
+    assert summary["compared_count"] == 5
+    assert summary["alignment_rate"] == 0.8
+    assert summary["cohens_kappa"] == 0.5455
+    assert summary["kappa_status"] == "warning"
+
+    # 3. 再次盲评抽样应仅剩未复核的第 6 题
+    sample_after = client.get(
+        f"/api/evaluation/studio/runs/{run_id}/review-sample?ratio=0.35&blind=true",
+        headers=headers,
+    )
+    assert sample_after.status_code == 200
+    assert sample_after.json()["reviewed_count"] == 5
+    assert sample_after.json()["remaining_count"] == 1
+    assert [it["case_key"] for it in sample_after.json()["items"]] == ["K-5"]
+
+
+def test_bad_case_candidates_filters_converted_and_eval_threads() -> None:
+    from platform_api.modules.evaluation.models import (
+        EvalCase,
+        EvalRun,
+        EvalSuite,
+        EvalSuiteVersion,
+    )
+
+    app, factory, project_id, target_project_id, agent_id, model_id, _ = _make_app()
+    client = TestClient(app)
+    headers = {"x-project-id": project_id}
+
+    t_err_new = str(uuid4())
+    t_int_new = str(uuid4())
+    t_converted = str(uuid4())
+    t_eval_run = str(uuid4())
+    t_expert = str(uuid4())
+
+    suite_id = str(uuid4())
+    version_id = str(uuid4())
+    run_id = str(uuid4())
+    with factory() as session:
+        session.add(
+            EvalSuite(
+                id=suite_id,
+                owner_project_id=project_id,
+                name="bad-case-existing-suite",
+                created_by="u1",
+            )
+        )
+        session.add(
+            EvalSuiteVersion(
+                id=version_id,
+                suite_id=suite_id,
+                version_num=1,
+                content_hash="hash-bad-case",
+                frozen_cases_json=[],
+                published_by="u1",
+            )
+        )
+        session.add(
+            EvalCase(
+                id=str(uuid4()),
+                suite_id=suite_id,
+                case_key="CONV-01",
+                turns_json=[{"role": "user", "content": "q"}],
+                metadata_json={"source_thread_id": t_converted},
+            )
+        )
+        session.add(
+            EvalRun(
+                id=run_id,
+                suite_id=suite_id,
+                version_id=version_id,
+                owner_project_id=project_id,
+                target_project_id=target_project_id,
+                target_graph_id="dearflow_agent",
+                target_agent_id=agent_id,
+                target_model_id=model_id,
+                status="completed",
+                created_by="u1",
+            )
+        )
+        session.add(
+            EvalRunCase(
+                id=str(uuid4()),
+                run_id=run_id,
+                case_key="EVAL-THREAD-01",
+                thread_id=t_eval_run,
+                status="error",
+            )
+        )
+        session.commit()
+
+    def _search_threads(*, actor, project_id: str, payload: dict[str, object]):
+        status = payload.get("status")
+        if status == "error":
+            return [
+                {
+                    "thread_id": t_err_new,
+                    "status": "error",
+                    "created_at": "2026-12-04T10:00:00+00:00",
+                    "metadata": {
+                        "title": "线上异常会话A",
+                        "graph_id": "dearflow_agent",
+                    },
+                },
+                {
+                    "thread_id": t_converted,
+                    "status": "error",
+                    "created_at": "2026-12-04T09:00:00+00:00",
+                    "metadata": {
+                        "title": "已回流异常会话B",
+                        "graph_id": "dearflow_agent",
+                    },
+                },
+                {
+                    "thread_id": t_eval_run,
+                    "status": "error",
+                    "created_at": "2026-12-04T11:00:00+00:00",
+                    "metadata": {
+                        "title": "评测靶场失败线程",
+                        "graph_id": "dearflow_agent",
+                    },
+                },
+                {
+                    "thread_id": t_expert,
+                    "status": "error",
+                    "created_at": "2026-12-04T12:00:00+00:00",
+                    "metadata": {
+                        "title": "诊断专家内部会话",
+                        "graph_id": "eval_diagnosis",
+                        "eval_expert": True,
+                    },
+                },
+            ]
+        if status == "interrupted":
+            return [
+                {
+                    "thread_id": t_int_new,
+                    "status": "interrupted",
+                    "created_at": "2026-12-04T09:30:00+00:00",
+                    "metadata": {
+                        "title": "待人工介入会话C",
+                        "graph_id": "dearflow_agent",
+                    },
+                }
+            ]
+        return []
+
+    app.dependency_overrides[studio_router.get_runtime_gateway_service] = lambda: NS(
+        search_threads=AsyncMock(side_effect=_search_threads)
+    )
+
+    resp = client.get(
+        "/api/evaluation/studio/bad-case-candidates?days=7", headers=headers
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["total_candidates"] == 2
+    assert [it["thread_id"] for it in body["items"]] == [t_err_new, t_int_new]
+    assert body["items"][0]["signal_type"] == "thread_error"
+    assert body["items"][1]["signal_type"] == "interrupted_pending"
+    assert all(it["recommended_suite_type"] == "challenge" for it in body["items"])
+
+    resp_inc = client.get(
+        "/api/evaluation/studio/bad-case-candidates?days=7&include_converted=true",
+        headers=headers,
+    )
+    assert resp_inc.status_code == 200
+    inc_items = {it["thread_id"]: it for it in resp_inc.json()["items"]}
+    assert set(inc_items.keys()) == {t_err_new, t_int_new, t_converted}
+    assert inc_items[t_converted]["already_converted"] is True
+    assert t_eval_run not in inc_items
+    assert t_expert not in inc_items

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import typer
 
@@ -100,26 +101,221 @@ def import_gaia_validation(
 
 @app.command("gate")
 def run_gate(
-    cases_file: Path = typer.Option(..., exists=True, help="JSONL or JSON list of Case specs"),
+    cases_file: Path | None = typer.Option(
+        None, exists=True, help="Local JSONL file of Case specs for offline dry-check"
+    ),
+    api_url: str | None = typer.Option(
+        None, envvar="EVAL_API_URL", help="Platform API base URL for live CI gate"
+    ),
+    token: str = typer.Option("", envvar="EVAL_API_TOKEN", help="Bearer token for Platform API"),
+    project_id: str | None = typer.Option(None, envvar="EVAL_PROJECT_ID", help="Owner project ID"),
+    suite_id: str | None = typer.Option(None, envvar="EVAL_SUITE_ID", help="Suite ID to execute"),
+    version_id: str | None = typer.Option(None, help="Optional frozen suite version ID"),
+    target_project_id: str | None = typer.Option(
+        None, envvar="EVAL_TARGET_PROJECT_ID", help="Isolated target sandbox project ID"
+    ),
+    agent_id: str | None = typer.Option(None, envvar="EVAL_AGENT_ID", help="Target Agent ID"),
+    model_id: str | None = typer.Option(None, envvar="EVAL_MODEL_ID", help="Target Model ID"),
+    judge_model_id: str | None = typer.Option(None, envvar="EVAL_JUDGE_MODEL_ID"),
+    embedding_model_id: str | None = typer.Option(None, envvar="EVAL_EMBEDDING_MODEL_ID"),
+    split: str = typer.Option("holdout", help="Split filter: holdout | dev | all"),
     concurrency: int = typer.Option(3, min=1, max=5),
+    repeat_k: int = typer.Option(1, min=1, max=5),
+    confirm_non_sandbox: bool = typer.Option(False, help="Acknowledge non-sandbox project"),
+    skip_incompatible: bool = typer.Option(True, help="Skip incompatible capability cases"),
+    position_swap: bool = typer.Option(False, help="Enable L2 Position Swap"),
+    min_tsr: float = typer.Option(0.85, min=0.0, max=1.0),
+    min_l1: float = typer.Option(0.95, min=0.0, max=1.0),
+    max_loop_rate: float = typer.Option(0.05, min=0.0, max=1.0),
+    max_p95_ttft_ms: int | None = typer.Option(None, min=100),
+    poll_interval: float = typer.Option(3.0, min=0.2, max=60.0),
+    timeout_sec: float = typer.Option(1800.0, min=5.0),
 ) -> None:
-    """Validate and dry-check a local suite file for CI gating."""
-    raw_lines = [
-        line.strip()
-        for line in cases_file.read_text(encoding="utf-8").splitlines()
-        if line.strip()
+    """Run CI gate against live platform-api (default) or offline local cases file."""
+    import os
+    import time
+    from eval_runner.engine.gates import evaluate_gate
+    from eval_runner.targets.platform_client import StudioGateClient
+
+    if cases_file is not None:
+        raw_lines = [
+            line.strip()
+            for line in cases_file.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        cases = [(Case.model_validate_json(line), 1) for line in raw_lines]
+        runner = ConcurrentEvalRunner(concurrency=concurrency)
+        res = runner.run_batch(
+            cases=cases,
+            execute_fn=lambda c, k: Evidence(
+                case_key=c.case_key, attempt_idx=k, final_answer="ok"
+            ),
+            limits=GateLimits(
+                min_tsr=min_tsr,
+                min_l1_pass_rate=min_l1,
+                max_loop_rate=max_loop_rate,
+                max_p95_ttft_ms=max_p95_ttft_ms,
+            ),
+        )
+        typer.echo(json.dumps(res["gate"], ensure_ascii=False))
+        raise typer.Exit(code=res["gate"]["exit_code"])
+
+    resolved_api = (api_url or os.environ.get("PLATFORM_API_BASE_URL") or "").strip()
+    missing = [
+        name
+        for name, val in [
+            ("api-url", resolved_api),
+            ("project-id", project_id),
+            ("suite-id", suite_id),
+            ("target-project-id", target_project_id),
+            ("agent-id", agent_id),
+            ("model-id", model_id),
+        ]
+        if not val
     ]
-    cases = [(Case.model_validate_json(line), 1) for line in raw_lines]
-    runner = ConcurrentEvalRunner(concurrency=concurrency)
-    res = runner.run_batch(
-        cases=cases,
-        execute_fn=lambda c, k: Evidence(
-            case_key=c.case_key, attempt_idx=k, final_answer="ok"
-        ),
-        limits=GateLimits(),
+    if missing:
+        raise typer.BadParameter(
+            f"Live CI gate requires options ({', '.join(missing)}) or --cases-file for offline dry-check."
+        )
+
+    split_val = split if split in {"all", "dev", "holdout"} else "holdout"
+    limits = GateLimits(
+        min_tsr=min_tsr,
+        min_l1_pass_rate=min_l1,
+        max_loop_rate=max_loop_rate,
+        max_p95_ttft_ms=max_p95_ttft_ms,
     )
-    typer.echo(json.dumps(res["gate"], ensure_ascii=False))
-    raise typer.Exit(code=res["gate"]["exit_code"])
+    client = StudioGateClient(
+        resolved_api,
+        bearer_token=token,
+        project_id=str(project_id),
+    )
+
+    try:
+        resolved_ver_id = version_id
+        if not resolved_ver_id:
+            detail = client.get_suite_detail(str(suite_id))
+            versions = detail.get("versions") or []
+            if not versions:
+                typer.echo(
+                    json.dumps(
+                        {"passed": False, "exit_code": 2, "reasons": ["suite_no_published_version"]},
+                        ensure_ascii=False,
+                    )
+                )
+                raise typer.Exit(code=2)
+            resolved_ver_id = str(versions[0]["id"])
+
+        readiness = client.check_readiness(
+            {
+                "suite_id": str(suite_id),
+                "target_project_id": str(target_project_id),
+                "agent_id": str(agent_id),
+                "model_id": str(model_id),
+                "judge_model_id": judge_model_id,
+                "embedding_model_id": embedding_model_id,
+                "split_filter": split_val,
+            }
+        )
+        if not readiness.get("contract_ok", True) or readiness.get("missing_models"):
+            typer.echo(
+                json.dumps(
+                    {
+                        "passed": False,
+                        "exit_code": 2,
+                        "reasons": ["readiness_failed"],
+                        "readiness": readiness,
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            raise typer.Exit(code=2)
+
+        run_obj = client.create_run(
+            {
+                "suite_id": str(suite_id),
+                "version_id": resolved_ver_id,
+                "target_project_id": str(target_project_id),
+                "agent_id": str(agent_id),
+                "model_id": str(model_id),
+                "judge_model_id": judge_model_id,
+                "embedding_model_id": embedding_model_id,
+                "mode": "regression",
+                "concurrency": concurrency,
+                "repeat_k": repeat_k,
+                "confirm_non_sandbox": confirm_non_sandbox,
+                "skip_incompatible": skip_incompatible,
+                "judge_position_swap": position_swap,
+                "split_filter": split_val,
+            }
+        )
+        run_id = str(run_obj["id"])
+        deadline = time.monotonic() + timeout_sec
+        detail_run = run_obj
+        case_records: list[dict[str, Any]] = []
+        while True:
+            polled = client.get_run(run_id)
+            detail_run = polled.get("run") or detail_run
+            case_records = polled.get("cases") or []
+            status = str(detail_run.get("status") or "")
+            if status in {"completed", "failed", "cancelled", "error"}:
+                break
+            if time.monotonic() >= deadline:
+                typer.echo(
+                    json.dumps(
+                        {
+                            "passed": False,
+                            "exit_code": 2,
+                            "run_id": run_id,
+                            "status": status or "timeout",
+                            "reasons": ["gate_poll_timeout"],
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+                raise typer.Exit(code=2)
+            time.sleep(poll_interval)
+
+        if str(detail_run.get("status")) in {"cancelled", "error"}:
+            typer.echo(
+                json.dumps(
+                    {
+                        "passed": False,
+                        "exit_code": 2,
+                        "run_id": run_id,
+                        "status": detail_run.get("status"),
+                        "reasons": [f"run_terminal_{detail_run.get('status')}"],
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            raise typer.Exit(code=2)
+
+        summary = detail_run.get("summary_metrics") or {}
+        decision = evaluate_gate(summary, case_records, limits=limits)
+        typer.echo(
+            json.dumps(
+                {
+                    "run_id": run_id,
+                    "status": detail_run.get("status"),
+                    "split": split_val,
+                    "gate": decision,
+                    "summary": summary,
+                },
+                ensure_ascii=False,
+            )
+        )
+        raise typer.Exit(code=int(decision["exit_code"]))
+    except typer.Exit:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        typer.echo(
+            json.dumps(
+                {"passed": False, "exit_code": 2, "reasons": [f"gate_infra_error:{exc}"]},
+                ensure_ascii=False,
+            )
+        )
+        raise typer.Exit(code=2)
 
 
 @app.command("worker")

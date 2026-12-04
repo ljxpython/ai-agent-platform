@@ -57,7 +57,7 @@
 | **13** | [业界基准评测集（GAIA）接入方案与 SWE-bench 评估边界](13-industry-benchmark-gaia-integration.md) | 评估 GAIA 与 SWE-bench 评测方向及沙箱/附件卡点，落地 GAIA L1 算子、`base64:` 二进制与图片/源码 Fixture 注入、前端批量文件导入及 Validation Batch 1 转换导入（Task 13.1–13.3） | **已完成（done：双端单测、前端构建及 `/browser` 3 题代表集全链路 100% 通过，未部署生产）** | `apps/eval-runner`、`platform-api`、`platform-web` |
 | **14** | [线上对话转评测 Case 能力迁移与全栈闭环方案](14-session-to-case-migration.md) | 复用 `snapshot()` 与 `privacy.py` 脱敏采集，迁移 `../mlflow-eval-platform` 会话转 Case 规则进 `eval_copilot` Skill，打通中台原生选会话、新建/追加题库、后台 AI 提炼站内信直达及聊天入口统一切换（Task 14.1–14.4） | **已完成（done：三端编码、后端 66+5 与前端 55 项单测/类型/构建及隔离栈真实 `/browser` 端到端均通过并留存 3 张截图，未部署生产）** | `platform-api`、`runtime-service`、`platform-web` |
 | **15** | [多轮仿真、裁判评分与指标口径 FAQ](15-simulation-judge-metrics-faq.md) | 汇总动态多轮仿真、裁判指标及评分口径常见问题与说明 | **已留档（done）** | `docs` |
-| **16** | [专家对话停止生成、MLflow 整会话 Trace 跳转与打擂整组 AI 诊断](16-expert-stop-session-trace-and-group-diagnosis.md) | 补齐出题/诊断专家流式停止取消接口与前端中断、打擂大厅 `MLflow Trace ↗` 优先跳转 `view: "sessions"` 整会话全景、打擂整组多评测集 AI 诊断与单 Case/单 Run/整组三档上下文严格隔离（Task 16.1–16.3） | **部分完成（partial：三端编码、单测 19+8+49 passed、前端构建及 `sshmy1` 部署与服务端验证通过；待真实浏览器交互复验）** | `platform-api`、`runtime-service`、`platform-web` |
+| **16** | [专家对话停止生成、MLflow 整会话 Trace 跳转与打擂整组 AI 诊断](16-expert-stop-session-trace-and-group-diagnosis.md) | 补齐出题/诊断专家流式停止取消接口与前端中断、打擂大厅 `MLflow Trace ↗` 优先跳转 `view: "sessions"` 整会话全景、打擂整组多评测集 AI 诊断与单 Case/单 Run/整组三档上下文严格隔离（Task 16.1–16.3） | **已完成（done：2026-12-04 修复异步弹窗拦截并部署 `sshmy1` 完成 `/browser` 真实交互复验）** | `platform-api`、`runtime-service`、`platform-web` |
 
 ---
 

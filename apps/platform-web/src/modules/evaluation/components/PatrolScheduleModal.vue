@@ -13,6 +13,7 @@ import {
   type PatrolCreatePayload,
   type PatrolScheduleItem,
   type PatrolUpdatePayload,
+  type SplitFilter,
 } from "@/services/evaluation/studio";
 
 const props = defineProps<{
@@ -69,6 +70,13 @@ const minL1Pct = ref("90");
 const dropThresholdPct = ref("5");
 const consecutiveAlertThreshold = ref("1");
 const selectedCaseKeys = ref<string[]>([]);
+const splitFilter = ref<SplitFilter>("all");
+
+const splitFilterOptions = [
+  { label: "全部用例 (all)", value: "all" },
+  { label: "仅开发集 (dev)", value: "dev" },
+  { label: "仅盲测集 (holdout · 推荐用于巡检)", value: "holdout" },
+];
 
 const suiteVersions = ref<EvalSuiteVersionSummary[]>([]);
 const suiteCases = ref<EvalCaseItem[]>([]);
@@ -160,6 +168,7 @@ watch(
         ed.gate_config?.consecutive_alert_threshold ?? 1,
       );
       selectedCaseKeys.value = [...(ed.case_keys ?? [])];
+      splitFilter.value = ed.split_filter || "all";
     } else {
       name.value = "";
       suiteId.value = props.suites[0]?.id || "";
@@ -185,6 +194,7 @@ watch(
       dropThresholdPct.value = "5";
       consecutiveAlertThreshold.value = "1";
       selectedCaseKeys.value = [];
+      splitFilter.value = "all";
     }
     await loadSuiteAssets(suiteId.value);
     await runCronPreview();
@@ -241,6 +251,7 @@ function submit() {
     target_model_id: targetModelId.value,
     judge_model_id: judgeModelId.value || null,
     case_keys: [...selectedCaseKeys.value],
+    split_filter: splitFilter.value,
     concurrency: Number(concurrency.value || 2),
     repeat_k: 1,
     skip_incompatible: skipIncompatible.value,
@@ -296,6 +307,13 @@ function submit() {
               :options="suiteOptions"
               :disabled="isEditing"
             />
+          </div>
+
+          <div>
+            <label class="block font-medium mb-1"
+              >巡检分组过滤 (dev / holdout)</label
+            >
+            <BaseSelect v-model="splitFilter" :options="splitFilterOptions" />
           </div>
 
           <div class="grid grid-cols-2 gap-2">

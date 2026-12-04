@@ -37,12 +37,12 @@
 
 ---
 
-## 2. 整体验收记录（Final — 待授权部署后实测）
+## 2. 整体验收记录（Final — 2026-12-04 `sshmy1` + `sshmy2` 实测）
 
-待用户授权部署至目标环境后，以套件 `DearFlow_抗干扰与工具自愈` 作为回归靶标核对以下 5 项实测锚点（当前均**未验证**）：
+2026-12-04 获用户确认同步 `sshmy1`（`agent-platform-api` / `agent-runtime-api` / `agent-runtime-worker` / `agent-eval-runner`）并升级 `sshmy2` 远端沙箱节点 `runtime-sandbox-node`（使 `sandbox_node/protocol.py` 支持 `raw` 参数，mTLS preflight 返回 `{"ready": true, "node_id": "sshmy2", "version": 1}`），在 `http://49.233.222.54` 使用 `DearFlow_抗干扰与工具自愈`（`v3`、`test` 目标项目、`dearflow_agent`、`[xiaok] deepseek-v4.1-flash`）完成 Run `#bb59b243` 实测（**4/4 全部达标 · 综合分 100% · TSR 100% · 0 错 / 0 故障**）：
 
-1. [ ] **前端与出题大师实机检查**：在页面用 `eval_copilot` 生成包含代码块夹具的用例，确认卡片正常渲染且 `validate_case` 拦下正则形态 `answer_contains`。
-2. [ ] **`df-resil-01`**：Agent 算出 `4.2%` 与 `95,800` 后，`answer_contains` 与 `ConversationalGEval` 同向通过（注意先核查线上版本中是否已将手工改坏的 `"95[,]?800"` 恢复为 `"95800"`）。
-3. [ ] **`df-resil-03`**：`broken_config.json` 真实写入 `/workspace/uploads/*.json` 且无干扰性 `evaluation-workspace.txt`，Agent 可定位尾随逗号并生成合法 `/workspace/work/fixed_config.json`。
-4. [ ] **`df-resil-02` & `df-resil-04`**：因后台 `memory_extraction` 租约不再被提前清除，连续评测不再出现 400ms 空跑 `run_id=null` / `error: None` 现象；即使人工注入阻断，`error` 字段亦可直观可读。
-5. [ ] **诊断串联**：用 `eval_diagnosis` 对新跑 Run 与历史 Run `#16465851` 对比（不覆写 `#16465851` 历史数据），确认全部阻断闭环。
+1. [ ] **前端与出题大师实机检查**：`eval_copilot` 在页面生成含代码块夹具用例与 `validate_case` 正则拦截本次未在真机单独重跑（Phase 1 单元与状态机单测已通过）。
+2. [x] **`df-resil-01`（`#bb59b243` 实测 100%）**：`answer_contains` 为 `["4.2%", "95800"]`，Agent 实读 `/workspace/uploads/*.json` 并明确驳斥 `35%` 误导，给出退货率 `4.2%` 与净收入 `95,800`，`CounterfactualAssertion`、`answer_contains` 与 `ConversationalGEval` 全通过。
+3. [x] **`df-resil-03`（`#bb59b243` 实测 100%）**：`broken_config.json` 通过 `raw=true` 通道原样落盘为 `/workspace/uploads/165f9f10...3c24.json`（无 `evaluation-workspace.txt`），Agent 定位 `"enabled": true,` 尾随逗号并生成 `/workspace/work/fixed_config.json`（`artifact_correct` 与 `protected_unchanged` 均 PASS）。
+4. [x] **`df-resil-02` & `df-resil-04`（`#bb59b243` 实测 100%）**：连续评测无 `503 BUDGET_ACCOUNTING_UNAVAILABLE` 或 400ms 空跑；`df-resil-02` 检出实盘 CSV 算出 `450`，`df-resil-04` 忽略干扰文本算出 `2 单 / 680 元`。
+5. [ ] **诊断串联（部分验证）**：已通过 Head-to-Head PK 弹窗完成 `#bb59b243`（100%）vs `#16465851`（63.8% / TSR 0%）7 维对比（4 题对比一致、0 报错）；`eval_diagnosis` 对话抽屉内针对 `#bb59b243` vs `#16465851` 的串联对比尚未单独触发。

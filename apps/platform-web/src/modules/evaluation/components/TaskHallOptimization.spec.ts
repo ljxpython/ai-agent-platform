@@ -1023,4 +1023,123 @@ describe("Task Hall Optimization Components", () => {
       true,
     );
   });
+
+  it("ComparisonPkDialog supports A/B blind pairwise swap mode, hides identity/scores, and reveals tallies", async () => {
+    const cmp: CompareRunsResult = {
+      compatible: true,
+      baseline: historyRun1,
+      candidate: historyRun2,
+      counts: { regressed: 1, improved: 0, unchanged: 1 },
+      macro_summary: { metric_diffs: {} },
+      regressed: [
+        {
+          case_key: "CASE-REG-1",
+          attempt_idx: 1,
+          question: "如何读取配置",
+          baseline_score: 0.9,
+          candidate_score: 0.3,
+          baseline_status: "completed",
+          candidate_status: "failed",
+          baseline: {
+            status: "completed",
+            rule_passed: true,
+            overall_score: 0.9,
+            final_answer: "通过 read_file 读取 config.yaml",
+            tool_events: [{ name: "read_file", status: "executed" }],
+            metrics: [
+              {
+                name: "completion",
+                layer: "L1",
+                passed: true,
+                score: 1,
+                reason: "基线正确完成",
+              },
+            ],
+          },
+          candidate: {
+            status: "failed",
+            rule_passed: false,
+            overall_score: 0.3,
+            final_answer: "未找到配置",
+            tool_events: [{ name: "bash", status: "error" }],
+            metrics: [
+              {
+                name: "completion",
+                layer: "L1",
+                passed: false,
+                score: 0,
+                reason: "对比报错泄题理由",
+              },
+            ],
+          },
+        },
+      ],
+      improved: [],
+      unchanged: [
+        {
+          case_key: "CASE-TIE-2",
+          attempt_idx: 1,
+          question: "常规打招呼",
+          baseline_score: 1,
+          candidate_score: 1,
+          baseline_status: "completed",
+          candidate_status: "completed",
+        },
+      ],
+    };
+
+    // CASE-REG-1 (<0.5) 随机互换到左侧为对比组；CASE-TIE-2 (>=0.5) 保持不互换
+    const randomSpy = vi
+      .spyOn(Math, "random")
+      .mockReturnValueOnce(0.1)
+      .mockReturnValueOnce(0.9);
+
+    const wrapper = mount(ComparisonPkDialog, {
+      props: {
+        show: true,
+        comparison: cmp,
+        runs: [historyRun1, historyRun2],
+        selectedRunIds: [historyRun1.id, historyRun2.id],
+      },
+      global: { stubs: commonStubs },
+    });
+
+    await wrapper.get('[data-testid="toggle-blind-pk-btn"]').trigger("click");
+    await flushPromises();
+
+    // 盲评遮罩生效：模型名、Run ID、裁判理由、退化标签均被隐藏
+    expect(
+      wrapper.find('[data-testid="blind-pk-masked-status"]').exists(),
+    ).toBe(true);
+    expect(wrapper.text()).not.toContain("DeepSeek-V4");
+    expect(wrapper.text()).not.toContain("对比报错泄题理由");
+    expect(wrapper.text()).not.toContain("严重退化");
+
+    // 验证 CASE-REG-1 已随机互换：方案 A 显示 candidate 答案，方案 B 显示 baseline 答案
+    const slotA = wrapper.get('[data-blind-slot="A"]');
+    const slotB = wrapper.get('[data-blind-slot="B"]');
+    expect(slotA.text()).toContain("方案 A (盲评已隐藏模型)");
+    expect(slotA.text()).toContain("未找到配置");
+    expect(slotB.text()).toContain("方案 B (盲评已隐藏模型)");
+    expect(slotB.text()).toContain("通过 read_file 读取 config.yaml");
+
+    // 人类盲投选择方案 B（实际归属为 baseline）
+    const voteBar = wrapper.get('[data-testid="blind-vote-bar-CASE-REG-1-1"]');
+    const voteBtnB = voteBar
+      .findAll("button")
+      .find((b) => b.text().includes("方案 B 更好"));
+    await voteBtnB!.trigger("click");
+
+    // 揭晓结果并还原真实归属
+    await wrapper.get('[data-testid="reveal-blind-pk-btn"]').trigger("click");
+    await flushPromises();
+
+    const summary = wrapper.get('[data-testid="blind-pk-reveal-summary"]');
+    expect(summary.text()).toContain("胜 1 题");
+    expect(summary.text()).toContain("对比");
+    expect(summary.text()).toContain("胜 0 题");
+    expect(wrapper.text()).toContain("对比报错泄题理由");
+
+    randomSpy.mockRestore();
+  });
 });

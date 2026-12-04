@@ -18,7 +18,7 @@ Task23当前批准的双机迁移、单并发连续容量及合并后联合读�
 
 用户于2026-11-21批准沉淀OOM经验：Runtime内部CHAIN采集去重写入本仓经验库；有界取证、软内存阈值与Loki标签治理写入关联EvalFlow经验库，索引已更新。该知识提交仅文档；随后Task22的正式加载与生产验收单独留证。
 
-> **最后更新：** 2026-12-03（已完成 [评测打擂大厅与多维深度对比链路升级](projects/20261203-eval-arena-ui-and-diff-upgrade/README.md) 及单场取证卡片二次体验优化与 `sshmy1` `/browser` Final 复验：已部署 `sshmy1` `/www/wwwroot/agent-platform` `EvaluationStudioPage-B1SJ3_rZ.js` `200`；`platform-api` `21 passed`、`platform-web` `11 文件 65 passed`/ESLint/`vue-tsc`/`vite build` 通过，已线上验证 GAIA 38 题与 `数星星` 真实失败样本的标准答案去重、折叠态内联附件预览下载、`FINAL ANSWER` 提取高亮及显式失败归因/裁判理由展示）。
+> **最后更新：** 2026-12-04（已完成评测优化第 1 波线上部署验收，并完成第 2 波与第 3 波本地全栈编码与自动化测试：P1-5 `dev`/`holdout` 隔离过滤、P0-3 `eval-runner gate` 真实 API 硬门禁、P1-4 L3 `Cohen's Kappa` 聚合与 10%~15% 盲评抽检闭环、P2-7 线上异常 Bad Case 自动线索推荐、P2-8 PK 弹窗 A/B 随机盲评互换与揭晓统计；`eval-runner` `30 passed`、`platform-api` `25 passed`、`platform-web` `11 文件 69 passed`/ESLint/`vue-tsc`/`vite build` 通过，第 2/3 波尚待部署 `sshmy1`）。
 > **AI 读取规则：** 每次新会话开始前主动读此文件；改动完成后更新对应行。
 > **维护规则（渐进式快照）：**
 > - 「最近改动」只保留最新一条完整描述；新条目写入时将上一条折叠进「本月归并」
@@ -134,13 +134,15 @@ EvalFlow全链路专项在本仓仅追加通知同origin判定、旧评测工作
 
 ## 最近改动
 
-2026-12-03 | **评测打擂大厅与多维深度对比链路升级（已提交部署 `sshmy1` 并通过 `/browser` Final 验收）**：完成 [20261203-eval-arena-ui-and-diff-upgrade](projects/20261203-eval-arena-ui-and-diff-upgrade/README.md)（Task 1–Task 4 + 取证卡片体验优化）：1）`platform-api` 在 `compare_runs` 向后兼容增量输出 `tool_events`、`simulation`、`tool_diff` 与 `macro_summary`；2）`platform-web` 重构 `RunResultsPanel.vue`（首组默认展开其余折叠且保留手工状态、整行点击折叠、评测集/关键词/双视图切换）、抽离 `MatrixGroupCard.vue` 与 `FloatingCompareDock.vue`（1～4 场联动对比）；3）升级 `RunEvidenceDetail.vue` 与 `FixturePreviewList.vue`（`metrics_breakdown` 得分卡、折叠态双列标准答案去重、`FINAL ANSWER` 提取高亮、内联附件预览/源码查看/下载及显式「失败归因与裁判评判理由」面板）与 `ComparisonPkDialog.vue`（2～4 场 `MultiRunMatrixOverview.vue`、4 联战局卡、L1/L2 子指标差分矩阵及可折叠工具轨迹 Diff）。`platform-api` `21 passed`、`platform-web` `11 文件 65 passed`/ESLint/`vue-tsc`/`vite build` 通过，已部署 `sshmy1`（`index-DH7jjGgi.js` / `EvaluationStudioPage-B1SJ3_rZ.js` `200`）并用 `/browser` 对 GAIA 失败归因、内联图片/文本附件与 `数星星` L2 裁判理由复验通过（0 报错）。
+2026-12-04 | **评测体系优化第 1 波收口（`sshmy1` + `sshmy2` 部署及 `/browser` 实测通过）**：1）修复 P0-2 `retry_failed` 重置时遗留旧 `results_json` / `gate_exit_code` 及 `worker.py` 巡检上报与返回值仍传局部 `out["summary"]` 的问题（`platform-api` `22 passed`、`eval-runner` `29 passed`）；2）同步代码至 `sshmy1`（`agent-platform-api` / `agent-runtime-api` / `agent-runtime-worker` / `agent-eval-runner`）并升级 `sshmy2` 远端沙箱节点 `runtime-sandbox-node` 支持 `raw` 参数（preflight `ready: true`），在 `sshmy1` 重跑 `DearFlow_抗干扰与工具自愈`（`#bb59b243`）实现 4/4（`100% TSR`，`broken_config.json` 与 `/workspace/work/fixed_config.json` 闭环，`df-resil-01` `4.2%`/`95,800` 通过，无 `503` 空跑）；3）修复 `RunEvidenceDetail.vue` `MLflow Trace ↗` 异步占位弹窗拦截（`11 文件 65 passed`、`vue-tsc`/`vite build` 部署 `EvaluationStudioPage-BrJpn_gF.js`），完成[专题 16](projects/20261128-independent-eval-platform/16-expert-stop-session-trace-and-group-diagnosis.md)（专家「停止生成」、`MLflow Trace ↗` 整会话弹出、打擂整组 AI 诊断隔离）与 `PlanReview` 打回重提（`PlanReview_实景验证` `#7185ffa1` 综合分 94% / TSR 100% / 3 轮审阅）真机验收（0 报错）。
 
 ## 近期评测基础
 
 2026-11-13 | **Agent 自动化评测首期交付**：EvalFlow 扩展完成历史评分/主动回归、20题、真实模型基线、门禁与Badcase审核；三次开发集运行保留 KnowledgeRetention 分歧，holdout曾用于裁判诊断。真实CI、生产发布和全新盲测集后置，详见项目 Final 记录。
 
 ## 本月归并
+
+2026-12-03 | 评测打擂大厅与多维深度对比链路升级部署 `sshmy1` 并通过 `/browser` Final 验收。
 
 2026-11-29 | 独立评测中台「线上对话转评测 Case」全栈闭环落地（本地单测与 `/browser` E2E 通过，未部署）。
 2026-11-29 | 完成平台助手工业级改造与两篇知识文章输出（本地单测与构建通过，未浏览器复验与部署）。

@@ -277,8 +277,7 @@ describe("Selective Evaluation Components", () => {
           stubs: {
             BaseButton: {
               props: ["disabled"],
-              template:
-                '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>',
+              template: '<button :disabled="disabled"><slot /></button>',
             },
             BaseDialog: {
               template: '<div v-if="show"><slot /></div>',
@@ -338,8 +337,7 @@ describe("Selective Evaluation Components", () => {
             },
             BaseButton: {
               props: ["disabled"],
-              template:
-                '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>',
+              template: '<button :disabled="disabled"><slot /></button>',
             },
             BaseSelect: { template: "<select />" },
             StatusPill: { template: "<span><slot /></span>" },
@@ -371,6 +369,79 @@ describe("Selective Evaluation Components", () => {
         (afterChecks[afterChecks.length - 1][0] as { agent_id: string })
           .agent_id,
       ).toBe("agent-b");
+    });
+
+    it("supports split_filter selection for holdout isolation and forwards it to readiness and launch", async () => {
+      const wrapper = mount(LaunchRunModal, {
+        props: {
+          show: false,
+          suite: mockSuite,
+          versions: mockVersions,
+          projectOptions: [{ label: "Sandbox", value: "proj-sb" }],
+          agentOptions: [{ label: "Agent A", value: "agent-a" }],
+          modelOptions: [{ label: "Model 1", value: "model-1" }],
+          defaultModelId: "model-1",
+          readiness: {
+            ready: true,
+            contract_ok: true,
+            is_sandbox: true,
+            sandbox_warning: null,
+            missing_models: [],
+            incompatible_cases: [],
+            capabilities: {},
+          } as any,
+          readinessLoading: false,
+          readinessError: "",
+          submitError: "",
+          busy: false,
+        },
+        global: {
+          stubs: {
+            BaseDialog: {
+              props: ["show", "title"],
+              template: '<div v-if="show"><slot /></div>',
+            },
+            BaseButton: {
+              props: ["disabled"],
+              template: '<button :disabled="disabled"><slot /></button>',
+            },
+            BaseSelect: {
+              props: ["modelValue", "options"],
+              emits: ["update:modelValue"],
+              template:
+                '<select :value="modelValue" @change="$emit(\'update:modelValue\', $event.target.value)"><option v-for="o in options" :key="o.value" :value="o.value">{{ o.label }}</option></select>',
+            },
+            StatusPill: { template: "<span><slot /></span>" },
+            StateBanner: {
+              props: ["title", "description"],
+              template: "<div>{{ title }} {{ description }}</div>",
+            },
+          },
+        },
+      });
+
+      await wrapper.setProps({ show: true });
+      const splitSelect = wrapper.find('[data-testid="launch-split-filter"]');
+      expect(splitSelect.exists()).toBe(true);
+      await splitSelect.setValue("holdout");
+      expect(wrapper.text()).toContain("已启用盲测集隔离执行 (holdout)");
+
+      const checks = wrapper.emitted("checkReadiness") ?? [];
+      expect(
+        (checks[checks.length - 1][0] as { split_filter?: string })
+          .split_filter,
+      ).toBe("holdout");
+
+      const launchBtn = wrapper
+        .findAll("button")
+        .find((b) => b.text().includes("开始并发评测"));
+      expect(launchBtn).toBeTruthy();
+      await launchBtn!.trigger("click");
+      const launchEmits = wrapper.emitted("launch") ?? [];
+      expect(launchEmits.length).toBe(1);
+      expect(
+        (launchEmits[0][0] as { split_filter?: string }).split_filter,
+      ).toBe("holdout");
     });
   });
 });

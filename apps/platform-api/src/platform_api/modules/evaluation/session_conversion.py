@@ -144,6 +144,73 @@ async def search_source_sessions(
     }
 
 
+async def find_bad_case_candidates(
+    gateway: Any,
+    *,
+    actor: ActorContext,
+    project_id: str,
+    days: int = 7,
+    converted_thread_ids: set[str] | None = None,
+    eval_run_thread_ids: set[str] | None = None,
+    include_converted: bool = False,
+) -> dict[str, Any]:
+    """Scan recent business threads with error/interrupted signals for one-click challenge-set backfill."""
+    from datetime import timedelta
+
+    clamped_days = max(1, min(90, int(days or 7)))
+    since_dt = datetime.now(UTC) - timedelta(days=clamped_days)
+    converted = converted_thread_ids or set()
+    eval_threads = eval_run_thread_ids or set()
+
+    candidate_by_tid: dict[str, dict[str, Any]] = {}
+    scanned = 0
+    for target_status, signal_type, signal_label in (
+        ("error", "thread_error", "运行报错/异常终态"),
+        ("interrupted", "interrupted_pending", "审批/澄清中断挂起"),
+    ):
+        res = await search_source_sessions(
+            gateway,
+            actor=actor,
+            project_id=project_id,
+            since=since_dt,
+            status=target_status,
+            offset=0,
+        )
+        scanned += int(res.get("scanned") or 0)
+        for row in res.get("items") or []:
+            tid = str(row.get("thread_id") or "").strip()
+            if not tid or tid in eval_threads:
+                continue
+            is_converted = tid in converted
+            if is_converted and not include_converted:
+                continue
+            if tid not in candidate_by_tid:
+                candidate_by_tid[tid] = {
+                    **row,
+                    "signal_type": signal_type,
+                    "signal_label": signal_label,
+                    "already_converted": is_converted,
+                    "recommended_suite_type": "challenge",
+                }
+
+    items = sorted(
+        candidate_by_tid.values(),
+        key=lambda x: str(x.get("created_at") or ""),
+        reverse=True,
+    )
+    return {
+        "project_id": project_id,
+        "days": clamped_days,
+        "scanned": scanned,
+        "total_candidates": len(items),
+        "items": items,
+        "notice": (
+            f"已扫描近 {clamped_days} 天线上异常/中断业务会话（自动排除评测靶场与专家内部会话"
+            + ("，含已回流项）。" if include_converted else "，已过滤已回流项）。")
+        ),
+    }
+
+
 def compact_session_snapshot(raw_snapshot: dict[str, Any]) -> dict[str, Any]:
     """Produce a bounded, privacy-sanitized session summary for quick import or Eval Copilot."""
     env = raw_snapshot.get("environment")

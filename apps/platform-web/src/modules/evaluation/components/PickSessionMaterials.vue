@@ -2,6 +2,7 @@
 import { ref, watch } from "vue";
 import BaseDialog from "@/components/base/BaseDialog.vue";
 import BaseButton from "@/components/base/BaseButton.vue";
+import { listBadCaseCandidates } from "@/services/evaluation/studio";
 import { platformHttpClient } from "@/services/http/client";
 import { resolvePlatformHttpErrorMessage } from "@/utils/http-error";
 
@@ -23,6 +24,9 @@ type Session = {
   graph_id?: string | null;
   created_at: string;
   status: string;
+  signal_type?: string;
+  signal_label?: string;
+  already_converted?: boolean;
 };
 type Page = {
   items: Session[];
@@ -32,6 +36,9 @@ type Page = {
   notice: string;
 };
 
+const pickerMode = ref<"sessions" | "bad_cases">("sessions");
+const candidateDays = ref(7);
+const includeConverted = ref(false);
 const sourceProjectId = ref(props.projectId);
 const rows = ref<Session[]>([]);
 const selected = ref<string[]>([]);
@@ -96,6 +103,48 @@ async function search(offset = 0) {
   }
 }
 
+async function searchCandidates() {
+  const ticket = ++generation;
+  const activeSourcePid = sourceProjectId.value || props.projectId;
+  busy.value = true;
+  error.value = "";
+  rows.value = [];
+  selected.value = [];
+  next.value = null;
+  try {
+    const data = await listBadCaseCandidates(props.projectId, {
+      source_project_id:
+        activeSourcePid && activeSourcePid !== props.projectId
+          ? activeSourcePid
+          : undefined,
+      days: candidateDays.value,
+      include_converted: includeConverted.value,
+    });
+    if (ticket !== generation) return;
+    rows.value = data.items;
+    notice.value = data.notice;
+  } catch (e) {
+    if (ticket === generation)
+      error.value = resolvePlatformHttpErrorMessage(
+        e,
+        "读取线上异常线索失败。",
+        "异常线索推荐",
+      );
+  } finally {
+    if (ticket === generation) busy.value = false;
+  }
+}
+
+function switchMode(mode: "sessions" | "bad_cases") {
+  if (pickerMode.value === mode) return;
+  pickerMode.value = mode;
+  if (mode === "sessions") {
+    void search();
+  } else {
+    void searchCandidates();
+  }
+}
+
 watch(
   () => [props.show, props.projectId, props.agentId],
   ([show, pid]) => {
@@ -104,7 +153,13 @@ watch(
     rows.value = [];
     selected.value = [];
     next.value = null;
-    if (show && props.projectId) void search();
+    if (show && props.projectId) {
+      if (pickerMode.value === "sessions") {
+        void search();
+      } else {
+        void searchCandidates();
+      }
+    }
   },
   { immediate: true },
 );
@@ -117,13 +172,40 @@ watch(
         勾选最多 20
         段业务会话（自动排除评测专家内部对话），确认后即可选择新建评测集或追加至已有题库。
       </p>
-      <div class="flex flex-wrap gap-3">
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          class="px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer transition"
+          :class="
+            pickerMode === 'sessions'
+              ? 'bg-primary-600 text-white border-primary-600'
+              : 'border-gray-200 dark:border-dark-700 text-gray-600 dark:text-dark-300'
+          "
+          @click="switchMode('sessions')"
+        >
+          普通业务会话
+        </button>
+        <button
+          type="button"
+          data-testid="tab-bad-case-candidates"
+          class="px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer transition"
+          :class="
+            pickerMode === 'bad_cases'
+              ? 'bg-rose-600 text-white border-rose-600'
+              : 'border-gray-200 dark:border-dark-700 text-gray-600 dark:text-dark-300'
+          "
+          @click="switchMode('bad_cases')"
+        >
+          🚨 线上异常线索推荐
+        </button>
+      </div>
+      <div class="flex flex-wrap gap-3 items-end">
         <label v-if="projectOptions && projectOptions.length > 1">
           来源项目
           <select
             v-model="sourceProjectId"
             class="pw-input block"
-            @change="search()"
+            @change="pickerMode === 'sessions' ? search() : searchCandidates()"
           >
             <option
               v-for="opt in projectOptions"
@@ -134,27 +216,70 @@ watch(
             </option>
           </select>
         </label>
-        <label>
-          创建时间起
-          <input v-model="since" type="datetime-local" class="pw-input block" />
-        </label>
-        <label>
-          创建时间止
-          <input v-model="until" type="datetime-local" class="pw-input block" />
-        </label>
-        <label>
-          执行状态
-          <select v-model="status" class="pw-input block">
-            <option value="all">全部</option>
-            <option value="idle">空闲</option>
-            <option value="busy">运行中</option>
-            <option value="interrupted">待审批</option>
-            <option value="error">异常</option>
-          </select>
-        </label>
+        <template v-if="pickerMode === 'sessions'">
+          <label>
+            创建时间起
+            <input
+              v-model="since"
+              type="datetime-local"
+              class="pw-input block"
+            />
+          </label>
+          <label>
+            创建时间止
+            <input
+              v-model="until"
+              type="datetime-local"
+              class="pw-input block"
+            />
+          </label>
+          <label>
+            执行状态
+            <select v-model="status" class="pw-input block">
+              <option value="all">全部</option>
+              <option value="idle">空闲</option>
+              <option value="busy">运行中</option>
+              <option value="interrupted">待审批</option>
+              <option value="error">异常</option>
+            </select>
+          </label>
+        </template>
+        <template v-else>
+          <label>
+            扫描窗口
+            <select
+              v-model.number="candidateDays"
+              class="pw-input block"
+              @change="searchCandidates()"
+            >
+              <option :value="3">近 3 天</option>
+              <option :value="7">近 7 天</option>
+              <option :value="14">近 14 天</option>
+              <option :value="30">近 30 天</option>
+            </select>
+          </label>
+          <label
+            class="inline-flex items-center gap-1.5 pb-1.5 text-[11px] text-gray-600 dark:text-dark-300 cursor-pointer"
+          >
+            <input
+              v-model="includeConverted"
+              type="checkbox"
+              @change="searchCandidates()"
+            />
+            <span>含已回流</span>
+          </label>
+        </template>
       </div>
-      <BaseButton size="sm" :disabled="busy" @click="search()">
+      <BaseButton
+        v-if="pickerMode === 'sessions'"
+        size="sm"
+        :disabled="busy"
+        @click="search()"
+      >
         筛选会话
+      </BaseButton>
+      <BaseButton v-else size="sm" :disabled="busy" @click="searchCandidates()">
+        刷新异常线索
       </BaseButton>
       <p v-if="error" role="alert" class="text-red-600">{{ error }}</p>
       <p v-if="notice" class="text-gray-500 dark:text-dark-400">{{ notice }}</p>
@@ -173,10 +298,29 @@ watch(
             "
           />
           <span class="min-w-0">
-            <span
-              class="font-medium text-gray-900 dark:text-dark-100 block truncate"
-            >
-              {{ row.title }}
+            <span class="flex flex-wrap items-center gap-1.5">
+              <span
+                class="font-medium text-gray-900 dark:text-dark-100 truncate"
+              >
+                {{ row.title }}
+              </span>
+              <span
+                v-if="row.signal_label"
+                class="px-1.5 py-0.5 rounded text-[10px] font-medium"
+                :class="
+                  row.signal_type === 'thread_error'
+                    ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300'
+                    : 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
+                "
+              >
+                {{ row.signal_label }}
+              </span>
+              <span
+                v-if="row.already_converted"
+                class="px-1.5 py-0.5 rounded text-[10px] bg-gray-100 text-gray-600 dark:bg-dark-800 dark:text-dark-300"
+              >
+                已回流
+              </span>
             </span>
             <small class="block text-gray-500 dark:text-dark-400">
               {{ row.created_at }} · {{ row.status }}

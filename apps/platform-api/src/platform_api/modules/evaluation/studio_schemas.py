@@ -59,6 +59,7 @@ class ReadinessRequest(StrictBody):
     judge_model_id: UUID | None = None
     embedding_model_id: UUID | None = None
     case_keys: list[str] | None = Field(default=None, max_length=500)
+    split_filter: Literal["all", "dev", "holdout"] = "all"
 
 
 class RunCreate(StrictBody):
@@ -77,6 +78,7 @@ class RunCreate(StrictBody):
     judge_position_swap: bool = False
     judge_reason_language: Literal["zh", "en"] = "zh"
     case_keys: list[str] | None = Field(default=None, max_length=500)
+    split_filter: Literal["all", "dev", "holdout"] = "all"
 
 
 class MatrixVariant(StrictBody):
@@ -98,6 +100,7 @@ class MatrixCreate(StrictBody):
     judge_reason_language: Literal["zh", "en"] = "zh"
     variants: list[MatrixVariant] = Field(min_length=1, max_length=8)
     case_keys: list[str] | None = Field(default=None, max_length=500)
+    split_filter: Literal["all", "dev", "holdout"] = "all"
 
 
 class RunControlRequest(StrictBody):
@@ -154,6 +157,7 @@ class PatrolCreate(StrictBody):
     judge_model_id: UUID | None = None
     embedding_model_id: UUID | None = None
     case_keys: list[str] = Field(default_factory=list, max_length=500)
+    split_filter: Literal["all", "dev", "holdout"] = "all"
     concurrency: int = Field(default=2, ge=1, le=5)
     repeat_k: int = Field(default=1, ge=1, le=5)
     skip_incompatible: bool = True
@@ -181,6 +185,7 @@ class PatrolUpdate(StrictBody):
     judge_model_id: UUID | None = None
     embedding_model_id: UUID | None = None
     case_keys: list[str] | None = Field(default=None, max_length=500)
+    split_filter: Literal["all", "dev", "holdout"] | None = None
     concurrency: int | None = Field(default=None, ge=1, le=5)
     repeat_k: int | None = Field(default=None, ge=1, le=5)
     skip_incompatible: bool | None = None

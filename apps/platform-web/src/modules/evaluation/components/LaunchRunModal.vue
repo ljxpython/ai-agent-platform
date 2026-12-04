@@ -8,6 +8,7 @@ import type {
   EvalSuiteItem,
   EvalSuiteVersionSummary,
   ReadinessResult,
+  SplitFilter,
 } from "@/services/evaluation/studio";
 
 const props = defineProps<{
@@ -38,6 +39,7 @@ const emit = defineEmits<{
       judge_model_id: string | null;
       embedding_model_id: string | null;
       case_keys?: string[];
+      split_filter?: SplitFilter;
     },
   ];
   launch: [
@@ -56,6 +58,7 @@ const emit = defineEmits<{
       judge_position_swap?: boolean;
       judge_reason_language?: "zh" | "en";
       case_keys?: string[];
+      split_filter?: SplitFilter;
     },
   ];
   launchMatrix: [
@@ -72,6 +75,7 @@ const emit = defineEmits<{
       judge_reason_language?: "zh" | "en";
       variants: Array<{ agent_id: string; model_id: string; label?: string }>;
       case_keys?: string[];
+      split_filter?: SplitFilter;
     },
   ];
 }>();
@@ -90,6 +94,13 @@ const confirmNonSandbox = ref(false);
 const skipIncompatible = ref(false);
 const judgePositionSwap = ref(false);
 const judgeReasonLanguage = ref<"zh" | "en">("zh");
+const splitFilter = ref<SplitFilter>("all");
+
+const splitFilterOptions = [
+  { label: "全部用例 (all)", value: "all" },
+  { label: "仅开发集 (dev · 日常调优)", value: "dev" },
+  { label: "仅盲测集 (holdout · 发版验收)", value: "holdout" },
+];
 
 const reasonLanguageOptions = [
   { label: "简体中文 (默认)", value: "zh" },
@@ -153,6 +164,7 @@ function triggerReadiness() {
     case_keys: props.selectedCaseKeys?.length
       ? props.selectedCaseKeys
       : undefined,
+    ...(splitFilter.value !== "all" ? { split_filter: splitFilter.value } : {}),
   });
 }
 
@@ -187,6 +199,7 @@ watch(
     skipIncompatible.value = false;
     judgePositionSwap.value = false;
     judgeReasonLanguage.value = "zh";
+    splitFilter.value = "all";
     if (!targetProjectId.value && props.projectOptions.length) {
       targetProjectId.value = props.projectOptions[0].value;
     }
@@ -230,6 +243,7 @@ watch(
     agentId.value,
     modelId.value,
     judgeModelId.value,
+    splitFilter.value,
   ],
   () => {
     if (props.show) triggerReadiness();
@@ -289,6 +303,9 @@ function submitLaunch() {
           mid.slice(0, 8),
       })),
       case_keys: caseKeys,
+      ...(splitFilter.value !== "all"
+        ? { split_filter: splitFilter.value }
+        : {}),
     });
     return;
   }
@@ -307,6 +324,7 @@ function submitLaunch() {
     judge_position_swap: judgePositionSwap.value,
     judge_reason_language: judgeReasonLanguage.value,
     case_keys: caseKeys,
+    ...(splitFilter.value !== "all" ? { split_filter: splitFilter.value } : {}),
   });
 }
 </script>
@@ -445,7 +463,24 @@ function submitLaunch() {
             data-testid="launch-judge-reason-language"
           />
         </div>
+        <div>
+          <label class="block text-xs font-medium mb-1"
+            >数据集分组隔离 (dev / holdout)</label
+          >
+          <BaseSelect
+            v-model="splitFilter"
+            :options="splitFilterOptions"
+            data-testid="launch-split-filter"
+          />
+        </div>
       </div>
+
+      <StateBanner
+        v-if="splitFilter === 'holdout'"
+        variant="warning"
+        title="已启用盲测集隔离执行 (holdout)"
+        description="盲测集仅建议用于发版验收或门禁卡点，请勿在日常调优中频繁查看明细，防止针对测试集过拟合。"
+      />
 
       <div v-if="launchMode === 'matrix'" class="space-y-2">
         <label class="block text-xs font-medium"

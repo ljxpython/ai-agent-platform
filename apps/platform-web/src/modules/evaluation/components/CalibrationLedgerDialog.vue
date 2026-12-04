@@ -5,15 +5,21 @@ import BaseDialog from "@/components/base/BaseDialog.vue";
 import BaseSelect from "@/components/base/BaseSelect.vue";
 import EmptyState from "@/components/platform/EmptyState.vue";
 import MetricCard from "@/components/platform/MetricCard.vue";
+import StateBanner from "@/components/platform/StateBanner.vue";
 import StatusPill from "@/components/platform/StatusPill.vue";
 import {
   deleteHumanReview,
+  getRunReviewSample,
   listHumanReviews,
   listSuiteFewShots,
+  submitHumanReview,
   updateCaseFewShots,
   updateHumanReview,
+  type BlindReviewSampleItem,
+  type EvalRunItem,
   type EvalSuiteItem,
   type HumanReviewLedgerResponse,
+  type RunReviewSampleResponse,
   type SuiteFewShotLedgerResponse,
 } from "@/services/evaluation/studio";
 
@@ -22,6 +28,8 @@ const props = defineProps<{
   projectId: string;
   suites: EvalSuiteItem[];
   defaultSuiteId?: string;
+  runs?: EvalRunItem[];
+  defaultRunId?: string;
 }>();
 
 const emit = defineEmits<{
@@ -31,7 +39,7 @@ const emit = defineEmits<{
   changed: [];
 }>();
 
-const activeTab = ref<"reviews" | "fewshots">("reviews");
+const activeTab = ref<"reviews" | "fewshots" | "blind_sample">("reviews");
 const loading = ref(false);
 const errorMsg = ref("");
 const noticeMsg = ref("");
@@ -42,6 +50,46 @@ const reviewLedger = ref<HumanReviewLedgerResponse | null>(null);
 
 const selectedFewShotSuiteId = ref("");
 const fewShotLedger = ref<SuiteFewShotLedgerResponse | null>(null);
+
+const selectedSampleRunId = ref("");
+const sampleRatio = ref("0.15");
+const blindSampleData = ref<RunReviewSampleResponse | null>(null);
+const blindReasons = ref<Record<string, string>>({});
+const blindSubmitted = ref<
+  Record<
+    string,
+    { human_verdict: "pass" | "fail"; aligned_with_judge: boolean | null }
+  >
+>({});
+const blindBusyId = ref<string | null>(null);
+
+const sampleRatioOptions = [
+  { label: "10% 抽检", value: "0.1" },
+  { label: "15% 标准抽检（推荐）", value: "0.15" },
+  { label: "25% 深度抽检", value: "0.25" },
+];
+
+const terminalRunOptions = computed(() =>
+  (props.runs ?? [])
+    .filter((r) => ["completed", "failed"].includes(r.status))
+    .map((r) => ({
+      label: `#${r.id.slice(0, 8)} · ${r.suite_name || r.suite_id.slice(0, 8)} (${r.target_model_name || r.target_model_id.slice(0, 8)})`,
+      value: r.id,
+    })),
+);
+
+const kappaDisplay = computed(() => {
+  const k = reviewLedger.value?.summary.cohens_kappa;
+  return typeof k === "number" ? k.toFixed(3) : "-";
+});
+
+const kappaHint = computed(() => {
+  const s = reviewLedger.value?.summary;
+  if (!s) return "剔除巧合一致率";
+  if (s.kappa_status === "warning") return "偏低 (<0.8)，建议校准";
+  if (s.kappa_status === "healthy") return "一致度健康 (≥0.8)";
+  return `样本 ${s.compared_count ?? s.total}/5 条起评`;
+});
 
 const suiteFilterOptions = computed(() => [
   { label: "全部评测集", value: "ALL" },
@@ -148,6 +196,60 @@ async function handleRemoveFewShotEntry(
   }
 }
 
+async function loadBlindSample() {
+  if (!props.projectId || !selectedSampleRunId.value) {
+    blindSampleData.value = null;
+    return;
+  }
+  loading.value = true;
+  errorMsg.value = "";
+  try {
+    blindSampleData.value = await getRunReviewSample(
+      props.projectId,
+      selectedSampleRunId.value,
+      { ratio: Number(sampleRatio.value || 0.15), blind: true },
+    );
+  } catch (e: any) {
+    errorMsg.value = e?.message || "加载随机盲评样本失败";
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function handleSubmitBlindReview(
+  item: BlindReviewSampleItem,
+  verdict: "pass" | "fail",
+) {
+  errorMsg.value = "";
+  noticeMsg.value = "";
+  blindBusyId.value = item.run_case_id;
+  try {
+    const res = await submitHumanReview(props.projectId, item.run_case_id, {
+      human_verdict: verdict,
+      reason: blindReasons.value[item.run_case_id] ?? "",
+    });
+    blindSubmitted.value = {
+      ...blindSubmitted.value,
+      [item.run_case_id]: {
+        human_verdict: verdict,
+        aligned_with_judge: res.aligned_with_judge,
+      },
+    };
+    noticeMsg.value =
+      res.aligned_with_judge === true
+        ? `「${item.case_key}」盲评已提交：与 AI 裁判一致。`
+        : res.aligned_with_judge === false
+          ? `「${item.case_key}」盲评已提交：人工纠正了 AI 裁判判定。`
+          : `「${item.case_key}」盲评已提交。`;
+    await loadReviews();
+    emit("changed");
+  } catch (e: any) {
+    errorMsg.value = e?.message || "提交盲评失败";
+  } finally {
+    blindBusyId.value = null;
+  }
+}
+
 watch(
   () => props.show,
   (open) => {
@@ -157,6 +259,10 @@ watch(
     if (!selectedFewShotSuiteId.value) {
       selectedFewShotSuiteId.value =
         props.defaultSuiteId || props.suites[0]?.id || "";
+    }
+    if (!selectedSampleRunId.value) {
+      selectedSampleRunId.value =
+        props.defaultRunId || terminalRunOptions.value[0]?.value || "";
     }
     void loadReviews();
     if (selectedFewShotSuiteId.value) void loadFewShots();
@@ -171,10 +277,15 @@ watch(selectedFewShotSuiteId, () => {
   if (props.show && activeTab.value === "fewshots") void loadFewShots();
 });
 
+watch([selectedSampleRunId, sampleRatio], () => {
+  if (props.show && activeTab.value === "blind_sample") void loadBlindSample();
+});
+
 watch(activeTab, (tab) => {
   if (!props.show) return;
   if (tab === "reviews") void loadReviews();
-  else void loadFewShots();
+  else if (tab === "fewshots") void loadFewShots();
+  else void loadBlindSample();
 });
 </script>
 
@@ -214,13 +325,31 @@ watch(activeTab, (tab) => {
           >
             L2 黄金标尺总览（单题独立）
           </button>
+          <button
+            type="button"
+            class="px-3 py-1 rounded-md font-medium"
+            :class="
+              activeTab === 'blind_sample'
+                ? 'bg-primary-600 text-white'
+                : 'text-gray-600 dark:text-dark-300'
+            "
+            @click="activeTab = 'blind_sample'"
+          >
+            🎲 随机盲评抽检
+          </button>
         </div>
         <BaseButton
           size="sm"
           variant="secondary"
-          @click="activeTab === 'reviews' ? loadReviews() : loadFewShots()"
+          @click="
+            activeTab === 'reviews'
+              ? loadReviews()
+              : activeTab === 'fewshots'
+                ? loadFewShots()
+                : loadBlindSample()
+          "
         >
-          刷新台账
+          {{ activeTab === "blind_sample" ? "重新拉取队列" : "刷新台账" }}
         </BaseButton>
       </div>
 
@@ -238,7 +367,7 @@ watch(activeTab, (tab) => {
       </div>
 
       <template v-if="activeTab === 'reviews'">
-        <div class="grid gap-3 sm:grid-cols-4">
+        <div class="grid gap-3 sm:grid-cols-5">
           <MetricCard
             label="累计 L3 标定"
             :value="reviewLedger?.summary.total ?? 0"
@@ -256,7 +385,12 @@ watch(activeTab, (tab) => {
                 ? `${Math.round(reviewLedger.summary.alignment_rate * 100)}%`
                 : '-'
             "
-            hint="与机器裁判口径对比"
+            hint="简单一致比例"
+          />
+          <MetricCard
+            label="Cohen's Kappa"
+            :value="kappaDisplay"
+            :hint="kappaHint"
           />
           <MetricCard
             label="人工纠偏条数"
@@ -264,6 +398,13 @@ watch(activeTab, (tab) => {
             hint="与裁判意见不一致"
           />
         </div>
+
+        <StateBanner
+          v-if="reviewLedger?.summary.kappa_status === 'warning'"
+          variant="warning"
+          title="AI 裁判与人工专家一致性偏低 (Kappa < 0.8)"
+          :description="`当前基于 ${reviewLedger.summary.compared_count ?? reviewLedger.summary.total} 条抽检样本的 Cohen's Kappa 为 ${kappaDisplay}，建议结合纠偏记录沉淀 Few-shot 标尺或校准裁判 Prompt。`"
+        />
 
         <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
           <div class="w-56">
@@ -349,7 +490,7 @@ watch(activeTab, (tab) => {
         </div>
       </template>
 
-      <template v-else>
+      <template v-else-if="activeTab === 'fewshots'">
         <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
           <div class="flex items-center gap-2">
             <span class="text-gray-500">选择评测集:</span>
@@ -432,6 +573,148 @@ watch(activeTab, (tab) => {
               <div class="text-gray-800 dark:text-dark-100">
                 判定理由：{{ ex.rationale }}
               </div>
+            </div>
+          </div>
+        </div>
+      </template>
+
+      <template v-else>
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-gray-500">抽检场次:</span>
+            <div class="w-64">
+              <BaseSelect
+                v-model="selectedSampleRunId"
+                :options="terminalRunOptions"
+              />
+            </div>
+            <div class="w-40">
+              <BaseSelect v-model="sampleRatio" :options="sampleRatioOptions" />
+            </div>
+          </div>
+          <span v-if="blindSampleData" class="text-gray-500">
+            可抽检 {{ blindSampleData.eligible_count }} 题 · 已评
+            {{ blindSampleData.reviewed_count }} 题 · 本次抽取
+            {{ blindSampleData.sample_count }} 题（已隐藏 AI 原判）
+          </span>
+        </div>
+
+        <EmptyState
+          v-if="!terminalRunOptions.length"
+          title="暂无可抽检的终态评测场次"
+          description="请先在「打擂任务大厅」完成至少一场评测，再发起 10%~15% 随机盲评抽检。"
+        />
+        <EmptyState
+          v-else-if="!loading && !blindSampleData?.items.length"
+          title="该场次待盲评抽检病例已全部复核"
+          description="可切换其他打擂场次继续抽检，或在「L3 人工抽检标定台账」查看 Cohen's Kappa 一致度。"
+        />
+
+        <div v-else class="max-h-96 overflow-y-auto space-y-3 pr-1">
+          <div
+            v-for="item in blindSampleData?.items || []"
+            :key="item.run_case_id"
+            class="p-3 rounded-lg border border-gray-200 dark:border-dark-700 text-xs bg-white dark:bg-dark-800 space-y-2"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <span class="font-mono font-semibold">{{ item.case_key }}</span>
+                <StatusPill tone="info">盲评中（AI 分数已脱敏）</StatusPill>
+                <StatusPill
+                  v-if="blindSubmitted[item.run_case_id]"
+                  :tone="
+                    blindSubmitted[item.run_case_id].aligned_with_judge ===
+                    false
+                      ? 'warning'
+                      : 'success'
+                  "
+                >
+                  {{
+                    blindSubmitted[item.run_case_id].aligned_with_judge ===
+                    false
+                      ? "已纠偏 AI 裁判"
+                      : "已提交 · 与 AI 一致"
+                  }}
+                </StatusPill>
+              </div>
+            </div>
+            <div
+              v-if="item.case_snapshot?.prompt_summary"
+              class="text-gray-700 dark:text-dark-200"
+            >
+              <span class="font-medium text-gray-500">题目：</span>
+              {{ item.case_snapshot.prompt_summary }}
+            </div>
+            <div class="grid gap-2 sm:grid-cols-2">
+              <div
+                class="p-2 rounded bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200/60 dark:border-emerald-800/40"
+              >
+                <div
+                  class="text-[11px] font-medium text-emerald-700 dark:text-emerald-300 mb-0.5"
+                >
+                  期望参考答案
+                </div>
+                <div
+                  class="text-gray-800 dark:text-dark-100 whitespace-pre-wrap break-words"
+                >
+                  {{
+                    item.case_snapshot?.expected_answer ||
+                    "（主观/行为题，无字面参考答案）"
+                  }}
+                </div>
+              </div>
+              <div
+                class="p-2 rounded bg-gray-50 dark:bg-dark-900/60 border border-gray-200/70 dark:border-dark-700"
+              >
+                <div class="text-[11px] font-medium text-gray-500 mb-0.5">
+                  Agent 实际回答
+                </div>
+                <div
+                  class="text-gray-800 dark:text-dark-100 whitespace-pre-wrap break-words max-h-28 overflow-y-auto"
+                >
+                  {{ item.final_answer || "（无文本输出）" }}
+                </div>
+              </div>
+            </div>
+            <div
+              v-if="item.tool_events.length"
+              class="flex flex-wrap gap-1.5 text-[11px]"
+            >
+              <span class="text-gray-400">工具轨迹:</span>
+              <span
+                v-for="(t, idx) in item.tool_events"
+                :key="idx"
+                class="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-dark-900 font-mono"
+              >
+                {{ t.name }} [{{ t.status || "executed" }}]
+              </span>
+            </div>
+            <div
+              v-if="!blindSubmitted[item.run_case_id]"
+              class="flex flex-wrap items-center gap-2 pt-1"
+            >
+              <input
+                v-model="blindReasons[item.run_case_id]"
+                type="text"
+                placeholder="填写盲评判定依据（可选）"
+                class="flex-1 min-w-[180px] rounded border border-gray-300 dark:border-dark-600 bg-white dark:bg-dark-900 px-2.5 py-1 text-xs"
+              />
+              <BaseButton
+                size="sm"
+                variant="primary"
+                :disabled="blindBusyId === item.run_case_id"
+                @click="handleSubmitBlindReview(item, 'pass')"
+              >
+                ✓ 人工判通过
+              </BaseButton>
+              <BaseButton
+                size="sm"
+                variant="danger"
+                :disabled="blindBusyId === item.run_case_id"
+                @click="handleSubmitBlindReview(item, 'fail')"
+              >
+                ✗ 人工判未达标
+              </BaseButton>
             </div>
           </div>
         </div>

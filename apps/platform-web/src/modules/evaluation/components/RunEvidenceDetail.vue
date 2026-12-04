@@ -50,6 +50,34 @@ const promoteMetricByCase = ref<Record<string, string>>({});
 const promoteTierByCase = ref<Record<string, string>>({});
 const caseFilter = ref<CaseStatusFilter>("all");
 const caseSearch = ref("");
+const warmedProjectIds = ref<Record<string, boolean>>({});
+
+watch(
+  () =>
+    [
+      props.activeRun?.id,
+      props.activeRun?.target_project_id,
+      props.runCases,
+    ] as const,
+  async ([, targetProjectId, cases]) => {
+    const pid = (targetProjectId || "").trim();
+    if (!pid || warmedProjectIds.value[pid] || getProjectExperimentId(pid)) {
+      return;
+    }
+    const firstWithThread = (cases || []).find((c) =>
+      Boolean((c.thread_id || "").trim()),
+    );
+    const tid = (firstWithThread?.thread_id || "").trim();
+    if (!tid) return;
+    warmedProjectIds.value = { ...warmedProjectIds.value, [pid]: true };
+    try {
+      await fetchThreadTraces(tid, pid);
+    } catch {
+      // 忽略预热异常，点击时仍有兜底查询
+    }
+  },
+  { immediate: true },
+);
 
 const promoteTierOptions = [
   { label: "严重错误 (0.2)", value: "严重错误 (0.2)" },
@@ -321,21 +349,35 @@ async function openMlflowTrace(rc: EvalRunCaseItem, projectId: string) {
   const threadId = (rc.thread_id || "").trim();
   if (!rawTraceId && !threadId) return;
 
-  // 先打开占位标签页（不传 "noopener" 特性串，避免浏览器返回 null 导致无法回填 URL）
+  // 若已缓存项目 Experiment ID，则在点击同步调用栈内直接 window.open，避免被弹窗拦截器拦截 about:blank
+  const cachedExpId = getProjectExperimentId(projectId);
+  if (threadId && cachedExpId) {
+    const directUrl = buildMlflowTraceUrl(rawTraceId, {
+      experimentId: cachedExpId,
+      threadId,
+      projectId,
+      view: "sessions",
+    });
+    if (directUrl) {
+      window.open(directUrl, "_blank", "noopener");
+      return;
+    }
+  }
+
+  // 兜底：尚未预热时先开占位页再异步回填
   const popup = threadId ? window.open("about:blank", "_blank") : null;
   if (popup) {
     popup.opener = null;
   }
 
   try {
-    let experimentId = getProjectExperimentId(projectId);
+    let experimentId = cachedExpId;
     let resolvedTraceId = rawTraceId;
 
     if (threadId) {
-      const { experimentId: fetchedExpId, traces } = await fetchThreadTraces(
-        threadId,
-        projectId,
-      );
+      const res = await fetchThreadTraces(threadId, projectId);
+      const fetchedExpId = res?.experimentId;
+      const traces = res?.traces || [];
       if (fetchedExpId) {
         experimentId = fetchedExpId;
       }
@@ -512,6 +554,16 @@ function barPct(count: number) {
         </span>
         <StatusPill v-if="activeRun.judge_position_swap" tone="info">
           PositionSwap 已开启
+        </StatusPill>
+        <StatusPill
+          v-if="activeRun.split_filter && activeRun.split_filter !== 'all'"
+          :tone="activeRun.split_filter === 'holdout' ? 'warning' : 'info'"
+        >
+          {{
+            activeRun.split_filter === "holdout"
+              ? "盲测集 (holdout)"
+              : "开发集 (dev)"
+          }}
         </StatusPill>
         <StatusPill v-if="activeRun.judge_reason_language" tone="neutral">
           {{

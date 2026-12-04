@@ -456,3 +456,57 @@ class PatrolInternalClient:
                 "metrics_snapshot": metrics_snapshot,
             },
         )
+
+
+class StudioGateClient:
+    """Public Studio HTTP client for CI/CD gate execution against platform-api."""
+
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        bearer_token: str,
+        project_id: str,
+        timeout: float = 30.0,
+        transport: httpx.BaseTransport | None = None,
+    ):
+        self.base_url = base_url.rstrip("/")
+        self.bearer_token = bearer_token
+        self.project_id = project_id
+        self.timeout = timeout
+        self.transport = transport
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"x-project-id": self.project_id}
+        if self.bearer_token:
+            headers["authorization"] = f"Bearer {self.bearer_token}"
+        return headers
+
+    def _request(self, method: str, path: str, json_body: dict[str, Any] | None = None) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {"timeout": self.timeout, "trust_env": False}
+        if self.transport is not None:
+            kwargs["transport"] = self.transport
+        with httpx.Client(**kwargs) as client:
+            resp = client.request(
+                method,
+                f"{self.base_url}{path}",
+                headers=self._headers(),
+                json=json_body,
+            )
+            if resp.status_code >= 400:
+                _, detail = _extract_http_error_detail(resp, RuntimeError(f"http_{resp.status_code}"))
+                raise RuntimeError(detail)
+            data = resp.json()
+            return data if isinstance(data, dict) else {}
+
+    def get_suite_detail(self, suite_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/api/evaluation/studio/suites/{suite_id}")
+
+    def check_readiness(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request("POST", "/api/evaluation/studio/readiness", payload)
+
+    def create_run(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request("POST", "/api/evaluation/studio/runs", payload)
+
+    def get_run(self, run_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/api/evaluation/studio/runs/{run_id}")

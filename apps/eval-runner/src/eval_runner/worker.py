@@ -964,14 +964,21 @@ def poll_and_execute_once(
                 engine=engine,
                 schedule_id=str(patrol_schedule_id),
                 run_id=str(run_id),
-                summary=out["summary"],
-                case_records=out.get("cases") or [],
+                summary=final_summary,
+                case_records=full_records,
                 base_url=base_url,
                 internal_secret=internal_secret,
             )
         except Exception:  # noqa: BLE001
             logger.exception("Failed reporting patrol outcome for run %s", run_id)
-    return {"run_id": run_id, "status": final_status, **out}
+    return {
+        "run_id": run_id,
+        "status": final_status,
+        **out,
+        "summary": final_summary,
+        "gate": full_gate,
+        "cases": full_records,
+    }
 
 
 def _parse_json_field(raw: Any, default: Any) -> Any:

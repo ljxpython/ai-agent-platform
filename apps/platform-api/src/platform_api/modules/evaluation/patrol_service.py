@@ -104,6 +104,10 @@ def _serialize_patrol(
         )
         if isinstance(val, (int, float)):
             last_score = float(val)
+    raw_gate = dict(row.gate_config_json or {})
+    split_filter = raw_gate.pop("split_filter", "all")
+    if split_filter not in {"all", "dev", "holdout"}:
+        split_filter = "all"
     return {
         "id": row.id,
         "name": row.name,
@@ -123,6 +127,7 @@ def _serialize_patrol(
         "judge_model_name": judge_model_name,
         "embedding_model_id": row.embedding_model_id,
         "case_keys": list(row.case_keys_json or []),
+        "split_filter": split_filter,
         "concurrency": row.concurrency,
         "repeat_k": row.repeat_k,
         "skip_incompatible": row.skip_incompatible,
@@ -131,7 +136,7 @@ def _serialize_patrol(
         "timezone": row.timezone,
         "enabled": row.enabled,
         "concurrency_policy": row.concurrency_policy,
-        "gate_config": dict(row.gate_config_json or {}),
+        "gate_config": raw_gate,
         "notify_channels": list(row.notify_channels_json or []),
         "notify_on_recovery": row.notify_on_recovery,
         "next_run_at": row.next_run_at.isoformat() if row.next_run_at else None,
@@ -328,7 +333,10 @@ def create_patrol(factory, *, project_id: str, actor_id: str, body) -> dict[str,
             timezone=body.timezone,
             enabled=body.enabled,
             concurrency_policy=body.concurrency_policy,
-            gate_config_json=body.gate_config.model_dump(mode="json"),
+            gate_config_json={
+                **body.gate_config.model_dump(mode="json"),
+                "split_filter": getattr(body, "split_filter", "all") or "all",
+            },
             notify_channels_json=list(body.notify_channels or []),
             notify_on_recovery=body.notify_on_recovery,
             next_run_at=next_run,
@@ -405,7 +413,23 @@ def update_patrol(
         if "concurrency_policy" in fields and body.concurrency_policy is not None:
             row.concurrency_policy = body.concurrency_policy
         if "gate_config" in fields and body.gate_config is not None:
-            row.gate_config_json = body.gate_config.model_dump(mode="json")
+            prev_split = (
+                (row.gate_config_json or {}).get("split_filter")
+                if isinstance(row.gate_config_json, dict)
+                else None
+            )
+            merged_gate = body.gate_config.model_dump(mode="json")
+            if prev_split in {"all", "dev", "holdout"}:
+                merged_gate["split_filter"] = prev_split
+            row.gate_config_json = merged_gate
+        if "split_filter" in fields and body.split_filter is not None:
+            merged_gate = (
+                dict(row.gate_config_json)
+                if isinstance(row.gate_config_json, dict)
+                else {}
+            )
+            merged_gate["split_filter"] = body.split_filter
+            row.gate_config_json = merged_gate
         if "notify_channels" in fields and body.notify_channels is not None:
             row.notify_channels_json = list(body.notify_channels)
         if "notify_on_recovery" in fields and body.notify_on_recovery is not None:

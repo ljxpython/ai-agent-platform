@@ -37,6 +37,10 @@ const caseFilter = ref<"all" | "regressed" | "improved" | "unchanged">("all");
 const searchText = ref("");
 const expandedCaseIds = ref<Record<string, boolean>>({});
 const sameSuiteOnly = ref(false);
+const blindMode = ref(false);
+const blindRevealed = ref(false);
+const blindSwapMap = ref<Record<string, boolean>>({});
+const blindVotes = ref<Record<string, "A" | "B" | "tie">>({});
 const chartEl = ref<HTMLElement | null>(null);
 let chart: echarts.ECharts | null = null;
 let resizeObserver: ResizeObserver | null = null;
@@ -96,9 +100,11 @@ const allDiffCases = computed(() => {
     })),
   ];
   const byTab =
-    caseFilter.value === "all"
-      ? rows
-      : rows.filter((r) => r.diffType === caseFilter.value);
+    blindMode.value && !blindRevealed.value
+      ? [...rows].sort((a, b) => a.case_key.localeCompare(b.case_key))
+      : caseFilter.value === "all"
+        ? rows
+        : rows.filter((r) => r.diffType === caseFilter.value);
   const kw = searchText.value.trim().toLowerCase();
   if (!kw) return byTab;
   return byTab.filter(
@@ -111,6 +117,10 @@ const allDiffCases = computed(() => {
 watch(
   () => props.comparison,
   (cmp) => {
+    blindMode.value = false;
+    blindRevealed.value = false;
+    blindSwapMap.value = {};
+    blindVotes.value = {};
     if (!cmp) {
       expandedCaseIds.value = {};
       return;
@@ -588,6 +598,157 @@ function maxBarWidth(val: number | null, other: number | null): string {
   const top = Math.max(val, other ?? 0, 1);
   return `${Math.max(8, Math.round((val / top) * 100))}%`;
 }
+
+const isBlindMasked = computed(() => blindMode.value && !blindRevealed.value);
+
+const blindTotalCases = computed(() => {
+  const c = props.comparison;
+  if (!c) return 0;
+  return c.regressed.length + c.improved.length + c.unchanged.length;
+});
+
+const blindVotedCount = computed(() => Object.keys(blindVotes.value).length);
+
+const blindTally = computed(() => {
+  let baselineWon = 0;
+  let candidateWon = 0;
+  let tie = 0;
+  for (const [key, vote] of Object.entries(blindVotes.value)) {
+    if (vote === "tie") {
+      tie += 1;
+      continue;
+    }
+    const swapped = Boolean(blindSwapMap.value[key]);
+    if ((vote === "A" && !swapped) || (vote === "B" && swapped)) {
+      baselineWon += 1;
+    } else {
+      candidateWon += 1;
+    }
+  }
+  return {
+    baselineWon,
+    candidateWon,
+    tie,
+    totalVoted: baselineWon + candidateWon + tie,
+  };
+});
+
+function shuffleBlindPairs() {
+  const c = props.comparison;
+  if (!c) return;
+  const map: Record<string, boolean> = {};
+  for (const item of [...c.regressed, ...c.improved, ...c.unchanged]) {
+    map[caseRowKey(item)] = Math.random() < 0.5;
+  }
+  blindSwapMap.value = map;
+  blindVotes.value = {};
+  blindRevealed.value = false;
+}
+
+function toggleBlindMode() {
+  if (!blindMode.value) {
+    blindMode.value = true;
+    activeTab.value = "cases";
+    caseFilter.value = "all";
+    shuffleBlindPairs();
+  } else {
+    blindMode.value = false;
+    blindRevealed.value = false;
+  }
+}
+
+function setBlindVote(key: string, choice: "A" | "B" | "tie") {
+  if (blindRevealed.value) return;
+  blindVotes.value = { ...blindVotes.value, [key]: choice };
+}
+
+type PkSideColumn = {
+  slot: "left" | "right";
+  blindSlot: "A" | "B";
+  role: "baseline" | "candidate";
+  headerTitle: string;
+  cardClass: string;
+  headerTextClass: string;
+  status: string | null | undefined;
+  score: number | null | undefined;
+  payload: CompareSidePayload | null | undefined;
+  targetProjectId: string;
+  uniqueCount: number;
+  uniqueLabel: "A独占" | "B独占";
+  toolDiffSide: "base" | "cand";
+};
+
+function sideColumns(item: CompareDiffCaseItem): PkSideColumn[] {
+  const c = props.comparison;
+  if (!c) return [];
+  const key = caseRowKey(item);
+  const swapped = Boolean(blindMode.value && blindSwapMap.value[key]);
+  const masked = isBlindMasked.value;
+  const baseModel = c.baseline.target_model_name || c.baseline.target_graph_id;
+  const candModel =
+    c.candidate.target_model_name || c.candidate.target_graph_id;
+
+  const baseRaw = {
+    role: "baseline" as const,
+    runSlice: c.baseline.id.slice(0, 6),
+    modelLabel: baseModel,
+    status: item.baseline_status,
+    score: item.baseline_score,
+    payload: item.baseline,
+    targetProjectId: c.baseline.target_project_id,
+    uniqueCount: item.tool_diff?.baseline_unique_tools.length ?? 0,
+    uniqueLabel: "A独占" as const,
+    toolDiffSide: "base" as const,
+  };
+  const candRaw = {
+    role: "candidate" as const,
+    runSlice: c.candidate.id.slice(0, 6),
+    modelLabel: candModel,
+    status: item.candidate_status,
+    score: item.candidate_score,
+    payload: item.candidate,
+    targetProjectId: c.candidate.target_project_id,
+    uniqueCount: item.tool_diff?.candidate_unique_tools.length ?? 0,
+    uniqueLabel: "B独占" as const,
+    toolDiffSide: "cand" as const,
+  };
+
+  const ordered = swapped ? [candRaw, baseRaw] : [baseRaw, candRaw];
+  return ordered.map((raw, idx) => {
+    const slot: "left" | "right" = idx === 0 ? "left" : "right";
+    const blindSlot: "A" | "B" = idx === 0 ? "A" : "B";
+    const headerTitle = masked
+      ? `方案 ${blindSlot} (盲评已隐藏模型)`
+      : blindMode.value
+        ? `方案 ${blindSlot} · ${raw.role === "baseline" ? "基线" : "对比"} (#${raw.runSlice} · ${raw.modelLabel}) · ${pctLabel(raw.score)}`
+        : `${raw.role === "baseline" ? "基线" : "对比"} (#${raw.runSlice}) · ${pctLabel(raw.score)}`;
+    const cardClass = masked
+      ? "border-slate-200 dark:border-dark-700 bg-slate-50/40 dark:bg-dark-800/40"
+      : raw.role === "baseline"
+        ? "border-indigo-200/80 dark:border-indigo-900/60 bg-indigo-50/20 dark:bg-indigo-950/10"
+        : "border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/20 dark:bg-emerald-950/10";
+    const headerTextClass = masked
+      ? "text-slate-700 dark:text-dark-200"
+      : raw.role === "baseline"
+        ? "text-indigo-700 dark:text-indigo-300"
+        : "text-emerald-700 dark:text-emerald-300";
+    return {
+      slot,
+      blindSlot,
+      role: raw.role,
+      headerTitle,
+      cardClass,
+      headerTextClass,
+      status: raw.status,
+      score: raw.score,
+      payload: raw.payload,
+      targetProjectId: raw.targetProjectId,
+      uniqueCount: raw.uniqueCount,
+      uniqueLabel: raw.uniqueLabel,
+      toolDiffSide: raw.toolDiffSide,
+    };
+  });
+}
 </script>
 
 <template>
@@ -608,31 +769,51 @@ function maxBarWidth(val: number | null, other: number | null): string {
               comparison.compatible ? "同冻结版本可比" : "跨版本注意口径差异"
             }}
           </StatusPill>
-          <span class="font-medium text-indigo-700 dark:text-indigo-300">
-            基线 #{{ comparison.baseline.id.slice(0, 8) }} ({{
-              comparison.baseline.target_model_name ||
-              comparison.baseline.target_graph_id
-            }})
-          </span>
-          <span class="font-bold text-gray-400">VS</span>
-          <span class="font-medium text-emerald-700 dark:text-emerald-300">
-            对比 #{{ comparison.candidate.id.slice(0, 8) }} ({{
-              comparison.candidate.target_model_name ||
-              comparison.candidate.target_graph_id
-            }})
-          </span>
-          <span class="text-rose-600 font-semibold">
-            退化: {{ comparison.counts.regressed }}
-          </span>
-          <span class="text-emerald-600 font-semibold">
-            提升: {{ comparison.counts.improved }}
-          </span>
-          <span>持平: {{ comparison.counts.unchanged }}</span>
+          <template v-if="isBlindMasked">
+            <span
+              data-testid="blind-pk-masked-status"
+              class="font-medium text-amber-700 dark:text-amber-300"
+            >
+              🕶️ 盲评进行中：已隐藏模型名称、Run
+              ID、裁判分与胜负标签（每题随机互换左右位置）
+            </span>
+          </template>
+          <template v-else>
+            <span class="font-medium text-indigo-700 dark:text-indigo-300">
+              基线 #{{ comparison.baseline.id.slice(0, 8) }} ({{
+                comparison.baseline.target_model_name ||
+                comparison.baseline.target_graph_id
+              }})
+            </span>
+            <span class="font-bold text-gray-400">VS</span>
+            <span class="font-medium text-emerald-700 dark:text-emerald-300">
+              对比 #{{ comparison.candidate.id.slice(0, 8) }} ({{
+                comparison.candidate.target_model_name ||
+                comparison.candidate.target_graph_id
+              }})
+            </span>
+            <span class="text-rose-600 font-semibold">
+              退化: {{ comparison.counts.regressed }}
+            </span>
+            <span class="text-emerald-600 font-semibold">
+              提升: {{ comparison.counts.improved }}
+            </span>
+            <span>持平: {{ comparison.counts.unchanged }}</span>
+          </template>
         </div>
 
         <div class="flex items-center gap-2">
           <BaseButton
             v-if="!isSameRunComparison"
+            size="sm"
+            data-testid="toggle-blind-pk-btn"
+            :variant="blindMode ? 'primary' : 'secondary'"
+            @click="toggleBlindMode"
+          >
+            {{ blindMode ? "退出盲评模式" : "🕶️ A/B 盲评对比" }}
+          </BaseButton>
+          <BaseButton
+            v-if="!isSameRunComparison && !isBlindMasked"
             size="sm"
             variant="primary"
             @click="
@@ -646,6 +827,7 @@ function maxBarWidth(val: number | null, other: number | null): string {
             🩺 AI 诊断分析 PK 退化
           </BaseButton>
           <BaseButton
+            v-if="!isBlindMasked"
             size="sm"
             variant="secondary"
             @click="swapBaselineAndCandidate"
@@ -656,8 +838,9 @@ function maxBarWidth(val: number | null, other: number | null): string {
         </div>
       </div>
 
-      <!-- 多模型矩阵同屏榜（选入 3～4 场时显示） -->
+      <!-- 多模型矩阵同屏榜（选入 3～4 场时显示，盲评未揭晓前隐藏防泄题） -->
       <MultiRunMatrixOverview
+        v-if="!isBlindMasked"
         :runs="matrixRuns"
         :baseline-id="comparison.baseline.id"
         :candidate-id="comparison.candidate.id"
@@ -665,9 +848,9 @@ function maxBarWidth(val: number | null, other: number | null): string {
         @set-candidate="onSelectCandidate"
       />
 
-      <!-- 工程诊断建议横幅 -->
+      <!-- 工程诊断建议横幅（盲评未揭晓前隐藏防泄题） -->
       <div
-        v-if="engineeringAdvice"
+        v-if="engineeringAdvice && !isBlindMasked"
         class="rounded-xl px-4 py-2.5 text-xs flex items-start gap-2 border"
         :class="
           engineeringAdvice.tone === 'warning'
@@ -685,6 +868,7 @@ function maxBarWidth(val: number | null, other: number | null): string {
           class="inline-flex rounded-lg border border-gray-200 dark:border-dark-700 p-0.5 text-xs bg-gray-50 dark:bg-dark-800"
         >
           <button
+            v-if="!isBlindMasked"
             type="button"
             class="px-3 py-1.5 rounded-md font-medium transition cursor-pointer"
             :class="
@@ -714,6 +898,7 @@ function maxBarWidth(val: number | null, other: number | null): string {
             }})
           </button>
           <button
+            v-if="!isBlindMasked"
             type="button"
             class="px-3 py-1.5 rounded-md font-medium transition cursor-pointer"
             :class="
@@ -728,7 +913,7 @@ function maxBarWidth(val: number | null, other: number | null): string {
         </div>
 
         <div
-          v-if="runSelectOptions.length"
+          v-if="runSelectOptions.length && !isBlindMasked"
           class="flex flex-wrap items-center gap-2 text-xs"
         >
           <label
@@ -1031,8 +1216,70 @@ function maxBarWidth(val: number | null, other: number | null): string {
 
       <!-- Tab 2: 可折叠用例胜负榜 + Agent 工具轨迹归因 + 显式裁判理由 -->
       <div v-else-if="activeTab === 'cases'" class="space-y-3 text-xs">
+        <div
+          v-if="blindMode"
+          data-testid="blind-pk-banner"
+          class="rounded-xl border px-4 py-2.5 flex flex-wrap items-center justify-between gap-2"
+          :class="
+            blindRevealed
+              ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/25'
+              : 'border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/25'
+          "
+        >
+          <div class="space-y-0.5">
+            <div class="font-semibold">
+              {{
+                blindRevealed
+                  ? "盲评结果已揭晓（已按每题随机位置还原基线与对比真实胜负）"
+                  : "成对盲评对比（已随机互换左右位置并隐去双方模型与分数）"
+              }}
+            </div>
+            <div
+              v-if="blindRevealed"
+              data-testid="blind-pk-reveal-summary"
+              class="text-[11px] text-gray-700 dark:text-dark-200"
+            >
+              基线 #{{ comparison.baseline.id.slice(0, 6) }} ({{
+                comparison.baseline.target_model_name ||
+                comparison.baseline.target_graph_id
+              }}) 胜 {{ blindTally.baselineWon }} 题 · 对比 #{{
+                comparison.candidate.id.slice(0, 6)
+              }}
+              ({{
+                comparison.candidate.target_model_name ||
+                comparison.candidate.target_graph_id
+              }}) 胜 {{ blindTally.candidateWon }} 题 · 平局
+              {{ blindTally.tie }} 题（已投 {{ blindTally.totalVoted }} /
+              {{ blindTotalCases }} 题）
+            </div>
+            <div v-else class="text-[11px] text-amber-800 dark:text-amber-200">
+              已盲评投票 {{ blindVotedCount }} / {{ blindTotalCases }}
+              题；请在每题展开区选择「方案 A 更好」「平局」或「方案 B
+              更好」，完成后点击揭晓。
+            </div>
+          </div>
+          <div class="flex items-center gap-2">
+            <BaseButton
+              size="sm"
+              variant="secondary"
+              @click="shuffleBlindPairs"
+            >
+              重新随机洗牌
+            </BaseButton>
+            <BaseButton
+              v-if="!blindRevealed"
+              size="sm"
+              variant="primary"
+              data-testid="reveal-blind-pk-btn"
+              @click="blindRevealed = true"
+            >
+              揭晓盲评结果
+            </BaseButton>
+          </div>
+        </div>
+
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex flex-wrap items-center gap-2">
+          <div v-if="!isBlindMasked" class="flex flex-wrap items-center gap-2">
             <BaseButton
               size="sm"
               :variant="caseFilter === 'all' ? 'primary' : 'secondary'"
@@ -1066,6 +1313,9 @@ function maxBarWidth(val: number | null, other: number | null): string {
               持平 ({{ comparison.counts.unchanged }})
             </BaseButton>
           </div>
+          <div v-else class="text-[11px] text-gray-500">
+            按题号正序盲评展示（已隐藏退化/提升分类）
+          </div>
 
           <div class="flex items-center gap-2">
             <div class="w-56">
@@ -1098,11 +1348,13 @@ function maxBarWidth(val: number | null, other: number | null): string {
             :data-case-diff-key="caseRowKey(item)"
             class="rounded-xl border overflow-hidden transition-colors"
             :class="
-              item.diffType === 'regressed'
-                ? 'border-rose-200 dark:border-rose-900/60 bg-rose-50/15 dark:bg-rose-950/10'
-                : item.diffType === 'improved'
-                  ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/15 dark:bg-emerald-950/10'
-                  : 'border-gray-200 dark:border-dark-700 bg-white dark:bg-dark-900'
+              isBlindMasked
+                ? 'border-gray-200 dark:border-dark-700 bg-white dark:bg-dark-900'
+                : item.diffType === 'regressed'
+                  ? 'border-rose-200 dark:border-rose-900/60 bg-rose-50/15 dark:bg-rose-950/10'
+                  : item.diffType === 'improved'
+                    ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/15 dark:bg-emerald-950/10'
+                    : 'border-gray-200 dark:border-dark-700 bg-white dark:bg-dark-900'
             "
           >
             <!-- 紧凑折叠头部（点击展开双列 Diff 与工具归因） -->
@@ -1121,6 +1373,19 @@ function maxBarWidth(val: number | null, other: number | null): string {
                   class="text-gray-400 shrink-0"
                 />
                 <StatusPill
+                  v-if="isBlindMasked"
+                  :tone="blindVotes[caseRowKey(item)] ? 'success' : 'neutral'"
+                >
+                  {{
+                    blindVotes[caseRowKey(item)]
+                      ? blindVotes[caseRowKey(item)] === "tie"
+                        ? "已盲投: 平局"
+                        : `已盲投: 方案 ${blindVotes[caseRowKey(item)]}`
+                      : "待盲评"
+                  }}
+                </StatusPill>
+                <StatusPill
+                  v-else
                   :tone="
                     item.diffType === 'regressed'
                       ? 'danger'
@@ -1149,6 +1414,7 @@ function maxBarWidth(val: number | null, other: number | null): string {
               </div>
 
               <div
+                v-if="!isBlindMasked"
                 class="flex flex-wrap items-center gap-2.5 font-mono text-[11px] shrink-0"
               >
                 <span
@@ -1189,47 +1455,43 @@ function maxBarWidth(val: number | null, other: number | null): string {
               </div>
 
               <div class="grid gap-3 md:grid-cols-2">
-                <!-- Baseline Side -->
                 <div
-                  class="rounded-lg border border-indigo-200/80 dark:border-indigo-900/60 bg-indigo-50/20 dark:bg-indigo-950/10 p-3 space-y-2.5"
+                  v-for="col in sideColumns(item)"
+                  :key="col.slot"
+                  :data-blind-slot="blindMode ? col.blindSlot : undefined"
+                  class="rounded-lg border p-3 space-y-2.5"
+                  :class="col.cardClass"
                 >
                   <div class="flex items-center justify-between gap-2">
-                    <span
-                      class="font-semibold text-indigo-700 dark:text-indigo-300"
-                    >
-                      基线 (#{{ comparison.baseline.id.slice(0, 6) }}) ·
-                      {{ pctLabel(item.baseline_score) }}
+                    <span class="font-semibold" :class="col.headerTextClass">
+                      {{ col.headerTitle }}
                     </span>
-                    <div class="flex items-center gap-1.5">
+                    <div
+                      v-if="!isBlindMasked"
+                      class="flex items-center gap-1.5"
+                    >
                       <StatusPill
                         :tone="
-                          item.baseline_status === 'completed'
-                            ? 'success'
-                            : 'danger'
+                          col.status === 'completed' ? 'success' : 'danger'
                         "
                       >
-                        {{ item.baseline_status || "缺失" }}
+                        {{ col.status || "缺失" }}
                       </StatusPill>
                       <BaseButton
                         v-if="
-                          item.baseline?.thread_id ||
-                          item.baseline?.trace_ids?.length
+                          col.payload?.thread_id ||
+                          col.payload?.trace_ids?.length
                         "
                         size="sm"
                         variant="secondary"
-                        @click="
-                          openSideTrace(
-                            item.baseline,
-                            comparison.baseline.target_project_id,
-                          )
-                        "
+                        @click="openSideTrace(col.payload, col.targetProjectId)"
                       >
                         Trace ↗
                       </BaseButton>
                     </div>
                   </div>
 
-                  <!-- Agent 工具链归因（基线侧） -->
+                  <!-- Agent 工具链归因 -->
                   <div
                     v-if="hasAnyToolActivity(item)"
                     class="space-y-1 text-[11px]"
@@ -1238,40 +1500,45 @@ function maxBarWidth(val: number | null, other: number | null): string {
                       class="flex items-center justify-between text-gray-600 dark:text-dark-300"
                     >
                       <span class="font-semibold">
-                        工具调用链 ({{
-                          item.baseline?.tool_events?.length ?? 0
-                        }}
+                        工具调用链 ({{ col.payload?.tool_events?.length ?? 0 }}
                         步)
                       </span>
                       <span
-                        v-if="item.tool_diff"
+                        v-if="item.tool_diff && !isBlindMasked"
                         class="text-[10px] text-gray-400"
                       >
-                        共有 {{ item.tool_diff.shared_tools.length }} · A独占
-                        {{ item.tool_diff.baseline_unique_tools.length }}
+                        共有 {{ item.tool_diff.shared_tools.length }} ·
+                        {{ col.uniqueLabel }} {{ col.uniqueCount }}
                       </span>
                     </div>
                     <div
                       class="flex flex-wrap gap-1 p-1.5 rounded bg-white dark:bg-dark-900 border border-gray-200/80 dark:border-dark-700"
                     >
-                      <template v-if="item.baseline?.tool_events?.length">
+                      <template v-if="col.payload?.tool_events?.length">
                         <span
-                          v-for="(ev, idx) in item.baseline.tool_events"
-                          :key="`bt-${idx}`"
+                          v-for="(ev, idx) in col.payload.tool_events"
+                          :key="`${col.slot}-t-${idx}`"
                           class="px-1.5 py-0.5 rounded border font-mono text-[10px]"
                           :class="
-                            toolPillClass(
-                              ev,
-                              item.tool_diff?.shared_tools ?? [],
-                              'base',
-                            )
+                            isBlindMasked
+                              ? 'bg-gray-50 border-gray-200 text-gray-700 dark:bg-dark-800 dark:border-dark-700 dark:text-dark-200'
+                              : toolPillClass(
+                                  ev,
+                                  item.tool_diff?.shared_tools ?? [],
+                                  col.toolDiffSide,
+                                )
                           "
                         >
-                          {{
-                            item.tool_diff?.shared_tools.includes(ev.name)
-                              ? "共有"
-                              : "A独占"
-                          }}: {{ ev.name }} [{{ ev.status }}]
+                          <template v-if="isBlindMasked">
+                            {{ ev.name }} [{{ ev.status }}]
+                          </template>
+                          <template v-else>
+                            {{
+                              item.tool_diff?.shared_tools.includes(ev.name)
+                                ? "共有"
+                                : col.uniqueLabel
+                            }}: {{ ev.name }} [{{ ev.status }}]
+                          </template>
                         </span>
                       </template>
                       <span v-else class="text-gray-400 italic px-1">
@@ -1287,20 +1554,20 @@ function maxBarWidth(val: number | null, other: number | null): string {
                     <div
                       class="p-2.5 rounded bg-white dark:bg-dark-900 border border-gray-200/80 dark:border-dark-700 whitespace-pre-wrap max-h-48 overflow-y-auto text-[11px]"
                     >
-                      {{ item.baseline?.final_answer || "（无输出正文）" }}
+                      {{ col.payload?.final_answer || "（无输出正文）" }}
                     </div>
                   </div>
 
                   <div
-                    v-if="item.baseline?.metrics?.length"
+                    v-if="!isBlindMasked && col.payload?.metrics?.length"
                     class="space-y-1 text-[11px]"
                   >
                     <div class="font-semibold text-gray-600">
                       指标打分与裁判理由:
                     </div>
                     <div
-                      v-for="m in item.baseline.metrics"
-                      :key="`b-${String(m.name)}`"
+                      v-for="m in col.payload.metrics"
+                      :key="`${col.slot}-${String(m.name)}`"
                       class="p-1.5 rounded bg-white dark:bg-dark-900 border border-gray-200/70 dark:border-dark-700 space-y-0.5"
                     >
                       <div class="flex items-center justify-between gap-2">
@@ -1326,143 +1593,58 @@ function maxBarWidth(val: number | null, other: number | null): string {
                     </div>
                   </div>
                 </div>
+              </div>
 
-                <!-- Candidate Side -->
-                <div
-                  class="rounded-lg border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/20 dark:bg-emerald-950/10 p-3 space-y-2.5"
-                >
-                  <div class="flex items-center justify-between gap-2">
-                    <span
-                      class="font-semibold text-emerald-700 dark:text-emerald-300"
-                    >
-                      对比 (#{{ comparison.candidate.id.slice(0, 6) }}) ·
-                      {{ pctLabel(item.candidate_score) }}
-                    </span>
-                    <div class="flex items-center gap-1.5">
-                      <StatusPill
-                        :tone="
-                          item.candidate_status === 'completed'
-                            ? 'success'
-                            : 'danger'
-                        "
-                      >
-                        {{ item.candidate_status || "缺失" }}
-                      </StatusPill>
-                      <BaseButton
-                        v-if="
-                          item.candidate?.thread_id ||
-                          item.candidate?.trace_ids?.length
-                        "
-                        size="sm"
-                        variant="secondary"
-                        @click="
-                          openSideTrace(
-                            item.candidate,
-                            comparison.candidate.target_project_id,
-                          )
-                        "
-                      >
-                        Trace ↗
-                      </BaseButton>
-                    </div>
-                  </div>
-
-                  <!-- Agent 工具链归因（对比侧） -->
-                  <div
-                    v-if="hasAnyToolActivity(item)"
-                    class="space-y-1 text-[11px]"
+              <!-- 盲评人工投票栏 -->
+              <div
+                v-if="blindMode"
+                :data-testid="`blind-vote-bar-${caseRowKey(item)}`"
+                class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-100 dark:border-dark-800"
+              >
+                <span class="text-[11px] text-gray-500">
+                  {{
+                    blindRevealed
+                      ? `本场真实站位：方案 A = ${blindSwapMap[caseRowKey(item)] ? "对比" : "基线"}，方案 B = ${blindSwapMap[caseRowKey(item)] ? "基线" : "对比"}`
+                      : "盲评裁决（位置已随机打乱，请凭回答与工具链路判断）："
+                  }}
+                </span>
+                <div class="flex items-center gap-2">
+                  <BaseButton
+                    size="sm"
+                    :variant="
+                      blindVotes[caseRowKey(item)] === 'A'
+                        ? 'primary'
+                        : 'secondary'
+                    "
+                    :disabled="blindRevealed"
+                    @click="setBlindVote(caseRowKey(item), 'A')"
                   >
-                    <div
-                      class="flex items-center justify-between text-gray-600 dark:text-dark-300"
-                    >
-                      <span class="font-semibold">
-                        工具调用链 ({{
-                          item.candidate?.tool_events?.length ?? 0
-                        }}
-                        步)
-                      </span>
-                      <span
-                        v-if="item.tool_diff"
-                        class="text-[10px] text-gray-400"
-                      >
-                        共有 {{ item.tool_diff.shared_tools.length }} · B独占
-                        {{ item.tool_diff.candidate_unique_tools.length }}
-                      </span>
-                    </div>
-                    <div
-                      class="flex flex-wrap gap-1 p-1.5 rounded bg-white dark:bg-dark-900 border border-gray-200/80 dark:border-dark-700"
-                    >
-                      <template v-if="item.candidate?.tool_events?.length">
-                        <span
-                          v-for="(ev, idx) in item.candidate.tool_events"
-                          :key="`ct-${idx}`"
-                          class="px-1.5 py-0.5 rounded border font-mono text-[10px]"
-                          :class="
-                            toolPillClass(
-                              ev,
-                              item.tool_diff?.shared_tools ?? [],
-                              'cand',
-                            )
-                          "
-                        >
-                          {{
-                            item.tool_diff?.shared_tools.includes(ev.name)
-                              ? "共有"
-                              : "B独占"
-                          }}: {{ ev.name }} [{{ ev.status }}]
-                        </span>
-                      </template>
-                      <span v-else class="text-gray-400 italic px-1">
-                        无工具调用
-                      </span>
-                    </div>
-                  </div>
-
-                  <div class="space-y-1">
-                    <div class="text-[11px] font-semibold text-gray-600">
-                      模型回复正文:
-                    </div>
-                    <div
-                      class="p-2.5 rounded bg-white dark:bg-dark-900 border border-gray-200/80 dark:border-dark-700 whitespace-pre-wrap max-h-48 overflow-y-auto text-[11px]"
-                    >
-                      {{ item.candidate?.final_answer || "（无输出正文）" }}
-                    </div>
-                  </div>
-
-                  <div
-                    v-if="item.candidate?.metrics?.length"
-                    class="space-y-1 text-[11px]"
+                    👈 方案 A 更好
+                  </BaseButton>
+                  <BaseButton
+                    size="sm"
+                    :variant="
+                      blindVotes[caseRowKey(item)] === 'tie'
+                        ? 'primary'
+                        : 'secondary'
+                    "
+                    :disabled="blindRevealed"
+                    @click="setBlindVote(caseRowKey(item), 'tie')"
                   >
-                    <div class="font-semibold text-gray-600">
-                      指标打分与裁判理由:
-                    </div>
-                    <div
-                      v-for="m in item.candidate.metrics"
-                      :key="`c-${String(m.name)}`"
-                      class="p-1.5 rounded bg-white dark:bg-dark-900 border border-gray-200/70 dark:border-dark-700 space-y-0.5"
-                    >
-                      <div class="flex items-center justify-between gap-2">
-                        <span class="font-mono font-semibold">
-                          [{{ m.layer }}] {{ m.name }}
-                        </span>
-                        <span
-                          class="px-1.5 py-0.5 rounded font-mono text-[10px]"
-                          :class="
-                            m.passed
-                              ? 'bg-emerald-50 text-emerald-700'
-                              : 'bg-rose-50 text-rose-700'
-                          "
-                        >
-                          {{ m.passed ? "PASS" : "FAIL" }} ({{
-                            m.score ?? "-"
-                          }})
-                        </span>
-                      </div>
-                      <p v-if="m.reason" class="text-[10px] text-gray-500">
-                        {{ m.reason }}
-                      </p>
-                    </div>
-                  </div>
+                    🤝 难分伯仲 / 平局
+                  </BaseButton>
+                  <BaseButton
+                    size="sm"
+                    :variant="
+                      blindVotes[caseRowKey(item)] === 'B'
+                        ? 'primary'
+                        : 'secondary'
+                    "
+                    :disabled="blindRevealed"
+                    @click="setBlindVote(caseRowKey(item), 'B')"
+                  >
+                    👉 方案 B 更好
+                  </BaseButton>
                 </div>
               </div>
             </div>

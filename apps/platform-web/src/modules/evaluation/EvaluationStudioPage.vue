@@ -714,6 +714,8 @@ function openMlflowDashboard() {
       :project-id="projectId"
       :suites="studio.suites.value"
       :default-suite-id="studio.activeSuite.value?.id"
+      :runs="studio.runs.value"
+      :default-run-id="studio.activeRun.value?.id"
       @close="showCalibrationLedger = false"
       @open-run="
         (runId) => {

@@ -2,7 +2,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { beforeEach, expect, it, vi } from "vitest";
 import PickSessionMaterials from "./PickSessionMaterials.vue";
 
-const http = vi.hoisted(() => ({ post: vi.fn() }));
+const http = vi.hoisted(() => ({ post: vi.fn(), get: vi.fn() }));
 vi.mock("@/services/http/client", () => ({ platformHttpClient: http }));
 const options = {
   props: { show: false, projectId: "project", agentId: "agent" },
@@ -87,5 +87,69 @@ it("clears selection and ignores responses from the previous project", async () 
   expect(http.post.mock.calls[1][2]).toMatchObject({
     headers: { "X-Project-Id": "another-project" },
   });
+  wrapper.unmount();
+});
+
+it("switches to bad case candidate recommendations and selects flagged sessions", async () => {
+  http.post.mockResolvedValueOnce(page(0, 1));
+  http.get.mockResolvedValueOnce({
+    data: {
+      project_id: "project",
+      days: 7,
+      scanned: 12,
+      total_candidates: 2,
+      notice: "已扫描近 7 天线上异常/中断业务会话（已过滤已回流项）。",
+      items: [
+        {
+          thread_id: "bad-err-1",
+          title: "工具调用崩溃会话",
+          created_at: "2026-12-04T10:00:00Z",
+          status: "error",
+          graph_id: "dearflow_agent",
+          signal_type: "thread_error",
+          signal_label: "运行报错/异常终态",
+          already_converted: false,
+          recommended_suite_type: "challenge",
+        },
+        {
+          thread_id: "bad-int-2",
+          title: "长期未审批中断会话",
+          created_at: "2026-12-04T09:00:00Z",
+          status: "interrupted",
+          graph_id: "dearflow_agent",
+          signal_type: "interrupted_pending",
+          signal_label: "审批/澄清中断挂起",
+          already_converted: false,
+          recommended_suite_type: "challenge",
+        },
+      ],
+    },
+  });
+
+  const wrapper = mount(PickSessionMaterials, options);
+  await wrapper.setProps({ show: true });
+  await flushPromises();
+
+  await wrapper.get('[data-testid="tab-bad-case-candidates"]').trigger("click");
+  await flushPromises();
+
+  expect(http.get).toHaveBeenCalledWith(
+    "/api/evaluation/studio/bad-case-candidates",
+    expect.objectContaining({
+      headers: { "X-Project-Id": "project" },
+      params: expect.objectContaining({ days: 7 }),
+    }),
+  );
+  expect(wrapper.text()).toContain("运行报错/异常终态");
+  expect(wrapper.text()).toContain("审批/澄清中断挂起");
+
+  const boxes = wrapper.findAll('input[type="checkbox"]');
+  // 第 1 个复选框是「含已回流」，后面 2 个才是候选异常会话
+  await boxes[1].setValue(true);
+  await wrapper
+    .findAll("button")
+    .find((b) => b.text().includes("使用选中的"))!
+    .trigger("click");
+  expect(wrapper.emitted("select")?.[0]).toEqual([["bad-err-1"], "project"]);
   wrapper.unmount();
 });

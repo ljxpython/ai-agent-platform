@@ -1,6 +1,6 @@
 # 出题大师（eval_copilot）防呆校验与 eval-runner 评测执行/断言根因治理
 
-> **当前状态：** 部分完成（partial）—— Phase 1（Task 1–Task 2）与 Phase 2（Task 3–Task 4）编码改造与本地自动化阶段验证已全部完成；待用户确认后同步部署 `sshmy1` 并进行真实模型重跑 Final 验收。
+> **当前状态：** 部分完成（partial）—— Phase 1–2 四端代码与阶段验证完成；2026-12-04 已获准同步部署 `sshmy1` 并升级 `sshmy2` 远端沙箱节点，完成 `DearFlow_抗干扰与工具自愈` Run `#bb59b243` **4/4（100% TSR）** 核心实测，尚余 `eval_copilot` 代码块夹具实机建题与 `eval_diagnosis` 串联对比两项核对。
 > **建议执行顺序：** 已按 **Phase 1（AI 出题大师校验 + 前端候选防吞卡片）→ Phase 2（eval-runner 断言口径 + 夹具安全通道 + 提交重试透传 + 后台记忆租约竞态修复）** 顺序完成本地开发与验证。
 
 ---

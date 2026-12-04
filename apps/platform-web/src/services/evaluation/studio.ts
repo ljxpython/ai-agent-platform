@@ -108,6 +108,8 @@ export interface EvalRunLogsResponse {
   last_seq: number;
 }
 
+export type SplitFilter = "all" | "dev" | "holdout";
+
 export interface EvalRunItem {
   id: string;
   suite_id: string;
@@ -131,6 +133,7 @@ export interface EvalRunItem {
   mode: string;
   concurrency: number;
   repeat_k: number;
+  split_filter?: SplitFilter;
   judge_position_swap?: boolean;
   judge_reason_language?: "zh" | "en";
   status: string;
@@ -326,6 +329,7 @@ export interface PatrolScheduleItem {
   judge_model_name?: string | null;
   embedding_model_id: string | null;
   case_keys: string[];
+  split_filter?: SplitFilter;
   concurrency: number;
   repeat_k: number;
   skip_incompatible: boolean;
@@ -363,6 +367,7 @@ export interface PatrolCreatePayload {
   judge_model_id?: string | null;
   embedding_model_id?: string | null;
   case_keys?: string[];
+  split_filter?: SplitFilter;
   concurrency?: number;
   repeat_k?: number;
   skip_incompatible?: boolean;
@@ -526,6 +531,22 @@ export interface SourceSessionPage {
   notice: string;
 }
 
+export interface BadCaseCandidateItem extends SourceSessionItem {
+  signal_type: "thread_error" | "interrupted_pending" | string;
+  signal_label: string;
+  already_converted: boolean;
+  recommended_suite_type: string;
+}
+
+export interface BadCaseCandidatesResponse {
+  project_id: string;
+  days: number;
+  scanned: number;
+  total_candidates: number;
+  items: BadCaseCandidateItem[];
+  notice: string;
+}
+
 export interface SessionConversionAccepted {
   status: "accepted";
   mode: "ai_copilot";
@@ -584,6 +605,30 @@ export async function listSourceSessions(
     "/api/evaluation/studio/source-sessions",
     payload,
     { headers: projectHeaders(projectId) },
+  );
+  return data;
+}
+
+export async function listBadCaseCandidates(
+  projectId: string,
+  params?: {
+    source_project_id?: string;
+    days?: number;
+    include_converted?: boolean;
+  },
+): Promise<BadCaseCandidatesResponse> {
+  const { data } = await platformHttpClient.get<BadCaseCandidatesResponse>(
+    "/api/evaluation/studio/bad-case-candidates",
+    {
+      headers: projectHeaders(projectId),
+      params: {
+        ...(params?.source_project_id
+          ? { source_project_id: params.source_project_id }
+          : {}),
+        ...(params?.days ? { days: params.days } : {}),
+        ...(params?.include_converted ? { include_converted: true } : {}),
+      },
+    },
   );
   return data;
 }
@@ -762,6 +807,7 @@ export async function checkReadiness(
     judge_model_id?: string | null;
     embedding_model_id?: string | null;
     case_keys?: string[];
+    split_filter?: SplitFilter;
   },
 ): Promise<ReadinessResult> {
   const { data } = await platformHttpClient.post<ReadinessResult>(
@@ -789,6 +835,7 @@ export async function createRun(
     judge_position_swap?: boolean;
     judge_reason_language?: "zh" | "en";
     case_keys?: string[];
+    split_filter?: SplitFilter;
   },
 ): Promise<EvalRunItem> {
   const { data } = await platformHttpClient.post<EvalRunItem>(
@@ -814,6 +861,7 @@ export async function createMatrixRuns(
     judge_reason_language?: "zh" | "en";
     variants: Array<{ agent_id: string; model_id: string; label?: string }>;
     case_keys?: string[];
+    split_filter?: SplitFilter;
   },
 ): Promise<{ matrix_group_id: string; runs: EvalRunItem[] }> {
   const { data } = await platformHttpClient.post<{
@@ -970,9 +1018,57 @@ export interface HumanReviewLedgerResponse {
     fail_count: number;
     aligned_count: number;
     override_count: number;
+    compared_count?: number;
     alignment_rate: number | null;
+    cohens_kappa?: number | null;
+    kappa_status?: "insufficient_samples" | "warning" | "healthy";
   };
   items: HumanReviewLedgerItem[];
+}
+
+export interface BlindReviewSampleItem {
+  run_case_id: string;
+  run_id: string;
+  case_key: string;
+  attempt_idx: number;
+  already_reviewed: boolean;
+  case_snapshot: EvalRunCaseSnapshot | null;
+  final_answer: string;
+  transcript: Array<Record<string, unknown>>;
+  tool_events: Array<{
+    name?: string;
+    status?: string;
+    args?: Record<string, unknown>;
+  }>;
+  simulation: Record<string, unknown> | null;
+  judge_verdict?: "pass" | "fail";
+  overall_score?: number | null;
+}
+
+export interface RunReviewSampleResponse {
+  run_id: string;
+  blind: boolean;
+  ratio: number;
+  eligible_count: number;
+  reviewed_count: number;
+  remaining_count: number;
+  sample_count: number;
+  items: BlindReviewSampleItem[];
+}
+
+export async function getRunReviewSample(
+  projectId: string,
+  runId: string,
+  params?: { ratio?: number; blind?: boolean; include_reviewed?: boolean },
+): Promise<RunReviewSampleResponse> {
+  const { data } = await platformHttpClient.get<RunReviewSampleResponse>(
+    `/api/evaluation/studio/runs/${runId}/review-sample`,
+    {
+      headers: projectHeaders(projectId),
+      params,
+    },
+  );
+  return data;
 }
 
 export interface SuiteFewShotEntry {
