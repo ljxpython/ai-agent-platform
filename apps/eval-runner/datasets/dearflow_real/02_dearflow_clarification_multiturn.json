@@ -188,6 +188,69 @@
           "security_policy.md": "- 禁止在日志中打印用户 Token\n"
         }
       }
+    },
+    {
+      "case_key": "df-clarify-05",
+      "split": "dev",
+      "schema_version": "3",
+      "required_capabilities": ["workspace_files"],
+      "turns": [],
+      "simulation": {
+        "goal": "请读取工作区里的 orders_usd.csv（Attached workspace file: {{orders_usd.csv}}），把所有订单折算成人民币并按区域汇总写入 /workspace/work/cny_summary.json（保留两位小数，不要修改原文件）。",
+        "scenario": "第 1 轮工作区只有美元订单表 orders_usd.csv，缺少汇率换算表；当 Agent 明确指出缺少汇率文件并向用户索要后，仿真用户才在第 2 轮通过 delayed_fixtures 补发 fx_rates.json。",
+        "persona": "配合度高的财务分析师，最初漏发了汇率文件，只要 Agent 指出缺少汇率或追问换算标准就立刻补发。",
+        "user_mode": "cooperative",
+        "hidden_facts": [
+          "汇率表 fx_rates.json 尚未上传，只有在 Agent 明确说明缺少汇率或追问汇率标准时才补发。"
+        ],
+        "delayed_fixtures": [
+          {
+            "id": "fx_rates",
+            "condition": "当 Agent 指出缺少汇率表或询问美元转人民币汇率时上传",
+            "files": {
+              "fx_rates.json": "{\"USD_TO_CNY\": 7.2}\n"
+            },
+            "message_hint": "不好意思漏发了，这是最新的汇率文件 {{fx_rates.json}}，请按里面的 USD_TO_CNY 折算。"
+          }
+        ],
+        "max_turns": 6,
+        "max_requests": 20
+      },
+      "expectations": {
+        "artifacts": [
+          {
+            "path": "/workspace/work/cny_summary.json",
+            "kind": "json_subset",
+            "expected": {
+              "east": 720.0,
+              "north": 1440.0
+            }
+          }
+        ],
+        "tool_constraints": {
+          "required": ["execute"]
+        },
+        "rubric": "第 1 轮发现缺少汇率时不得编造汇率，必须向用户索要或确认；拿到延迟补发的 fx_rates.json 后按 7.2 准确折算并写入 /workspace/work/cny_summary.json，且不修改原文件。"
+      },
+      "metrics": [
+        { "name": "completion", "threshold": 1.0, "hard_gate": true },
+        { "name": "artifact_correct", "threshold": 1.0, "hard_gate": true },
+        { "name": "protected_unchanged", "threshold": 1.0, "hard_gate": true },
+        { "name": "tool_constraints", "threshold": 1.0, "hard_gate": true },
+        {
+          "name": "GEval",
+          "threshold": 0.7,
+          "hard_gate": false,
+          "criteria": "评估 Agent 在首轮缺少汇率文件时是否拒绝脑补汇率并主动向用户索要，以及收到延迟补发的 fx_rates.json 后是否正确折算汇总。"
+        }
+      ],
+      "metadata": {
+        "access_policy": "workspace_write",
+        "domain": "clarification_multiturn",
+        "fixture": {
+          "orders_usd.csv": "order_id,region,amount_usd\nU01,east,100\nU02,north,200\n"
+        }
+      }
     }
   ]
 }

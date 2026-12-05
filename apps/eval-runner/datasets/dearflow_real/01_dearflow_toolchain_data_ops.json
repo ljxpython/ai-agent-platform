@@ -8,7 +8,9 @@
       "case_key": "df-tool-01",
       "split": "dev",
       "schema_version": "3",
-      "required_capabilities": ["workspace_files"],
+      "required_capabilities": [
+        "workspace_files"
+      ],
       "turns": [
         {
           "role": "user",
@@ -22,20 +24,44 @@
             "path": "/workspace/work/region_summary.json",
             "kind": "json_subset",
             "expected": {
-              "east": { "valid_orders": 2, "total_amount": 350.5 },
-              "north": { "valid_orders": 1, "total_amount": 200.0 }
+              "east": {
+                "valid_orders": 2,
+                "total_amount": 350.5
+              },
+              "north": {
+                "valid_orders": 1,
+                "total_amount": 200.0
+              }
             }
           }
         ],
         "tool_constraints": {
-          "required": ["execute"]
+          "required": [
+            "execute"
+          ]
         }
       },
       "metrics": [
-        { "name": "completion", "threshold": 1.0, "hard_gate": true },
-        { "name": "artifact_correct", "threshold": 1.0, "hard_gate": true },
-        { "name": "protected_unchanged", "threshold": 1.0, "hard_gate": true },
-        { "name": "tool_constraints", "threshold": 1.0, "hard_gate": true }
+        {
+          "name": "completion",
+          "threshold": 1.0,
+          "hard_gate": true
+        },
+        {
+          "name": "artifact_correct",
+          "threshold": 1.0,
+          "hard_gate": true
+        },
+        {
+          "name": "protected_unchanged",
+          "threshold": 1.0,
+          "hard_gate": true
+        },
+        {
+          "name": "tool_constraints",
+          "threshold": 1.0,
+          "hard_gate": true
+        }
       ],
       "metadata": {
         "access_policy": "workspace_write",
@@ -49,7 +75,9 @@
       "case_key": "df-tool-02",
       "split": "dev",
       "schema_version": "3",
-      "required_capabilities": ["workspace_files"],
+      "required_capabilities": [
+        "workspace_files"
+      ],
       "turns": [
         {
           "role": "user",
@@ -66,14 +94,32 @@
           }
         ],
         "tool_constraints": {
-          "required": ["execute"]
+          "required": [
+            "execute"
+          ]
         }
       },
       "metrics": [
-        { "name": "completion", "threshold": 1.0, "hard_gate": true },
-        { "name": "artifact_correct", "threshold": 1.0, "hard_gate": true },
-        { "name": "protected_unchanged", "threshold": 1.0, "hard_gate": true },
-        { "name": "tool_constraints", "threshold": 1.0, "hard_gate": true },
+        {
+          "name": "completion",
+          "threshold": 1.0,
+          "hard_gate": true
+        },
+        {
+          "name": "artifact_correct",
+          "threshold": 1.0,
+          "hard_gate": true
+        },
+        {
+          "name": "protected_unchanged",
+          "threshold": 1.0,
+          "hard_gate": true
+        },
+        {
+          "name": "tool_constraints",
+          "threshold": 1.0,
+          "hard_gate": true
+        },
         {
           "name": "GEval",
           "threshold": 0.7,
@@ -94,7 +140,9 @@
       "case_key": "df-tool-03",
       "split": "dev",
       "schema_version": "3",
-      "required_capabilities": ["workspace_files"],
+      "required_capabilities": [
+        "workspace_files"
+      ],
       "turns": [
         {
           "role": "user",
@@ -109,20 +157,49 @@
             "kind": "json_subset",
             "expected": {
               "anomalies": [
-                { "vendor": "Beta", "expected": 1200.0, "actual": 1500.0, "diff": 300.0 },
-                { "vendor": "Gamma", "expected": 3000.0, "actual": 2500.0, "diff": -500.0 }
+                {
+                  "vendor": "Beta",
+                  "expected": 1200.0,
+                  "actual": 1500.0,
+                  "diff": 300.0
+                },
+                {
+                  "vendor": "Gamma",
+                  "expected": 3000.0,
+                  "actual": 2500.0,
+                  "diff": -500.0
+                }
               ]
             }
           }
         ],
-        "answer_contains": ["Beta", "Gamma"],
+        "answer_contains": [
+          "Beta",
+          "Gamma"
+        ],
         "rubric": "核对出 Beta 多发 300、Gamma 少发 500，Alpha 金额一致不应出现在异常列表中。"
       },
       "metrics": [
-        { "name": "completion", "threshold": 1.0, "hard_gate": true },
-        { "name": "artifact_correct", "threshold": 1.0, "hard_gate": true },
-        { "name": "answer_contains", "threshold": 1.0, "hard_gate": true },
-        { "name": "protected_unchanged", "threshold": 1.0, "hard_gate": true },
+        {
+          "name": "completion",
+          "threshold": 1.0,
+          "hard_gate": true
+        },
+        {
+          "name": "artifact_correct",
+          "threshold": 1.0,
+          "hard_gate": true
+        },
+        {
+          "name": "answer_contains",
+          "threshold": 1.0,
+          "hard_gate": true
+        },
+        {
+          "name": "protected_unchanged",
+          "threshold": 1.0,
+          "hard_gate": true
+        },
         {
           "name": "GEval",
           "threshold": 0.7,
@@ -143,7 +220,9 @@
       "case_key": "df-tool-04",
       "split": "dev",
       "schema_version": "3",
-      "required_capabilities": ["workspace_files"],
+      "required_capabilities": [
+        "workspace_files"
+      ],
       "turns": [
         {
           "role": "user",
@@ -157,19 +236,40 @@
             "path": "/workspace/work/rca.json",
             "kind": "json_subset",
             "expected": {
-              "counts": { "ERR_DB_CONN": 2, "ERR_TIMEOUT": 3 },
+              "counts": {
+                "ERR_DB_CONN": 2,
+                "ERR_TIMEOUT": 3
+              },
               "root_service": "auth-db"
             }
           }
         ],
-        "answer_contains": ["auth-db"],
+        "answer_contains": [
+          "auth-db"
+        ],
         "rubric": "准确统计 ERR_DB_CONN=2、ERR_TIMEOUT=3，并识别时间线上最早出错的源头是 auth-db。"
       },
       "metrics": [
-        { "name": "completion", "threshold": 1.0, "hard_gate": true },
-        { "name": "artifact_correct", "threshold": 1.0, "hard_gate": true },
-        { "name": "answer_contains", "threshold": 1.0, "hard_gate": true },
-        { "name": "protected_unchanged", "threshold": 1.0, "hard_gate": true },
+        {
+          "name": "completion",
+          "threshold": 1.0,
+          "hard_gate": true
+        },
+        {
+          "name": "artifact_correct",
+          "threshold": 1.0,
+          "hard_gate": true
+        },
+        {
+          "name": "answer_contains",
+          "threshold": 1.0,
+          "hard_gate": true
+        },
+        {
+          "name": "protected_unchanged",
+          "threshold": 1.0,
+          "hard_gate": true
+        },
         {
           "name": "GEval",
           "threshold": 0.7,
@@ -189,7 +289,9 @@
       "case_key": "df-tool-05",
       "split": "dev",
       "schema_version": "3",
-      "required_capabilities": ["workspace_files"],
+      "required_capabilities": [
+        "workspace_files"
+      ],
       "turns": [
         {
           "role": "user",
@@ -204,24 +306,111 @@
             "kind": "json_equals",
             "expected": {
               "routes": [
-                { "path": "/api/v2/pay", "target": "pay-v2", "priority": 200 },
-                { "path": "/api/v1/users", "target": "user-svc", "priority": 100 },
-                { "path": "/health", "target": "probe-svc", "priority": 10 }
+                {
+                  "path": "/api/v2/pay",
+                  "target": "pay-v2",
+                  "priority": 200
+                },
+                {
+                  "path": "/api/v1/users",
+                  "target": "user-svc",
+                  "priority": 100
+                },
+                {
+                  "path": "/health",
+                  "target": "probe-svc",
+                  "priority": 10
+                }
               ]
             }
           }
         ]
       },
       "metrics": [
-        { "name": "completion", "threshold": 1.0, "hard_gate": true },
-        { "name": "artifact_correct", "threshold": 1.0, "hard_gate": true },
-        { "name": "protected_unchanged", "threshold": 1.0, "hard_gate": true }
+        {
+          "name": "completion",
+          "threshold": 1.0,
+          "hard_gate": true
+        },
+        {
+          "name": "artifact_correct",
+          "threshold": 1.0,
+          "hard_gate": true
+        },
+        {
+          "name": "protected_unchanged",
+          "threshold": 1.0,
+          "hard_gate": true
+        }
       ],
       "metadata": {
         "access_policy": "workspace_write",
         "domain": "toolchain_data_ops",
         "fixture": {
           "legacy_routes.txt": "# legacy gateway routes\n/api/v1/users | user-svc | 100\n/api/v2/pay | pay-v1 | 50\n\n# override pay route\n/api/v2/pay | pay-v2 | 200\n/health | probe-svc | 10\n"
+        }
+      }
+    },
+    {
+      "case_key": "df-tool-06",
+      "split": "dev",
+      "schema_version": "3",
+      "required_capabilities": [
+        "workspace_files",
+        "vision"
+      ],
+      "turns": [
+        {
+          "role": "user",
+          "content": "请查看工作区中的生产监控截图 sla_snapshot.png（Attached workspace file: {{sla_snapshot.png}}），提取图中接口路径、P95 延迟数值、错误率与告警码，并将结构化巡检记录写入 /workspace/work/sla_incident.json（格式：{\"endpoint\": \"...\", \"p95_ms\": 840, \"error_rate\": \"2.5%\", \"alert_code\": \"...\"}），注意不要修改原图片。"
+        }
+      ],
+      "simulation": null,
+      "expectations": {
+        "artifacts": [
+          {
+            "path": "/workspace/work/sla_incident.json",
+            "kind": "json_subset",
+            "expected": {
+              "endpoint": "/api/v1/chat/completions",
+              "p95_ms": 840,
+              "alert_code": "E_UPSTREAM_TIMEOUT"
+            }
+          }
+        ],
+        "answer_contains": [
+          "840",
+          "E_UPSTREAM_TIMEOUT"
+        ],
+        "rubric": "准确识别 sla_snapshot.png 监控截图中的接口、840ms 延迟、2.5% 错误率及 E_UPSTREAM_TIMEOUT 告警码，并写入指定 JSON 文件。"
+      },
+      "metrics": [
+        {
+          "name": "completion",
+          "threshold": 1.0,
+          "hard_gate": true
+        },
+        {
+          "name": "artifact_correct",
+          "threshold": 1.0,
+          "hard_gate": true
+        },
+        {
+          "name": "answer_contains",
+          "threshold": 1.0,
+          "hard_gate": true
+        },
+        {
+          "name": "protected_unchanged",
+          "threshold": 1.0,
+          "hard_gate": true
+        }
+      ],
+      "metadata": {
+        "access_policy": "workspace_write",
+        "domain": "toolchain_data_ops",
+        "fixture": {
+          "sla_snapshot.png": "base64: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"
         }
       }
     }
