@@ -194,3 +194,45 @@ def test_check_readiness_flags_unavailable_runtime_contract(monkeypatch):
     assert res["ready"] is False
     assert res["contract_ok"] is False
     assert "RUNTIME_EVALUATION_EVIDENCE_ENABLED=1" in (res["contract_warning"] or "")
+
+
+def test_check_readiness_supports_vision_for_dearflow(monkeypatch):
+    from uuid import UUID
+
+    project, agent, model = (str(uuid4()) for _ in range(3))
+    monkeypatch.setattr(targets, "STARTUP_MANIFEST", {"package_sha256": "platform"})
+    monkeypatch.setattr(
+        targets,
+        "configured_target",
+        lambda *_args, **_kwargs: ({"id": agent, "graph_id": "dearflow_agent"}, {}),
+    )
+    gateway = NS(
+        evaluation_capabilities=AsyncMock(
+            return_value={
+                "schema": "evaluation-runtime/v1",
+                "available": True,
+            }
+        )
+    )
+    factory = MagicMock()
+    factory.return_value.__enter__.return_value.get.return_value = None
+    res = asyncio.run(
+        targets.check_readiness(
+            gateway,
+            factory,
+            actor=NS(user_id="u1"),
+            target_project_id=project,
+            agent_id=UUID(agent),
+            model_id=UUID(model),
+            suite_cases=[
+                {
+                    "case_key": "df-tool-06",
+                    "required_capabilities": ["workspace_files", "vision"],
+                }
+            ],
+            eval_project_id=project,
+        )
+    )
+    assert res["ready"] is True
+    assert res["incompatible_cases"] == []
+    assert res["graph_features"]["vision"] is True

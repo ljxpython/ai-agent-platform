@@ -55,5 +55,6 @@ async def read_evaluation_capabilities(
             "workspace_files": bool(graph_result.get("files")),
             "clarification": bool(graph_result.get("clarification_field_types")),
             "plan_mode": bool(graph_result.get("plan_mode")),
+            "vision": bool(graph_result.get("images")),
         },
     }

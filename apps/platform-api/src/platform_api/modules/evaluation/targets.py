@@ -30,21 +30,25 @@ _DEFAULT_GRAPH_FEATURES: dict[str, dict[str, bool]] = {
         "workspace_files": True,
         "clarification": True,
         "plan_mode": True,
+        "vision": True,
     },
     "showcase_demo": {
         "workspace_files": True,
         "clarification": False,
         "plan_mode": True,
+        "vision": True,
     },
     "reference_agent": {
         "workspace_files": False,
         "clarification": False,
         "plan_mode": True,
+        "vision": False,
     },
     "workflow_demo": {
         "workspace_files": False,
         "clarification": False,
         "plan_mode": False,
+        "vision": False,
     },
 }
 
@@ -282,7 +286,12 @@ async def check_readiness(
     )
     graph_features = runtime.get("graph_features") or _DEFAULT_GRAPH_FEATURES.get(
         agent["graph_id"],
-        {"workspace_files": False, "clarification": False, "plan_mode": False},
+        {
+            "workspace_files": False,
+            "clarification": False,
+            "plan_mode": False,
+            "vision": False,
+        },
     )
 
     def _check_db():
