@@ -54,6 +54,7 @@ def test_graph_capability_exposes_evaluation_for_evaluable_graphs(monkeypatch):
             graph_id in {"dearflow_agent", "showcase_demo"}
         )
         assert features["vision"] is (graph_id in {"dearflow_agent", "showcase_demo"})
+        assert features["approval"] is (graph_id in {"dearflow_agent", "showcase_demo"})
 
     async def auth_assistant(_auth):
         return {

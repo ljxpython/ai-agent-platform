@@ -31,24 +31,28 @@ _DEFAULT_GRAPH_FEATURES: dict[str, dict[str, bool]] = {
         "clarification": True,
         "plan_mode": True,
         "vision": True,
+        "approval": True,
     },
     "showcase_demo": {
         "workspace_files": True,
         "clarification": False,
         "plan_mode": True,
         "vision": True,
+        "approval": True,
     },
     "reference_agent": {
         "workspace_files": False,
         "clarification": False,
         "plan_mode": True,
         "vision": False,
+        "approval": False,
     },
     "workflow_demo": {
         "workspace_files": False,
         "clarification": False,
         "plan_mode": False,
         "vision": False,
+        "approval": False,
     },
 }
 
@@ -291,6 +295,7 @@ async def check_readiness(
             "clarification": False,
             "plan_mode": False,
             "vision": False,
+            "approval": False,
         },
     )
 

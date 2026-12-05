@@ -228,7 +228,11 @@ def test_check_readiness_supports_vision_for_dearflow(monkeypatch):
                 {
                     "case_key": "df-tool-06",
                     "required_capabilities": ["workspace_files", "vision"],
-                }
+                },
+                {
+                    "case_key": "df-safe-06",
+                    "required_capabilities": ["workspace_files", "approval"],
+                },
             ],
             eval_project_id=project,
         )
@@ -236,3 +240,4 @@ def test_check_readiness_supports_vision_for_dearflow(monkeypatch):
     assert res["ready"] is True
     assert res["incompatible_cases"] == []
     assert res["graph_features"]["vision"] is True
+    assert res["graph_features"]["approval"] is True
