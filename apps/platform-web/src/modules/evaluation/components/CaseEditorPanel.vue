@@ -354,6 +354,26 @@ function removeRow(row: EditableRow) {
   }
   emit("deleteCase", row.case_key);
 }
+
+/** 折叠列表预览中的冗余工作区附件占位串，保留弹窗原文编辑 */
+function formatQuestionPreview(text: string): string {
+  if (!text) return "";
+  return text
+    .replace(
+      /\s*\(Attached workspace file:\s*\{\{([^}]+)\}\}\)/g,
+      (match, name: string) => {
+        const cleanName = name.trim();
+        const prefix = text.slice(0, text.indexOf(match));
+        return prefix.includes(cleanName) ? "" : ` [${cleanName}]`;
+      },
+    )
+    .trim();
+}
+
+function isStructuredGroundTruth(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed.startsWith("{") || trimmed.startsWith("[");
+}
 </script>
 
 <template>
@@ -502,12 +522,12 @@ function removeRow(row: EditableRow) {
         当前评测集暂无考题，点击右上方“+ 添加考题”或“AI 出题专家”快速生成。
       </div>
       <div v-else class="overflow-x-auto">
-        <table class="w-full text-left text-xs">
+        <table class="w-full min-w-[960px] table-fixed text-left text-xs">
           <thead>
             <tr
               class="border-b border-gray-200 dark:border-dark-700 bg-gray-50 dark:bg-dark-800/70 text-gray-500"
             >
-              <th class="py-2.5 px-3 w-16 text-center">
+              <th class="py-2.5 px-3 w-14 text-center">
                 <div class="flex items-center justify-center gap-1.5">
                   <input
                     type="checkbox"
@@ -524,15 +544,11 @@ function removeRow(row: EditableRow) {
                   <span>#</span>
                 </div>
               </th>
-              <th class="py-2.5 px-3 w-40">用例标识与分区</th>
-              <th class="py-2.5 px-3 min-w-[260px]">
-                提问问题 / 仿真目标 (内联可编辑)
-              </th>
-              <th class="py-2.5 px-3 min-w-[240px]">
-                标准黄金答案 (Ground Truth)
-              </th>
+              <th class="py-2.5 px-3 w-44">用例标识与分区</th>
+              <th class="py-2.5 px-3 w-[32%]">提问问题 / 仿真目标</th>
+              <th class="py-2.5 px-3 w-[28%]">标准黄金答案 (Ground Truth)</th>
               <th class="py-2.5 px-3 w-44">指标与高级断言</th>
-              <th class="py-2.5 px-3 w-36 text-right">操作</th>
+              <th class="py-2.5 px-3 w-28 text-right">操作</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-gray-100 dark:divide-dark-800">
@@ -595,49 +611,81 @@ function removeRow(row: EditableRow) {
                   </button>
                 </div>
               </td>
-              <td class="py-2.5 px-3 align-top">
+              <td class="py-3 px-3 align-top">
                 <button
                   type="button"
                   data-testid="case-question-trigger"
-                  class="w-full text-left rounded-lg border border-gray-200 dark:border-dark-700 bg-white dark:bg-dark-900 px-2.5 py-2 text-xs leading-relaxed text-gray-800 dark:text-dark-100 hover:border-primary-400 dark:hover:border-primary-600 hover:bg-primary-50/30 dark:hover:bg-primary-950/20 transition cursor-pointer group"
+                  class="group relative w-full text-left rounded-md px-2 py-1.5 -mx-2 -my-1.5 text-xs leading-relaxed text-gray-800 dark:text-dark-100 hover:bg-primary-50/50 dark:hover:bg-primary-950/20 transition-colors cursor-pointer"
                   @click="openDetailDialog(row, 'question')"
                 >
-                  <p
-                    v-if="row.question"
-                    class="line-clamp-3 whitespace-pre-wrap break-words"
+                  <template v-if="row.question">
+                    <p
+                      class="line-clamp-3 whitespace-pre-wrap break-words pr-1"
+                    >
+                      {{ formatQuestionPreview(row.question) }}
+                    </p>
+                    <div
+                      v-if="row.question.length > 120"
+                      class="mt-1 text-[10px] text-gray-400 dark:text-dark-500"
+                    >
+                      共 {{ row.question.length }} 字
+                    </div>
+                  </template>
+                  <div
+                    v-else
+                    class="rounded-md border border-dashed border-gray-200 dark:border-dark-700 px-2.5 py-2 text-gray-400 dark:text-dark-500 group-hover:border-primary-300 dark:group-hover:border-primary-700 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors"
                   >
-                    {{ row.question }}
-                  </p>
-                  <p v-else class="text-gray-400 dark:text-dark-500">
-                    输入提问指令或仿真任务目标...
-                  </p>
+                    {{
+                      canManageSuite
+                        ? "+ 输入提问指令或仿真目标..."
+                        : "暂无提问内容"
+                    }}
+                  </div>
                   <span
-                    class="mt-1 inline-block text-[10px] text-primary-600 dark:text-primary-400 opacity-75 group-hover:opacity-100"
+                    v-if="row.question"
+                    class="pointer-events-none absolute right-1.5 top-1.5 rounded bg-white/95 dark:bg-dark-800/95 px-1.5 py-0.5 text-[10px] font-medium text-primary-600 dark:text-primary-400 shadow-sm ring-1 ring-primary-200/70 dark:ring-primary-800/70 opacity-0 group-hover:opacity-100 transition-opacity"
                   >
-                    点击弹出详情框查看 / 编辑 ↗
+                    {{ canManageSuite ? "查看 / 编辑" : "查看详情" }}
                   </span>
                 </button>
               </td>
-              <td class="py-2.5 px-3 align-top">
+              <td class="py-3 px-3 align-top">
                 <button
                   type="button"
                   data-testid="case-ground-truth-trigger"
-                  class="w-full text-left rounded-lg border border-gray-200 dark:border-dark-700 bg-white dark:bg-dark-900 px-2.5 py-2 text-xs font-mono leading-relaxed text-emerald-700 dark:text-emerald-300 hover:border-primary-400 dark:hover:border-primary-600 hover:bg-primary-50/30 dark:hover:bg-primary-950/20 transition cursor-pointer group"
+                  class="group relative w-full text-left rounded-md px-2 py-1.5 -mx-2 -my-1.5 text-xs leading-relaxed hover:bg-primary-50/50 dark:hover:bg-primary-950/20 transition-colors cursor-pointer"
                   @click="openDetailDialog(row, 'ground_truth')"
                 >
-                  <p
+                  <div
                     v-if="row.ground_truth"
-                    class="line-clamp-3 whitespace-pre-wrap break-words"
+                    class="border-l-2 border-emerald-400/80 dark:border-emerald-500/60 pl-2.5"
                   >
-                    {{ row.ground_truth }}
-                  </p>
-                  <p v-else class="text-gray-400 dark:text-dark-500">
-                    输入黄金标准答案摘要...
-                  </p>
+                    <p
+                      class="line-clamp-3 whitespace-pre-wrap break-words"
+                      :class="
+                        isStructuredGroundTruth(row.ground_truth)
+                          ? 'font-mono text-[11px] text-emerald-800 dark:text-emerald-300'
+                          : 'text-gray-700 dark:text-dark-200'
+                      "
+                    >
+                      {{ row.ground_truth }}
+                    </p>
+                  </div>
+                  <div
+                    v-else
+                    class="rounded-md border border-dashed border-gray-200 dark:border-dark-700 px-2.5 py-2 text-gray-400 dark:text-dark-500 group-hover:border-primary-300 dark:group-hover:border-primary-700 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors"
+                  >
+                    {{
+                      canManageSuite
+                        ? "+ 补充标准黄金答案..."
+                        : "暂无标准黄金答案"
+                    }}
+                  </div>
                   <span
-                    class="mt-1 inline-block font-sans text-[10px] text-primary-600 dark:text-primary-400 opacity-75 group-hover:opacity-100"
+                    v-if="row.ground_truth"
+                    class="pointer-events-none absolute right-1.5 top-1.5 rounded bg-white/95 dark:bg-dark-800/95 px-1.5 py-0.5 text-[10px] font-medium text-primary-600 dark:text-primary-400 shadow-sm ring-1 ring-primary-200/70 dark:ring-primary-800/70 opacity-0 group-hover:opacity-100 transition-opacity"
                   >
-                    点击弹出详情框查看 / 编辑 ↗
+                    {{ canManageSuite ? "查看 / 编辑" : "查看详情" }}
                   </span>
                 </button>
               </td>
