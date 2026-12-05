@@ -43,6 +43,7 @@ import {
   type ChatThreadStatusFilter,
 } from "../thread-list-view-model";
 import { formatThreadTime } from "@/utils/threads";
+import { resolveThreadDisplayTitle } from "@/utils/thread-title";
 import { useChatSessionStore } from "../stores/useChatSessionStore";
 import {
   useChatSessionPool,
@@ -174,7 +175,7 @@ const threadListView = computed(() =>
   buildChatThreadListView({
     items: threads.value.map((thread) => ({
       id: thread.thread_id,
-      title: String(thread.metadata?.title || "未命名对话"),
+      title: resolveThreadDisplayTitle(thread.metadata),
       preview: String(thread.metadata?.preview || ""),
       updatedAt: thread.updated_at,
       time: formatThreadTime(thread.updated_at),

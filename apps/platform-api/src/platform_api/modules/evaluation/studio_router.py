@@ -942,17 +942,39 @@ def get_run(
 
 
 @router.delete("/studio/runs/{run_id}")
-def delete_run(
+async def delete_run(
     request: Request,
     run_id: UUID,
     actor: ActorContext = Depends(get_actor_context),
 ) -> dict[str, Any]:
     pid = _authorize_project(request, actor, PermissionCode.PROJECT_EVALUATION_MANAGE)
-    return studio_service.delete_run(
+    result = await run_in_threadpool(
+        studio_service.delete_run,
         request.app.state.db_session_factory,
         project_id=pid,
         run_id=str(run_id),
     )
+    target_pid = str(result.pop("target_project_id", "") or pid)
+    thread_ids = result.pop("thread_ids", None) or []
+    if thread_ids:
+        target_actor = await run_in_threadpool(
+            load_user_actor,
+            session_factory=request.app.state.db_session_factory,
+            user_id=actor.user_id,
+            project_id=target_pid,
+        )
+        if target_actor is not None:
+            gateway = build_runtime_gateway_service(request, target_actor, target_pid)
+            for tid in thread_ids:
+                try:
+                    await gateway.delete_thread(
+                        actor=target_actor,
+                        project_id=target_pid,
+                        thread_id=str(tid),
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+    return result
 
 
 @router.get("/studio/runs/{run_id}/logs")
@@ -2538,6 +2560,45 @@ def _decode_fixture_payload(name: str, raw_content: Any) -> tuple[bytes, str, bo
     return data, _fixture_content_type(name, is_binary=False), False
 
 
+def _build_eval_thread_title(
+    run_info: dict[str, Any], *, case_key: str | None = None
+) -> str:
+    prefix = "巡检" if run_info.get("trigger_type") == "patrol" else "评测"
+    suite_name = str(run_info.get("suite_name") or "").strip()
+    key = str(case_key or "").strip()
+    if suite_name and key:
+        return f"[{prefix}] {suite_name} · {key}"
+    if suite_name:
+        return f"[{prefix}] {suite_name}"
+    if key:
+        return f"[{prefix}] {key}"
+    return f"[{prefix}] {str(run_info.get('id') or '')[:8]}"
+
+
+async def _create_eval_thread(
+    gateway: Any,
+    *,
+    actor: ActorContext,
+    project_id: str,
+    run_info: dict[str, Any],
+    run_id: str,
+    case_key: str | None = None,
+) -> str:
+    created = await gateway.create_thread(
+        actor=actor,
+        project_id=project_id,
+        payload={
+            "graph_id": run_info["target_graph_id"],
+            "metadata": {
+                "graph_id": run_info["target_graph_id"],
+                "eval_run_id": run_id,
+                "title": _build_eval_thread_title(run_info, case_key=case_key),
+            },
+        },
+    )
+    return str(created["thread_id"])
+
+
 @router.post("/internal/execute-turn")
 async def internal_execute_turn(request: Request) -> Any:
     raw = await request.body()
@@ -2548,6 +2609,7 @@ async def internal_execute_turn(request: Request) -> Any:
     command = payload.get("command")
     context_overrides = payload.get("context")
     thread_id = payload.get("thread_id")
+    case_key = payload.get("case_key")
     idem_key = str(payload.get("idempotency_key") or f"eval:{run_id}:{uuid4()}")
     if not run_id or (not content and command is None):
         raise BadRequestError(
@@ -2559,18 +2621,14 @@ async def internal_execute_turn(request: Request) -> Any:
     )
     resolved_thread_id = str(thread_id) if thread_id else ""
     if not resolved_thread_id:
-        created = await gateway.create_thread(
+        resolved_thread_id = await _create_eval_thread(
+            gateway,
             actor=actor,
             project_id=target_pid,
-            payload={
-                "graph_id": run_info["target_graph_id"],
-                "metadata": {
-                    "graph_id": run_info["target_graph_id"],
-                    "eval_run_id": run_id,
-                },
-            },
+            run_info=run_info,
+            run_id=run_id,
+            case_key=str(case_key) if case_key else None,
         )
-        resolved_thread_id = str(created["thread_id"])
     ctx: dict[str, Any] = {"model_id": str(run_info["target_model_id"])}
     if isinstance(context_overrides, dict):
         ctx.update(context_overrides)
@@ -2645,6 +2703,7 @@ async def internal_thread_setup(request: Request) -> dict[str, Any]:
     payload = json.loads(raw or b"{}")
     run_id = str(payload.get("run_id") or "")
     thread_id = payload.get("thread_id")
+    case_key = payload.get("case_key")
     fixtures = payload.get("fixtures") or {}
     ensure_workspace = bool(payload.get("ensure_workspace", False))
     if not run_id:
@@ -2654,18 +2713,14 @@ async def internal_thread_setup(request: Request) -> dict[str, Any]:
     )
     resolved_thread_id = str(thread_id) if thread_id else ""
     if not resolved_thread_id:
-        created = await gateway.create_thread(
+        resolved_thread_id = await _create_eval_thread(
+            gateway,
             actor=actor,
             project_id=target_pid,
-            payload={
-                "graph_id": run_info["target_graph_id"],
-                "metadata": {
-                    "graph_id": run_info["target_graph_id"],
-                    "eval_run_id": run_id,
-                },
-            },
+            run_info=run_info,
+            run_id=run_id,
+            case_key=str(case_key) if case_key else None,
         )
-        resolved_thread_id = str(created["thread_id"])
     upload_map = dict(fixtures) if isinstance(fixtures, dict) else {}
     if not upload_map and ensure_workspace:
         upload_map["evaluation-workspace.txt"] = "Synthetic evaluation workspace.\n"

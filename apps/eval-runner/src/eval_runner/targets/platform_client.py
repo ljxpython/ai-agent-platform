@@ -229,6 +229,7 @@ class InternalExecutionClient:
         command: dict[str, Any] | None = None,
         context_overrides: dict[str, Any] | None = None,
         idempotency_key: str | None = None,
+        case_key: str | None = None,
     ) -> tuple[str | None, SseProbeResult]:
         effective_idem = idempotency_key or f"eval:{run_id}:{uuid4()}"
         payload_dict: dict[str, Any] = {
@@ -243,6 +244,8 @@ class InternalExecutionClient:
             payload_dict["command"] = command
         if context_overrides:
             payload_dict["context"] = context_overrides
+        if case_key:
+            payload_dict["case_key"] = case_key
         body = json.dumps(
             payload_dict,
             ensure_ascii=False,
@@ -355,12 +358,14 @@ class InternalExecutionClient:
         thread_id: str | None = None,
         fixtures: dict[str, str] | None = None,
         ensure_workspace: bool = False,
+        case_key: str | None = None,
     ) -> dict[str, Any] | None:
         return self._post_internal_json(
             "thread-setup",
             {
                 "run_id": run_id,
                 **({"thread_id": thread_id} if thread_id else {}),
+                **({"case_key": case_key} if case_key else {}),
                 "fixtures": fixtures or {},
                 "ensure_workspace": ensure_workspace,
             },

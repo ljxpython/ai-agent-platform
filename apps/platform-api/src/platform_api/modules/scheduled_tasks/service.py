@@ -297,6 +297,11 @@ class ScheduledTasksService:
                 "scheduled_owner": self._owner(actor),
                 "scheduled_tenant": self.tenant_id,
                 "task_spec": spec.model_dump(mode="json"),
+                **(
+                    {"title": f"[定时] {spec.title.strip()}"}
+                    if spec.thread_mode == "fresh" and spec.title and spec.title.strip()
+                    else {}
+                ),
             },
         )
         return payload

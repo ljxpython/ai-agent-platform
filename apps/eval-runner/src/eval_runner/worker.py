@@ -149,6 +149,7 @@ def build_platform_executors(
                 run_id=run_id,
                 fixtures=initial_fixtures,
                 ensure_workspace=needs_workspace and not initial_fixtures,
+                case_key=case.case_key,
             )
             if not isinstance(setup_res, dict) or setup_res.get("error"):
                 err_msg = (
@@ -209,6 +210,7 @@ def build_platform_executors(
                 content=resolved_prompt,
                 thread_id=thread_id,
                 context_overrides=plan_context or None,
+                case_key=case.case_key,
             )
             if probe.run_id:
                 trace_ids.append(probe.run_id)

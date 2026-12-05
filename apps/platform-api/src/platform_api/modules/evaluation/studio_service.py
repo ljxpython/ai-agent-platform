@@ -776,7 +776,10 @@ def get_run_execution_target(factory, *, run_id: str) -> dict[str, Any]:
             raise NotFoundError(
                 code="eval_run_not_found", message="评测运行记录不存在。"
             )
-        return _serialize_run(run)
+        data = _serialize_run(run)
+        suite = session.get(EvalSuite, run.suite_id)
+        data["suite_name"] = suite.name if suite else ""
+        return data
 
 
 def _build_case_snapshot(case_def: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -962,6 +965,14 @@ def delete_run(factory, *, project_id: str, run_id: str) -> dict[str, Any]:
         ).all()
         for p in patrols:
             p.last_run_id = None
+        case_rows = session.scalars(
+            select(EvalRunCase.thread_id).where(
+                EvalRunCase.run_id == run_id,
+                EvalRunCase.thread_id.is_not(None),
+            )
+        ).all()
+        thread_ids = list(dict.fromkeys(str(tid) for tid in case_rows if tid))
+        target_project_id = str(run.target_project_id)
         case_ids_subq = select(EvalRunCase.id).where(EvalRunCase.run_id == run_id)
         session.execute(
             delete(EvalHumanReview).where(
@@ -972,7 +983,12 @@ def delete_run(factory, *, project_id: str, run_id: str) -> dict[str, Any]:
         session.execute(delete(EvalRunLog).where(EvalRunLog.run_id == run_id))
         session.delete(run)
         session.flush()
-        return {"deleted": True, "run_id": run_id}
+        return {
+            "deleted": True,
+            "run_id": run_id,
+            "target_project_id": target_project_id,
+            "thread_ids": thread_ids,
+        }
 
 
 def get_run_logs(

@@ -19,6 +19,7 @@ import {
   type ChatThread,
 } from "@/services/threads/session.service";
 import { formatDateTime } from "@/utils/format";
+import { resolveThreadDisplayTitle } from "@/utils/thread-title";
 
 const { activeProjectId, activeProject, activeProjects } =
   useWorkspaceProjectContext();
@@ -309,7 +310,7 @@ onScopeDispose(() => {
               <p
                 class="truncate font-medium text-gray-900 dark:text-white group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors"
               >
-                {{ thread.metadata?.title || "未命名对话" }}
+                {{ resolveThreadDisplayTitle(thread.metadata) }}
               </p>
               <div
                 class="mt-1 flex items-center gap-2 text-xs text-gray-400 dark:text-dark-400"
