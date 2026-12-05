@@ -238,6 +238,56 @@ def test_copilot_validates_answer_contains_metadata_fixture_and_conflicts():
     assert "/workspace/uploads/" in warnings_joined
 
 
+def test_copilot_validate_case_draft_schema_and_relative_date_warnings():
+    from runtime_service.services.eval_copilot.schemas import validate_case_draft
+
+    # 缺少 JSON 顶层字段说明 + 含相对时间词“上个月” + “保留两位小数”
+    warned = validate_case_draft(
+        {
+            "case_key": "df-clarify-warn",
+            "simulation": {
+                "goal": "请找出上个月订单汇总写入 /workspace/work/summary.json（保留两位小数）。",
+            },
+            "expectations": {
+                "artifacts": [
+                    {
+                        "path": "/workspace/work/summary.json",
+                        "kind": "json_subset",
+                        "expected": {"east": 720.0, "north": 1440.0},
+                    }
+                ]
+            },
+            "metrics": ["completion", "artifact_correct", "ConversationalGEval"],
+        }
+    )
+    assert warned["valid"] is True
+    w_joined = " ".join(warned.get("warnings") or [])
+    assert "未显式提及这些字段名" in w_joined
+    assert "保留两位小数" in w_joined
+    assert "相对时间词" in w_joined
+
+    # 已显式说明字段名且使用绝对时间/无相对时间词时，不触发上述警告
+    clean = validate_case_draft(
+        {
+            "case_key": "df-clarify-clean",
+            "simulation": {
+                "goal": '请找出 2026-09 订单汇总写入 /workspace/work/summary.json（格式 {"east": 720.0, "north": 1440.0}）。',
+            },
+            "expectations": {
+                "artifacts": [
+                    {
+                        "path": "/workspace/work/summary.json",
+                        "kind": "json_subset",
+                        "expected": {"east": 720.0, "north": 1440.0},
+                    }
+                ]
+            },
+            "metrics": ["completion", "artifact_correct", "ConversationalGEval"],
+        }
+    )
+    assert clean == {"valid": True, "errors": []}
+
+
 def test_copilot_session_to_case_skill_and_snapshot_tool(monkeypatch):
     from types import SimpleNamespace as NS
 

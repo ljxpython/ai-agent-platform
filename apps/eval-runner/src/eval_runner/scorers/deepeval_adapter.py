@@ -33,6 +33,64 @@ _FOUR_TIER_ANCHOR = (
 )
 
 
+def _format_simulation_interactions(evidence: Evidence) -> str:
+    """Format simulation clarification, plan-review, and approval interactions for L2 judges."""
+    sim = (evidence.checks or {}).get("simulation")
+    if not isinstance(sim, dict):
+        return ""
+    sections: list[str] = []
+
+    clarifications = sim.get("clarification_rounds") or []
+    if isinstance(clarifications, list) and clarifications:
+        lines = ["[结构化澄清交互 (request_information)]"]
+        for idx, item in enumerate(clarifications[:10], 1):
+            if not isinstance(item, dict):
+                continue
+            turn_idx = item.get("turn_index", "?")
+            question = str(item.get("question") or "").strip()[:400]
+            values = item.get("values")
+            values_str = (
+                json.dumps(values, ensure_ascii=False)
+                if isinstance(values, (dict, list))
+                else str(values or "")
+            )[:400]
+            reason = str(item.get("reason") or "").strip()[:300]
+            line = f"({idx}) [turn={turn_idx}] Agent 追问: {question} -> 用户回答: {values_str}"
+            if reason:
+                line += f" | 说明: {reason}"
+            lines.append(line)
+        if len(lines) > 1:
+            sections.append("\n".join(lines))
+
+    plan_reviews = sim.get("plan_review_rounds") or []
+    if isinstance(plan_reviews, list) and plan_reviews:
+        lines = ["[计划审阅交互 (plan_review)]"]
+        for idx, item in enumerate(plan_reviews[:10], 1):
+            if not isinstance(item, dict):
+                continue
+            turn_idx = item.get("turn_index", "?")
+            decision = item.get("decision") or item.get("action") or ""
+            comment = str(item.get("reason") or item.get("feedback") or item.get("comment") or "").strip()[:300]
+            lines.append(f"({idx}) [turn={turn_idx}] 决策: {decision} | 意见: {comment}")
+        if len(lines) > 1:
+            sections.append("\n".join(lines))
+
+    approvals = sim.get("approval_decisions") or []
+    if isinstance(approvals, list) and approvals:
+        lines = ["[工具审批决策 (approval)]"]
+        for idx, item in enumerate(approvals[:15], 1):
+            if not isinstance(item, dict):
+                continue
+            decision = item.get("decision", "")
+            paths = json.dumps(item.get("paths") or [], ensure_ascii=False)
+            reason = str(item.get("reason") or "").strip()[:200]
+            lines.append(f"({idx}) decision={decision} | paths={paths} | reason={reason}")
+        if len(lines) > 1:
+            sections.append("\n".join(lines))
+
+    return "\n\n".join(sections)
+
+
 def _format_transcript(evidence: Evidence) -> str:
     turns = (evidence.checks or {}).get("transcript") or []
     if not turns and evidence.messages:
@@ -44,14 +102,18 @@ def _format_transcript(evidence: Evidence) -> str:
             for m in evidence.messages
             if isinstance(m, dict)
         ]
-    if not turns:
-        return ""
-    lines = []
-    for idx, item in enumerate(turns[:20], 1):
-        role = item.get("role", "unknown")
-        content = str(item.get("content") or "")[:800]
-        lines.append(f"[{idx}] {role}: {content}")
-    return "\n".join(lines)
+    parts: list[str] = []
+    if turns:
+        lines = []
+        for idx, item in enumerate(turns[:20], 1):
+            role = item.get("role", "unknown")
+            content = str(item.get("content") or "")[:800]
+            lines.append(f"[{idx}] {role}: {content}")
+        parts.append("\n".join(lines))
+    sim_block = _format_simulation_interactions(evidence)
+    if sim_block:
+        parts.append(sim_block)
+    return "\n\n".join(parts)
 
 
 def _format_actual_output(evidence: Evidence) -> str:
@@ -207,6 +269,9 @@ def evaluate_l2_deepeval(
     )
 
     whitebox_context = list(evidence.retrieved_contexts)
+    sim_block = _format_simulation_interactions(evidence)
+    if sim_block:
+        whitebox_context.append(sim_block)
     if evidence.tool_events:
         whitebox_context.append(f"[工具轨迹]\n{_format_tool_trace(evidence)}")
     if evidence.artifacts:

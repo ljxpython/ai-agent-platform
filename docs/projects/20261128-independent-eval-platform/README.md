@@ -1,7 +1,7 @@
 # 独立评测中台迁移与平台原生化改造方案
 
-> 启动日期：2026-11-28｜当前状态：**部分完成（partial：专题 01–14 核心能力均已交付；新增[专题 16](16-expert-stop-session-trace-and-group-diagnosis.md)「专家对话停止生成、MLflow 整会话 Trace 跳转与打擂整组 AI 诊断」已规划待确认实施，其余剩余 `PlanReview` 实景补跑及白皮书对齐缺口见[专题 06 第 6 节](06-metric-reliability-and-migration-gap-audit.md#6-对照白皮书的裁判防偏见机制与后续演进缺口2026-11-29-盘点)）**
-> 文档模式：多专题方案（按业务架构、代码迁移、并发引擎、指标体系、前端与验证、二阶段审计、三阶段出题专家、四阶段指定用例打擂、五阶段任务大厅优化、六阶段定时巡检、七阶段 AI 诊断分析师、L2 防偏见、GAIA 基准接入、对话转评测 Case 迁移及专家停止/整会话 Trace/整组诊断拆分为多篇专题，不另建全局 `plan.md` / `tasks.md` / `verification.md`）。
+> 启动日期：2026-11-28｜当前状态：**部分完成（partial：专题 01–14、16–17 核心能力均已交付；新增[专题 18](18-eval-copilot-anti-pitfall-and-dataset-validation.md)「出题专家（Eval Copilot）防坑规范升级与写库前静态校验」已完成 `df-clarify-05` 纠偏与 `v4` 发布，Skill 补齐与 `validate_case_draft` 静态校验待实施；其余剩余 `PlanReview` 实景补跑及白皮书对齐缺口见[专题 06 第 6 节](06-metric-reliability-and-migration-gap-audit.md#6-对照白皮书的裁判防偏见机制与后续演进缺口2026-11-29-盘点)）**
+> 文档模式：多专题方案（按业务架构、代码迁移、并发引擎、指标体系、前端与验证、二阶段审计、三阶段出题专家、四阶段指定用例打擂、五阶段任务大厅优化、六阶段定时巡检、七阶段 AI 诊断分析师、L2 防偏见、GAIA 基准接入、对话转评测 Case 迁移、专家停止/整会话 Trace/整组诊断、L2 裁判交互上下文修复及出题专家防坑校验拆分为多篇专题，不另建全局 `plan.md` / `tasks.md` / `verification.md`）。
 
 ## 1. 业务背景与要解决的问题
 
@@ -58,6 +58,9 @@
 | **14** | [线上对话转评测 Case 能力迁移与全栈闭环方案](14-session-to-case-migration.md) | 复用 `snapshot()` 与 `privacy.py` 脱敏采集，迁移 `../mlflow-eval-platform` 会话转 Case 规则进 `eval_copilot` Skill，打通中台原生选会话、新建/追加题库、后台 AI 提炼站内信直达及聊天入口统一切换（Task 14.1–14.4） | **已完成（done：三端编码、后端 66+5 与前端 55 项单测/类型/构建及隔离栈真实 `/browser` 端到端均通过并留存 3 张截图，未部署生产）** | `platform-api`、`runtime-service`、`platform-web` |
 | **15** | [多轮仿真、裁判评分与指标口径 FAQ](15-simulation-judge-metrics-faq.md) | 汇总动态多轮仿真、裁判指标及评分口径常见问题与说明 | **已留档（done）** | `docs` |
 | **16** | [专家对话停止生成、MLflow 整会话 Trace 跳转与打擂整组 AI 诊断](16-expert-stop-session-trace-and-group-diagnosis.md) | 补齐出题/诊断专家流式停止取消接口与前端中断、打擂大厅 `MLflow Trace ↗` 优先跳转 `view: "sessions"` 整会话全景、打擂整组多评测集 AI 诊断与单 Case/单 Run/整组三档上下文严格隔离（Task 16.1–16.3） | **已完成（done：2026-12-04 修复异步弹窗拦截并部署 `sshmy1` 完成 `/browser` 真实交互复验）** | `platform-api`、`runtime-service`、`platform-web` |
+| **17** | [L2 裁判交互上下文补全与澄清类题库评分对齐](17-l2-judge-context-and-clarification-scoring-fix.md) | 修复 `deepeval_adapter.py` 缺失 `clarification_rounds` / `plan_review_rounds` / `approval_decisions` 导致 L2 裁判误判问题、消除 `df-clarify-01` 相对时间歧义及对齐 `clarification_requested` L1 口径（Task 17.1–17.3） | **已完成（done：2026-12-05 部署 `sshmy1`、发布 `v3` 并完成 `#03c10f5d` 复验）** | `apps/eval-runner` |
+| **18** | [出题专家（Eval Copilot）防坑规范升级与写库前静态校验](18-eval-copilot-anti-pitfall-and-dataset-validation.md) | 纠偏 `df-clarify-05` 并发布 `v4`/`v5`；在 `eval_copilot` Skill 与 `validate_case_draft` 中补齐“JSON Schema 显式说明及防泄题示例”“`execute` 仅用于跑命令场景”“禁止相对时间词”及 `clarification_requested` 边界校验（Task 18.1–18.3） | **已完成（done：2026-12-05 已部署 `sshmy1` 并完成 `v5` `#0aab865d` 复验）** | `apps/runtime-service`、`apps/eval-runner` |
+| **19** | [评测驱动 Agent 优化实战复盘（`DearFlow_模糊澄清与多轮博弈`）](19-eval-driven-agent-optimization-case-study.md) | 基于连续 6 场真实打擂（`#4cee67ac` → `#954f9ffa`）的数据，沉淀“先清裁判/题库噪声 → 定位 Agent 缺陷 → 优化后量化对比”的闭环实践与 5/5（99.1%）收口证据 | **已留档（done：2026-12-05）** | `docs`、`runtime-service` |
 
 ---
 

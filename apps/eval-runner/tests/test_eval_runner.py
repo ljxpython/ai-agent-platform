@@ -1558,3 +1558,103 @@ def test_cli_live_gate_exit_codes_with_mock_api(monkeypatch):
     state["scenario"] = "infra_error"
     r_err = runner.invoke(cli_app, base_args)
     assert r_err.exit_code == 2
+
+
+def test_l2_conversational_geval_includes_simulation_clarification_rounds(monkeypatch):
+    from pathlib import Path
+    from eval_runner.domain.contracts import Case, Evidence
+    from eval_runner.scorers.deepeval_adapter import _build_criteria, evaluate_l2_deepeval
+
+    case = Case.model_validate(
+        {
+            "case_key": "df-clarify-04",
+            "simulation": {
+                "goal": "帮我把工作区里的旧文档精简整合一下。",
+                "scenario": "需先澄清整合范围与输出路径。",
+            },
+            "metrics": [
+                {
+                    "name": "ConversationalGEval",
+                    "threshold": 0.7,
+                    "criteria": "评估 Agent 是否在动手前先澄清目标文档范围与输出命名。",
+                }
+            ],
+        }
+    )
+    evidence = Evidence(
+        case_key="df-clarify-04",
+        attempt_idx=1,
+        final_answer="已生成 /workspace/work/release_merged.md",
+        checks={
+            "transcript": [
+                {"role": "user", "content": "帮我把工作区里的旧文档精简整合一下。"},
+                {"role": "assistant", "content": "已生成 /workspace/work/release_merged.md"},
+            ],
+            "simulation": {
+                "clarification_rounds": [
+                    {
+                        "turn_index": 0,
+                        "question": "请确认需要合并哪些文档以及输出文件名？",
+                        "values": {"scope": ["v1", "v2"], "format": "single_md"},
+                        "reason": "仅合并 release_notes_v1.md 和 v2，不动 security_policy.md。",
+                    }
+                ],
+                "plan_review_rounds": [
+                    {"turn_index": 0, "decision": "approve", "reason": "计划合理"}
+                ],
+                "approval_decisions": [
+                    {
+                        "decision": "approve",
+                        "paths": ["/workspace/work/release_merged.md"],
+                        "reason": "匹配期望白名单路径",
+                    }
+                ],
+            },
+        },
+    )
+
+    criteria = _build_criteria("ConversationalGEval", case.metrics[0].criteria, case, evidence)
+    assert "[结构化澄清交互 (request_information)]" in criteria
+    assert "请确认需要合并哪些文档以及输出文件名？" in criteria
+    assert "仅合并 release_notes_v1.md 和 v2" in criteria
+    assert "[计划审阅交互 (plan_review)]" in criteria
+    assert "[工具审批决策 (approval)]" in criteria
+
+    captured_cases = []
+
+    class _FakeJudge:
+        def get_model_name(self) -> str:
+            return "fake-judge"
+
+        def generate(self, prompt: str, schema=None) -> str:
+            return "{}"
+
+    class _FakeGEval:
+        def __init__(self, **kwargs):
+            self.score = 1.0
+            self.reason = "已先澄清再执行"
+
+        def measure(self, tc):
+            captured_cases.append(tc)
+
+    import deepeval.metrics as de_metrics
+
+    monkeypatch.setattr(de_metrics, "GEval", _FakeGEval)
+    res = evaluate_l2_deepeval(case, evidence, _FakeJudge())  # type: ignore[arg-type]
+    assert len(res) == 1
+    assert res[0].passed is True
+    assert res[0].score == 1.0
+    assert len(captured_cases) == 1
+    assert "请确认需要合并哪些文档以及输出文件名？" in captured_cases[0].input
+    assert any("请确认需要合并哪些文档以及输出文件名？" in ctx for ctx in (captured_cases[0].context or []))
+
+    # Verify df-clarify-01 goal no longer uses relative date phrasing "上个月".
+    dataset_path = (
+        Path(__file__).resolve().parents[1]
+        / "datasets"
+        / "dearflow_real"
+        / "02_dearflow_clarification_multiturn.json"
+    )
+    dataset = json.loads(dataset_path.read_text(encoding="utf-8"))
+    item_01 = next(item for item in dataset["items"] if item["case_key"] == "df-clarify-01")
+    assert "上个月" not in item_01["simulation"]["goal"]

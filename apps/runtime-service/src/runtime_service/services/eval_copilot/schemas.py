@@ -66,6 +66,10 @@ _REGEX_SYNTAX_RE = re.compile(
     r"\[[^\]]*\]|\\[dDwWsSbB]|\\[.+*?()|[\]{}^$]|(?:\]|\))[?*+{]|(?<![\s])[|](?![\s])|^\^|\$$"
 )
 _COMMA_NUMBER_RE = re.compile(r"\b\d{1,3}(?:,\d{3})+\b")
+_RELATIVE_DATE_RE = re.compile(
+    r"(上个月|上月|上周|上星期|昨天|前天|今天|本周|本月|今年|去年)"
+)
+_ANCHOR_DATE_RE = re.compile(r"(20\d{2}[-/年]\d{1,2}|基准日期|当前日期为)")
 
 
 def _collect_declared_fixtures(
@@ -347,6 +351,39 @@ def validate_case_draft(
         errors.append("期望了 artifacts 物理产物，必须勾选 artifact_correct。")
     if isinstance(sim, dict) and "ConversationalGEval" not in metric_names:
         warnings.append("开启了动态仿真，建议补充 ConversationalGEval。")
+
+    hidden_facts_text = (
+        " ".join(str(x) for x in (sim.get("hidden_facts") or []))
+        if isinstance(sim, dict)
+        else ""
+    )
+    schema_visible_text = f"{prompt_text} {hidden_facts_text}"
+    if isinstance(arts, list):
+        for idx, spec in enumerate(arts):
+            if not isinstance(spec, dict):
+                continue
+            kind = str(spec.get("kind") or "contains")
+            expected = spec.get("expected")
+            if (
+                kind in {"json_equals", "json_subset"}
+                and isinstance(expected, dict)
+                and expected
+            ):
+                top_keys = [str(k) for k in expected.keys()]
+                if not any(k in schema_visible_text for k in top_keys):
+                    warnings.append(
+                        f"expectations.artifacts[{idx}] 使用 {kind} 检查顶层字段 {top_keys}，但题干与 hidden_facts 未显式提及这些字段名，可能导致被测 Agent 猜错 JSON 结构；请在 goal/turns 中给出字段示例。"
+                    )
+                if "保留两位小数" in prompt_text or "小数点后两位" in prompt_text:
+                    warnings.append(
+                        f"expectations.artifacts[{idx}] 使用 {kind} 校验 JSON，题干中的“保留两位小数”可能诱导 Agent 额外生成字符串展示字段；建议直接明确数字类型示例。"
+                    )
+
+    rel_match = _RELATIVE_DATE_RE.search(prompt_text)
+    if rel_match and not _ANCHOR_DATE_RE.search(prompt_text):
+        warnings.append(
+            f"题干包含依赖系统当前日期的相对时间词（'{rel_match.group(1)}'），建议改为绝对日期或无时间锚点表述，避免随评测日期推移产生歧义。"
+        )
 
     res: dict[str, Any] = {"valid": len(errors) == 0, "errors": errors}
     if warnings:
