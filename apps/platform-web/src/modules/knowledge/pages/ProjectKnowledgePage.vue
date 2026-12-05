@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import { env } from "@/config/env";
 import BaseButton from "@/components/base/BaseButton.vue";
 import BaseIcon from "@/components/base/BaseIcon.vue";
 import BaseDialog from "@/components/base/BaseDialog.vue";
@@ -43,35 +44,20 @@ const activeSection = ref<"assets" | "graph" | "qa">("assets");
 const activeTab = ref<"documents" | "jobs">("documents");
 const assetsViewMode = ref<"native" | "platform">("native");
 const loading = ref(false);
+const loadedProjectId = ref("");
 
-const lightragHost = "http://152.136.27.196:9621/webui/";
-const currentProjectParam = computed(() => {
-  return activeProjectId.value || "11111111-1111-4111-8111-111111111111";
-});
+const lightragWebuiBaseUrl = computed(() => env.lightragWebuiUrl);
+const currentProjectId = computed(() => activeProjectId.value?.trim() || "");
+const isProjectSelected = computed(() =>
+  Boolean(activeProject.value && currentProjectId.value),
+);
+const isKnowledgeConfigured = computed(
+  () => capabilities.value?.read_enabled !== false,
+);
+const hasKnowledgeAssets = computed(
+  () => totalDocs.value > 0 || totalJobs.value > 0,
+);
 
-const embedBaseUrl = computed(() => {
-  return `${lightragHost}?embed=true&tenant_id=__default&project_id=${encodeURIComponent(currentProjectParam.value)}`;
-});
-
-const graphUrl = computed(() => `${embedBaseUrl.value}&tab=knowledge-graph`);
-const qaUrl = computed(() => `${embedBaseUrl.value}&tab=retrieval`);
-const hubUrl = computed(() => `${embedBaseUrl.value}&tab=documents`);
-
-const iframeLoading = ref(true);
-const iframeKey = ref(0);
-
-function reloadStudio() {
-  iframeLoading.value = true;
-  iframeKey.value++;
-}
-
-function handleIframeLoad() {
-  iframeLoading.value = false;
-}
-
-watch([() => activeSection.value, () => assetsViewMode.value], () => {
-  iframeLoading.value = true;
-});
 const error = ref("");
 const notice = ref("");
 const queryInput = ref("");
@@ -94,6 +80,144 @@ const totalJobs = ref(0);
 const jobPagination = usePagination({
   initialPageSize: 20,
   storageKey: "pw:knowledge:jobs:pageSize",
+});
+
+const embedBlockedState = computed<{
+  type: "loading" | "empty";
+  icon: "project" | "folder" | "info";
+  title: string;
+  description: string;
+} | null>(() => {
+  if (!isProjectSelected.value) {
+    return {
+      type: "empty",
+      icon: "project",
+      title: "请先选择项目",
+      description: "选择项目作为权限上下文后方可访问项目知识库。",
+    };
+  }
+  if (
+    loading.value ||
+    (loadedProjectId.value !== currentProjectId.value && !error.value)
+  ) {
+    return {
+      type: "loading",
+      icon: "info",
+      title: "正在核验项目知识库状态...",
+      description: "正在确认当前项目的知识库能力与已入库资产。",
+    };
+  }
+  if (error.value && loadedProjectId.value !== currentProjectId.value) {
+    return {
+      type: "empty",
+      icon: "info",
+      title: "知识库状态核验失败",
+      description: error.value,
+    };
+  }
+  if (!lightragWebuiBaseUrl.value) {
+    return {
+      type: "empty",
+      icon: "info",
+      title: "未配置 LightRAG WebUI 地址",
+      description:
+        "请在环境变量 VITE_LIGHTRAG_WEBUI_URL 中配置知识库工作台地址。",
+    };
+  }
+  if (!isKnowledgeConfigured.value) {
+    return {
+      type: "empty",
+      icon: "folder",
+      title: "当前项目未启用知识库",
+      description:
+        capabilities.value?.disabled_reason === "knowledge_not_configured"
+          ? "当前项目尚未绑定或配置知识库资源，无法挂载工作台。"
+          : "当前项目知识库读取能力暂不可用。",
+    };
+  }
+  if (!hasKnowledgeAssets.value) {
+    return {
+      type: "empty",
+      icon: "folder",
+      title: "当前项目尚未建立知识库",
+      description:
+        "当前项目暂无已入库文档或构建任务，已拦截自动连接 LightRAG 底座以避免创建空目录。请先上传首份文档。",
+    };
+  }
+  return null;
+});
+
+const isProjectReadyForEmbed = computed(() => embedBlockedState.value === null);
+
+const embedBaseUrl = computed(() => {
+  if (!isProjectReadyForEmbed.value) return "";
+  return `${lightragWebuiBaseUrl.value}/?embed=true&tenant_id=__default&project_id=${encodeURIComponent(currentProjectId.value)}`;
+});
+
+const graphUrl = computed(() =>
+  embedBaseUrl.value ? `${embedBaseUrl.value}&tab=knowledge-graph` : "",
+);
+const qaUrl = computed(() =>
+  embedBaseUrl.value ? `${embedBaseUrl.value}&tab=retrieval` : "",
+);
+const hubUrl = computed(() =>
+  embedBaseUrl.value ? `${embedBaseUrl.value}&tab=documents` : "",
+);
+
+const studioStatusBadge = computed(() => {
+  if (!isProjectSelected.value) {
+    return {
+      label: "未选择项目",
+      dotClass: "bg-slate-400",
+      textClass: "text-text-sub",
+      title: "请先选择项目",
+    };
+  }
+  if (
+    loading.value ||
+    (loadedProjectId.value !== currentProjectId.value && !error.value)
+  ) {
+    return {
+      label: "状态核验中",
+      dotClass: "bg-amber-500 animate-pulse",
+      textClass: "text-amber-700 dark:text-amber-400",
+      title: "正在核验当前项目的知识库状态",
+    };
+  }
+  if (!isProjectReadyForEmbed.value) {
+    return {
+      label: hasKnowledgeAssets.value ? "工作台未就绪" : "待建库（已拦截）",
+      dotClass: "bg-slate-400",
+      textClass: "text-text-sub",
+      title: embedBlockedState.value?.description || "工作台未就绪",
+    };
+  }
+  return {
+    label: "底座已就绪",
+    dotClass: "bg-emerald-500 animate-pulse",
+    textClass: "text-emerald-700 dark:text-emerald-400",
+    title: `LightRAG 远端底座已连接 (${lightragWebuiBaseUrl.value})\n当前项目隔离 ID: ${currentProjectId.value}`,
+  };
+});
+
+const iframeLoading = ref(true);
+const iframeKey = ref(0);
+
+function reloadStudio() {
+  if (!isProjectReadyForEmbed.value) {
+    void loadData();
+    return;
+  }
+  iframeLoading.value = true;
+  iframeKey.value++;
+}
+
+function handleIframeLoad() {
+  iframeLoading.value = false;
+}
+
+watch([() => activeSection.value, () => assetsViewMode.value], () => {
+  iframeLoading.value = true;
 });
 
 // Upload Dialog
@@ -218,9 +342,24 @@ const filteredDocuments = computed(() => {
   );
 });
 
+function resetProjectKnowledgeState() {
+  loadedProjectId.value = "";
+  capabilities.value = null;
+  documents.value = [];
+  totalDocs.value = 0;
+  docPagination.total.value = 0;
+  jobs.value = [];
+  totalJobs.value = 0;
+  jobPagination.total.value = 0;
+  error.value = "";
+}
+
 async function loadData() {
-  const projectId = activeProjectId.value;
-  if (!projectId) return;
+  const projectId = currentProjectId.value;
+  if (!projectId) {
+    resetProjectKnowledgeState();
+    return;
+  }
 
   loading.value = true;
   error.value = "";
@@ -238,6 +377,8 @@ async function loadData() {
       }),
     ]);
 
+    if (currentProjectId.value !== projectId) return;
+
     if (capsRes.status === "fulfilled") {
       capabilities.value = capsRes.value;
     }
@@ -253,10 +394,16 @@ async function loadData() {
       totalJobs.value = jobsRes.value.total;
       jobPagination.total.value = jobsRes.value.total;
     }
+    if (docsRes.status === "fulfilled" || jobsRes.status === "fulfilled") {
+      loadedProjectId.value = projectId;
+    }
   } catch (err: unknown) {
+    if (currentProjectId.value !== projectId) return;
     error.value = err instanceof Error ? err.message : "知识库服务暂时不可用";
   } finally {
-    loading.value = false;
+    if (currentProjectId.value === projectId) {
+      loading.value = false;
+    }
   }
 }
 
@@ -328,19 +475,22 @@ async function handleConfirmUpload() {
 }
 
 function openGraphConsole() {
+  if (!isProjectReadyForEmbed.value || !lightragWebuiBaseUrl.value) return;
   const targetTab =
     activeSection.value === "graph"
       ? "knowledge-graph"
       : activeSection.value === "qa"
         ? "retrieval"
         : "documents";
-  const url = `${lightragHost}?tenant_id=__default&project_id=${encodeURIComponent(currentProjectParam.value)}&tab=${encodeURIComponent(targetTab)}`;
+  const url = `${lightragWebuiBaseUrl.value}/?tenant_id=__default&project_id=${encodeURIComponent(currentProjectId.value)}&tab=${encodeURIComponent(targetTab)}`;
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
 watch(
   () => activeProjectId.value,
   () => {
+    resetProjectKnowledgeState();
+    iframeLoading.value = true;
     void loadData();
   },
   { immediate: true },
@@ -379,9 +529,14 @@ watch(
           检索沙盒 (Playground)
         </BaseButton>
 
-        <BaseButton variant="secondary" @click="openGraphConsole">
+        <BaseButton
+          variant="secondary"
+          :disabled="!isProjectReadyForEmbed"
+          data-testid="btn-open-graph-console"
+          @click="openGraphConsole"
+        >
           <BaseIcon name="graph" size="sm" />
-          图谱控制台 (9621)
+          图谱控制台
         </BaseButton>
 
         <BaseButton
@@ -450,11 +605,6 @@ watch(
         >
           <BaseIcon name="graph" size="xs" />
           <span>知识图谱工坊</span>
-          <span
-            class="rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"
-          >
-            9621
-          </span>
         </button>
 
         <button
@@ -477,14 +627,17 @@ watch(
         <!-- 低调精致的底座状态微胶囊 -->
         <div
           class="inline-flex items-center gap-1.5 rounded-lg border border-border/70 bg-slate-50 px-2.5 py-1 text-xs text-text-sub dark:bg-dark-800"
-          :title="`LightRAG 远端底座已连接 (152.136.27.196:9621)\n当前项目隔离 ID: ${currentProjectParam}`"
+          :title="studioStatusBadge.title"
+          data-testid="lightrag-studio-status"
         >
           <span
-            class="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse"
+            class="h-1.5 w-1.5 rounded-full"
+            :class="studioStatusBadge.dotClass"
           ></span>
           <span
-            class="text-[11px] font-medium text-emerald-700 dark:text-emerald-400"
-            >底座已就绪</span
+            class="text-[11px] font-medium"
+            :class="studioStatusBadge.textClass"
+            >{{ studioStatusBadge.label }}</span
           >
         </div>
 
@@ -501,7 +654,9 @@ watch(
         <BaseButton
           variant="secondary"
           size="sm"
+          :disabled="!isProjectReadyForEmbed"
           title="在新标签页独立全屏打开完整控制台"
+          data-testid="btn-fullscreen-console"
           @click="openGraphConsole"
         >
           <BaseIcon name="chevron-right" size="xs" />
@@ -545,30 +700,80 @@ watch(
         </div>
       </div>
 
-      <!-- 原生 Knowledge Hub 沉浸视窗 (100% 对标图 4 原生全量能力，无任何多余横条) -->
+      <!-- 原生 Knowledge Hub 沉浸视窗（未建库或未就绪时拦截，避免触发空目录创建） -->
       <div
         v-if="assetsViewMode === 'native'"
         class="relative w-full rounded-2xl border border-border/80 bg-card overflow-hidden shadow-xs"
       >
         <div
-          v-if="iframeLoading"
-          class="absolute inset-0 z-10 flex flex-col items-center justify-center bg-card/75 backdrop-blur-xs"
+          v-if="embedBlockedState"
+          class="flex min-h-[420px] flex-col items-center justify-center p-8"
+          data-testid="lightrag-embed-blocked"
         >
-          <div
-            class="h-8 w-8 animate-spin rounded-full border-3 border-primary-500 border-t-transparent"
-          ></div>
-          <p class="mt-3 text-xs text-text-sub font-medium">
-            正在挂载 LightRAG 原生资产中枢...
-          </p>
+          <template v-if="embedBlockedState.type === 'loading'">
+            <div
+              class="h-8 w-8 animate-spin rounded-full border-3 border-primary-500 border-t-transparent"
+            ></div>
+            <p class="mt-3 text-xs text-text-sub font-medium">
+              {{ embedBlockedState.title }}
+            </p>
+          </template>
+          <template v-else>
+            <EmptyState
+              :icon="embedBlockedState.icon"
+              :title="embedBlockedState.title"
+              :description="embedBlockedState.description"
+            />
+            <div
+              v-if="
+                isProjectSelected &&
+                isKnowledgeConfigured &&
+                !hasKnowledgeAssets
+              "
+              class="mt-4 flex items-center gap-2"
+            >
+              <BaseButton
+                v-if="canUpload"
+                variant="primary"
+                size="sm"
+                @click="uploadDialogOpen = true"
+              >
+                <BaseIcon name="plus" size="xs" />
+                上传首份文档
+              </BaseButton>
+              <BaseButton
+                variant="secondary"
+                size="sm"
+                @click="assetsViewMode = 'platform'"
+              >
+                查看平台任务与指标
+              </BaseButton>
+            </div>
+          </template>
         </div>
 
-        <iframe
-          :key="`assets-${iframeKey}`"
-          :src="hubUrl"
-          class="w-full h-[calc(100vh-200px)] min-h-[720px] border-0 bg-background"
-          allow="clipboard-read; clipboard-write; fullscreen"
-          @load="handleIframeLoad"
-        />
+        <template v-else>
+          <div
+            v-if="iframeLoading"
+            class="absolute inset-0 z-10 flex flex-col items-center justify-center bg-card/75 backdrop-blur-xs"
+          >
+            <div
+              class="h-8 w-8 animate-spin rounded-full border-3 border-primary-500 border-t-transparent"
+            ></div>
+            <p class="mt-3 text-xs text-text-sub font-medium">
+              正在挂载 LightRAG 原生资产中枢...
+            </p>
+          </div>
+
+          <iframe
+            :key="`assets-${iframeKey}`"
+            :src="hubUrl"
+            class="w-full h-[calc(100vh-200px)] min-h-[720px] border-0 bg-background"
+            allow="clipboard-read; clipboard-write; fullscreen"
+            data-testid="iframe-knowledge-assets"
+            @load="handleIframeLoad"
+          />
+        </template>
       </div>
 
       <!-- 平台指标与表格视图 -->
@@ -788,57 +993,105 @@ watch(
       </template>
     </template>
 
-    <!-- 视图 2：知识图谱工坊 (Graph Studio 2.0 原生全量能力，去横条纯净视窗) -->
+    <!-- 视图 2：知识图谱工坊 -->
     <template v-else-if="activeSection === 'graph'">
       <div
         class="relative w-full rounded-2xl border border-border/80 bg-card overflow-hidden shadow-xs"
       >
         <div
-          v-if="iframeLoading"
-          class="absolute inset-0 z-10 flex flex-col items-center justify-center bg-card/75 backdrop-blur-xs"
+          v-if="embedBlockedState"
+          class="flex min-h-[420px] flex-col items-center justify-center p-8"
+          data-testid="lightrag-embed-blocked"
         >
-          <div
-            class="h-8 w-8 animate-spin rounded-full border-3 border-primary-500 border-t-transparent"
-          ></div>
-          <p class="mt-3 text-xs text-text-sub font-medium">
-            正在渲染 Graph Studio 2.0 拓扑工坊...
-          </p>
+          <template v-if="embedBlockedState.type === 'loading'">
+            <div
+              class="h-8 w-8 animate-spin rounded-full border-3 border-primary-500 border-t-transparent"
+            ></div>
+            <p class="mt-3 text-xs text-text-sub font-medium">
+              {{ embedBlockedState.title }}
+            </p>
+          </template>
+          <EmptyState
+            v-else
+            :icon="embedBlockedState.icon"
+            :title="embedBlockedState.title"
+            :description="embedBlockedState.description"
+          />
         </div>
 
-        <iframe
-          :key="`graph-${iframeKey}`"
-          :src="graphUrl"
-          class="w-full h-[calc(100vh-200px)] min-h-[720px] border-0 bg-background"
-          allow="clipboard-read; clipboard-write; fullscreen"
-          @load="handleIframeLoad"
-        />
+        <template v-else>
+          <div
+            v-if="iframeLoading"
+            class="absolute inset-0 z-10 flex flex-col items-center justify-center bg-card/75 backdrop-blur-xs"
+          >
+            <div
+              class="h-8 w-8 animate-spin rounded-full border-3 border-primary-500 border-t-transparent"
+            ></div>
+            <p class="mt-3 text-xs text-text-sub font-medium">
+              正在渲染 Graph Studio 2.0 拓扑工坊...
+            </p>
+          </div>
+
+          <iframe
+            :key="`graph-${iframeKey}`"
+            :src="graphUrl"
+            class="w-full h-[calc(100vh-200px)] min-h-[720px] border-0 bg-background"
+            allow="clipboard-read; clipboard-write; fullscreen"
+            data-testid="iframe-knowledge-graph"
+            @load="handleIframeLoad"
+          />
+        </template>
       </div>
     </template>
 
-    <!-- 视图 3：智能问答工作台 (Chat Studio 原生全量能力，去横条纯净视窗) -->
+    <!-- 视图 3：智能问答工作台 -->
     <template v-else-if="activeSection === 'qa'">
       <div
         class="relative w-full rounded-2xl border border-border/80 bg-card overflow-hidden shadow-xs"
       >
         <div
-          v-if="iframeLoading"
-          class="absolute inset-0 z-10 flex flex-col items-center justify-center bg-card/75 backdrop-blur-xs"
+          v-if="embedBlockedState"
+          class="flex min-h-[420px] flex-col items-center justify-center p-8"
+          data-testid="lightrag-embed-blocked"
         >
-          <div
-            class="h-8 w-8 animate-spin rounded-full border-3 border-primary-500 border-t-transparent"
-          ></div>
-          <p class="mt-3 text-xs text-text-sub font-medium">
-            正在挂载全参数问答控制台...
-          </p>
+          <template v-if="embedBlockedState.type === 'loading'">
+            <div
+              class="h-8 w-8 animate-spin rounded-full border-3 border-primary-500 border-t-transparent"
+            ></div>
+            <p class="mt-3 text-xs text-text-sub font-medium">
+              {{ embedBlockedState.title }}
+            </p>
+          </template>
+          <EmptyState
+            v-else
+            :icon="embedBlockedState.icon"
+            :title="embedBlockedState.title"
+            :description="embedBlockedState.description"
+          />
         </div>
 
-        <iframe
-          :key="`qa-${iframeKey}`"
-          :src="qaUrl"
-          class="w-full h-[calc(100vh-200px)] min-h-[720px] border-0 bg-background"
-          allow="clipboard-read; clipboard-write; fullscreen"
-          @load="handleIframeLoad"
-        />
+        <template v-else>
+          <div
+            v-if="iframeLoading"
+            class="absolute inset-0 z-10 flex flex-col items-center justify-center bg-card/75 backdrop-blur-xs"
+          >
+            <div
+              class="h-8 w-8 animate-spin rounded-full border-3 border-primary-500 border-t-transparent"
+            ></div>
+            <p class="mt-3 text-xs text-text-sub font-medium">
+              正在挂载全参数问答控制台...
+            </p>
+          </div>
+
+          <iframe
+            :key="`qa-${iframeKey}`"
+            :src="qaUrl"
+            class="w-full h-[calc(100vh-200px)] min-h-[720px] border-0 bg-background"
+            allow="clipboard-read; clipboard-write; fullscreen"
+            data-testid="iframe-knowledge-qa"
+            @load="handleIframeLoad"
+          />
+        </template>
       </div>
     </template>
 

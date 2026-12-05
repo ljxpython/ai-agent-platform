@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import axios from "axios";
+import { env } from "@/config/env";
 import BaseDrawer from "@/components/base/BaseDrawer.vue";
 import BaseButton from "@/components/base/BaseButton.vue";
 import BaseIcon from "@/components/base/BaseIcon.vue";
@@ -91,9 +92,10 @@ async function handleSearch() {
   const start = Date.now();
 
   try {
-    const gatewayUrl =
-      (import.meta.env.VITE_KNOWLEDGE_GATEWAY_URL as string) ||
-      "http://152.136.27.196:8001";
+    const gatewayUrl = env.knowledgeGatewayUrl;
+    if (!gatewayUrl) {
+      throw new Error("未配置知识库网关地址 (VITE_KNOWLEDGE_GATEWAY_URL)");
+    }
     const res = await axios.post<QueryResult>(
       `${gatewayUrl}/internal/knowledge/query?project_id=${encodeURIComponent(props.projectId)}`,
       {

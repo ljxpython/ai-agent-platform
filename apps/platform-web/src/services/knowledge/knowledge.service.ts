@@ -1,4 +1,5 @@
 import axios from "axios";
+import { env } from "@/config/env";
 import { platformHttpClient } from "@/services/http/client";
 
 export type KnowledgeStatus =
@@ -221,10 +222,7 @@ export interface KnowledgeGraphData {
 }
 
 function getKnowledgeGatewayUrl(): string {
-  return (
-    (import.meta.env.VITE_KNOWLEDGE_GATEWAY_URL as string) ||
-    "http://152.136.27.196:8001"
-  );
+  return env.knowledgeGatewayUrl;
 }
 
 /**

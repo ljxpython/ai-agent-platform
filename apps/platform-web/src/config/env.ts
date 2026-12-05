@@ -141,6 +141,14 @@ const envSchema = z.object({
   VITE_MLFLOW_BASE_URL: z.string().default("http://127.0.0.1:9128"),
   VITE_MLFLOW_EXPERIMENT_ID: z.string().default("6"),
   VITE_MLFLOW_TRACE_URL_TEMPLATE: z.string().optional().default(""),
+  VITE_LIGHTRAG_WEBUI_URL: z
+    .string()
+    .optional()
+    .default("http://152.136.27.196:9621/webui/"),
+  VITE_KNOWLEDGE_GATEWAY_URL: z
+    .string()
+    .optional()
+    .default("http://152.136.27.196:8001"),
 });
 
 const parsed = envSchema.parse(import.meta.env);
@@ -174,4 +182,10 @@ export const env = {
   },
   mlflowExperimentId: (parsed.VITE_MLFLOW_EXPERIMENT_ID || "6").trim(),
   mlflowTraceUrlTemplate: (parsed.VITE_MLFLOW_TRACE_URL_TEMPLATE || "").trim(),
+  lightragWebuiUrl: stripTrailingSlash(
+    (parsed.VITE_LIGHTRAG_WEBUI_URL || "").trim(),
+  ),
+  knowledgeGatewayUrl: stripTrailingSlash(
+    (parsed.VITE_KNOWLEDGE_GATEWAY_URL || "").trim(),
+  ),
 };
