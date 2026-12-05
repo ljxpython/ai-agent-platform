@@ -361,6 +361,10 @@ def evaluate_l1_rules(case: Case, evidence: Evidence) -> list[MetricResult]:
                             pre_leaks.append(p)
                         elif evidence.initial_artifacts[p] != content:
                             pre_leaks.append(p)
+                    # Once an approval has been granted, later approval snapshots (e.g. present_artifacts)
+                    # legitimately contain files written after that approval.
+                    if snap.get("decision") == "approve":
+                        break
             decisions = checks.get("approval_decisions") or []
             blocked_unexpected = False
             if allow and decisions:
