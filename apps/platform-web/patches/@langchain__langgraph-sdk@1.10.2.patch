@@ -606,6 +606,198 @@ index 0302382dbd74c5857d3b1197bcec84ab85b6e7b1..40f7cf5e1a77c68ef75e9c11dff1a72f
  				if (useAsyncCaller) throw response;
  				let detail = "";
  				try {
+diff --git a/dist/stream/controller.cjs b/dist/stream/controller.cjs
+index a4c6acade26f66951428221b52c0d8155c28cd97..90ea3358748afa14737443aab3acc7773e6bea2c 100644
+--- a/dist/stream/controller.cjs
++++ b/dist/stream/controller.cjs
+@@ -236,6 +236,7 @@ var StreamController = class {
+ 	#discoverySeedPromise;
+ 	#scopedHistorySeeds = /* @__PURE__ */ new Map();
+ 	#rootEventListeners = /* @__PURE__ */ new Set();
++	#runCreatedListeners = /* @__PURE__ */ new Set();
+ 	#rootBus;
+ 	#activeRunId;
+ 	#localRunDepth = 0;
+@@ -902,6 +903,11 @@ var StreamController = class {
+ 	}
+ 	#notifyCreated(runId) {
+ 		this.#activeRunId = runId;
++		for (const listener of this.#runCreatedListeners) {
++			try {
++				listener(runId);
++			} catch {}
++		}
+ 		try {
+ 			this.#options.onCreated?.({ runId });
+ 		} catch {}
+@@ -1857,7 +1863,10 @@ var StreamController = class {
+ 	* @param signal - Abort signal for the local submit lifecycle.
+ 	*/
+ 	#awaitNextTerminal(signal) {
+-		return this.#awaitRootTerminal(signal, { skipInterruptedUntilRunning: false });
++		return this.#awaitRootTerminal(signal, {
++			skipInterruptedUntilRunning: false,
++			matchActiveRunId: true
++		});
+ 	}
+ 	/**
+ 	* Resolve on the resumed run's root terminal lifecycle.
+@@ -1882,33 +1891,52 @@ var StreamController = class {
+ 		return new Promise((resolve) => {
+ 			let settled = false;
+ 			let sawRunning = false;
++			const pendingTerminals = /* @__PURE__ */ new Map();
+ 			function finish(result) {
+ 				if (settled) return;
+ 				settled = true;
+ 				unsubscribeRoot?.();
+ 				unsubscribeThread?.();
++				runCreatedListeners.delete(onRunCreated);
+ 				signal.removeEventListener("abort", finishAborted);
+ 				resolve(result);
+ 			}
++			const runCreatedListeners = this.#runCreatedListeners;
++			const onRunCreated = (runId) => {
++				const pending = pendingTerminals.get(runId);
++				if (pending) setTimeout(() => finish(pending), 0);
++			};
++			runCreatedListeners.add(onRunCreated);
+ 			const finishAborted = () => finish({ event: "aborted" });
+ 			const onEvent = (event) => {
+ 				if (settled) return;
+ 				if (event.method !== "lifecycle") return;
+ 				if (!require_namespace.isRootNamespace(event.params.namespace)) return;
++				const eventRunId = typeof event.params.run_id === "string" ? event.params.run_id : void 0;
++				if (this.#activeRunId != null && eventRunId != null && eventRunId !== this.#activeRunId) return;
+ 				const lifecycle = event.params.data;
+ 				if (lifecycle?.event === "running") {
+ 					sawRunning = true;
+ 					return;
+ 				}
+-				if (lifecycle?.event === "completed") setTimeout(() => finish({ event: "completed" }), 0);
+-				else if (lifecycle?.event === "failed") setTimeout(() => finish({
+-					event: "failed",
+-					error: lifecycle.error
+-				}), 0);
+-				else if (lifecycle?.event === "interrupted") {
++				let result;
++				if (lifecycle?.event === "completed") result = { event: "completed" };
++				else if (lifecycle?.event === "failed") {
++					if (options.skipInterruptedUntilRunning && !sawRunning) return;
++					result = {
++						event: "failed",
++						error: lifecycle.error
++					};
++				} else if (lifecycle?.event === "interrupted") {
+ 					if (options.skipInterruptedUntilRunning && !sawRunning) return;
+-					setTimeout(() => finish({ event: "interrupted" }), 0);
++					result = { event: "interrupted" };
++				}
++				if (!result) return;
++				if (options.matchActiveRunId && eventRunId != null && this.#activeRunId == null) {
++					pendingTerminals.set(eventRunId, result);
++					return;
+ 				}
++				setTimeout(() => finish(result), 0);
+ 			};
+ 			const unsubscribeRoot = this.#rootBus.subscribe(onEvent);
+ 			const unsubscribeThread = this.#thread?.onEvent(onEvent);
+diff --git a/dist/stream/controller.js b/dist/stream/controller.js
+index cfc77d5cb71f2c7028c12d4184b56844121d5bd1..30e871ec807ac5273421114072068a10c3cefe1d 100644
+--- a/dist/stream/controller.js
++++ b/dist/stream/controller.js
+@@ -235,6 +235,7 @@ var StreamController = class {
+ 	#discoverySeedPromise;
+ 	#scopedHistorySeeds = /* @__PURE__ */ new Map();
+ 	#rootEventListeners = /* @__PURE__ */ new Set();
++	#runCreatedListeners = /* @__PURE__ */ new Set();
+ 	#rootBus;
+ 	#activeRunId;
+ 	#localRunDepth = 0;
+@@ -901,6 +902,11 @@ var StreamController = class {
+ 	}
+ 	#notifyCreated(runId) {
+ 		this.#activeRunId = runId;
++		for (const listener of this.#runCreatedListeners) {
++			try {
++				listener(runId);
++			} catch {}
++		}
+ 		try {
+ 			this.#options.onCreated?.({ runId });
+ 		} catch {}
+@@ -1856,7 +1862,10 @@ var StreamController = class {
+ 	* @param signal - Abort signal for the local submit lifecycle.
+ 	*/
+ 	#awaitNextTerminal(signal) {
+-		return this.#awaitRootTerminal(signal, { skipInterruptedUntilRunning: false });
++		return this.#awaitRootTerminal(signal, {
++			skipInterruptedUntilRunning: false,
++			matchActiveRunId: true
++		});
+ 	}
+ 	/**
+ 	* Resolve on the resumed run's root terminal lifecycle.
+@@ -1881,33 +1890,52 @@ var StreamController = class {
+ 		return new Promise((resolve) => {
+ 			let settled = false;
+ 			let sawRunning = false;
++			const pendingTerminals = /* @__PURE__ */ new Map();
+ 			function finish(result) {
+ 				if (settled) return;
+ 				settled = true;
+ 				unsubscribeRoot?.();
+ 				unsubscribeThread?.();
++				runCreatedListeners.delete(onRunCreated);
+ 				signal.removeEventListener("abort", finishAborted);
+ 				resolve(result);
+ 			}
++			const runCreatedListeners = this.#runCreatedListeners;
++			const onRunCreated = (runId) => {
++				const pending = pendingTerminals.get(runId);
++				if (pending) setTimeout(() => finish(pending), 0);
++			};
++			runCreatedListeners.add(onRunCreated);
+ 			const finishAborted = () => finish({ event: "aborted" });
+ 			const onEvent = (event) => {
+ 				if (settled) return;
+ 				if (event.method !== "lifecycle") return;
+ 				if (!isRootNamespace(event.params.namespace)) return;
++				const eventRunId = typeof event.params.run_id === "string" ? event.params.run_id : void 0;
++				if (this.#activeRunId != null && eventRunId != null && eventRunId !== this.#activeRunId) return;
+ 				const lifecycle = event.params.data;
+ 				if (lifecycle?.event === "running") {
+ 					sawRunning = true;
+ 					return;
+ 				}
+-				if (lifecycle?.event === "completed") setTimeout(() => finish({ event: "completed" }), 0);
+-				else if (lifecycle?.event === "failed") setTimeout(() => finish({
+-					event: "failed",
+-					error: lifecycle.error
+-				}), 0);
+-				else if (lifecycle?.event === "interrupted") {
++				let result;
++				if (lifecycle?.event === "completed") result = { event: "completed" };
++				else if (lifecycle?.event === "failed") {
++					if (options.skipInterruptedUntilRunning && !sawRunning) return;
++					result = {
++						event: "failed",
++						error: lifecycle.error
++					};
++				} else if (lifecycle?.event === "interrupted") {
+ 					if (options.skipInterruptedUntilRunning && !sawRunning) return;
+-					setTimeout(() => finish({ event: "interrupted" }), 0);
++					result = { event: "interrupted" };
++				}
++				if (!result) return;
++				if (options.matchActiveRunId && eventRunId != null && this.#activeRunId == null) {
++					pendingTerminals.set(eventRunId, result);
++					return;
+ 				}
++				setTimeout(() => finish(result), 0);
+ 			};
+ 			const unsubscribeRoot = this.#rootBus.subscribe(onEvent);
+ 			const unsubscribeThread = this.#thread?.onEvent(onEvent);
 diff --git a/dist/stream/projections/messages.cjs b/dist/stream/projections/messages.cjs
 index cd275c856ca207692b12f3c8cf3416286eaca73d..dc8e1c01cb2d199049b5048e370b0eaf5beedd7d 100644
 --- a/dist/stream/projections/messages.cjs

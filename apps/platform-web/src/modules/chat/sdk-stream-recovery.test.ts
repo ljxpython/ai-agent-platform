@@ -440,3 +440,137 @@ it("recovers a failed shared-filter rotation without recreating subscriptions", 
     await thread.close();
   }
 });
+
+it("ignores replayed terminal failed lifecycle events from previous runs during submit", async () => {
+  const { Client } = await import("@langchain/langgraph-sdk/client");
+  const { StreamController } =
+    await import("../../../node_modules/@langchain/langgraph-sdk/dist/stream/controller.js");
+  const encoder = new TextEncoder();
+  let streamController!: ReadableStreamDefaultController<Uint8Array>;
+  const sseStream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      streamController = controller;
+    },
+  });
+  const emitEvent = (
+    seq: number,
+    method: string,
+    params: Record<string, unknown>,
+  ) => {
+    streamController.enqueue(
+      encoder.encode(
+        `id: ${seq}\nevent: event\ndata: ${JSON.stringify({
+          type: "event",
+          method,
+          params,
+        })}\n\n`,
+      ),
+    );
+  };
+
+  const wire = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+    const url =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url;
+    if (url.endsWith("/commands")) {
+      // Simulate replayed historical failed run arriving before new run completes
+      emitEvent(1, "lifecycle", {
+        namespace: [],
+        run_id: "old-failed-run",
+        data: { event: "running" },
+      });
+      emitEvent(88, "lifecycle", {
+        namespace: [],
+        run_id: "old-failed-run",
+        data: { event: "failed", error: "runtime.execution_failed" },
+      });
+      return new Response(
+        JSON.stringify({ type: "success", result: { run_id: "new-run" } }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (url.endsWith("/stream/events")) {
+      // Unblock initial SSE readiness and replay historical failed run
+      emitEvent(1, "lifecycle", {
+        namespace: [],
+        run_id: "old-failed-run",
+        data: { event: "running" },
+      });
+      emitEvent(88, "lifecycle", {
+        namespace: [],
+        run_id: "old-failed-run",
+        data: { event: "failed", error: "runtime.execution_failed" },
+      });
+      return new Response(sseStream, {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+      });
+    }
+    if (url.endsWith("/state")) {
+      return new Response(
+        JSON.stringify({ values: { messages: [] }, tasks: [] }),
+        {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        },
+      );
+    }
+    if (url.endsWith("/history")) {
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response(JSON.stringify({}), { status: 200 });
+  });
+
+  const client = new Client({
+    apiUrl: "https://platform.example.com/api/langgraph",
+    callerOptions: { fetch: wire },
+  });
+  const transport = new ProtocolSseTransportAdapter({
+    apiUrl: "https://platform.example.com/api/langgraph",
+    threadId: "t-1",
+    fetch: wire,
+    maxReconnectAttempts: 0,
+    idleReconnect: false,
+  });
+  const onError = vi.fn();
+  const controller = new StreamController({
+    client,
+    transport,
+    assistantId: "dearflow_agent",
+    threadId: "t-1",
+    fetchStateHistory: false,
+    onError,
+  } as any);
+  try {
+    const submitPromise = controller.submit({
+      messages: [{ type: "human", content: "你好" }],
+    } as any);
+    await vi.waitFor(() =>
+      expect(
+        wire.mock.calls.some(([input]) => String(input).endsWith("/commands")),
+      ).toBe(true),
+    );
+    emitEvent(279, "lifecycle", {
+      namespace: [],
+      run_id: "new-run",
+      data: { event: "running" },
+    });
+    emitEvent(494, "lifecycle", {
+      namespace: [],
+      run_id: "new-run",
+      data: { event: "completed" },
+    });
+    await submitPromise;
+    expect(onError).not.toHaveBeenCalled();
+    expect(controller.rootStore.getSnapshot().error).toBeUndefined();
+  } finally {
+    streamController.close();
+    await controller.dispose();
+  }
+});

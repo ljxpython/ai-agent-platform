@@ -377,14 +377,35 @@ const handleResume = () => {
   }
 };
 
-const handleReconnect = () => {
+const dismissedStreamError = ref<unknown>(null);
+const dismissAllErrors = () => {
   error.value = "";
   localError.value = "";
+  dismissedStreamError.value = stream.error.value ?? null;
+  try {
+    (stream.error as unknown as { value: unknown }).value = null;
+  } catch {
+    // stream.error 在部分测试或包装层可能是只读 ref
+  }
+  isStatusBarDismissed.value = true;
+};
+const handleReconnect = () => {
+  dismissAllErrors();
+  isStatusBarDismissed.value = false;
   setOptimisticUserMessage(null);
   emit("reconnect");
 };
 const streamError = computed(() => {
   if (!stream.error.value) return "";
+  if (stream.error.value === dismissedStreamError.value) return "";
+  // 最近一次 Run 已明确处于 success 终态且当前无活跃流加载时，忽略残留/历史回放的流错误
+  if (
+    !isSessionRunning.value &&
+    !stream.isLoading.value &&
+    session.run.value?.status === "success"
+  ) {
+    return "";
+  }
   // 1. 如果已命中预算类安全限制，静默交给 runBudget 状态条统一展示，不弹出顶部通用错误横幅
   if (
     safeExtractBudgetSafetyError(stream.error.value) ||
@@ -644,6 +665,7 @@ const isStatusBarDismissed = ref(false);
 watch([() => props.threadId, () => isSessionRunning.value], ([, running]) => {
   if (running) {
     isStatusBarDismissed.value = false;
+    dismissedStreamError.value = null;
   }
 });
 
@@ -651,6 +673,7 @@ watch(
   () => props.threadId,
   (newThreadId, oldThreadId) => {
     isStatusBarDismissed.value = false;
+    dismissedStreamError.value = null;
     error.value = "";
     localError.value = "";
     if (oldThreadId && newThreadId && oldThreadId !== newThreadId) {
@@ -2065,6 +2088,17 @@ defineExpose({
       >
         恢复连接
       </button>
+      <button
+        v-if="error || streamError || localError"
+        type="button"
+        class="rounded p-1 text-red-500 transition-colors hover:bg-red-100 hover:text-red-700 dark:hover:bg-red-900/40"
+        data-testid="banner-dismiss-btn"
+        title="关闭错误提示"
+        aria-label="关闭错误提示"
+        @click="dismissAllErrors"
+      >
+        <BaseIcon name="x" class="h-3.5 w-3.5" />
+      </button>
     </div>
     <div
       v-if="action?.status === 'unknown'"
@@ -2151,7 +2185,7 @@ defineExpose({
               @verify-stop="handleVerifyStop"
               @action="handleBudgetAction"
               @inspect-diagnostic="showDiagnosticModal = true"
-              @dismiss="isStatusBarDismissed = true"
+              @dismiss="dismissAllErrors"
             />
             <div
               v-if="

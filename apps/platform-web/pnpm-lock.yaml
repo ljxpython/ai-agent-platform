@@ -6,7 +6,7 @@ settings:
 
 patchedDependencies:
   '@langchain/langgraph-sdk@1.10.2':
-    hash: 7c19e2e959b62bcdf07a3936611b078c517439a83a0280ca3a9757a6cc68c3c0
+    hash: 6d2c8a36f6dc2680266f972ceb95b8dd2a089a9aa70fad6707b59970a42f7754
     path: patches/@langchain__langgraph-sdk@1.10.2.patch
 
 importers:
@@ -18,7 +18,7 @@ importers:
         version: 1.2.3(ws@8.20.0)
       '@langchain/langgraph-sdk':
         specifier: 1.10.2
-        version: 1.10.2(patch_hash=7c19e2e959b62bcdf07a3936611b078c517439a83a0280ca3a9757a6cc68c3c0)(@langchain/core@1.2.3(ws@8.20.0))
+        version: 1.10.2(patch_hash=6d2c8a36f6dc2680266f972ceb95b8dd2a089a9aa70fad6707b59970a42f7754)(@langchain/core@1.2.3(ws@8.20.0))
       '@langchain/vue':
         specifier: 1.0.35
         version: 1.0.35(@langchain/core@1.2.3(ws@8.20.0))(vue@3.5.40(typescript@5.7.3))
@@ -2677,7 +2677,7 @@ snapshots:
       - openai
       - ws
 
-  '@langchain/langgraph-sdk@1.10.2(patch_hash=7c19e2e959b62bcdf07a3936611b078c517439a83a0280ca3a9757a6cc68c3c0)(@langchain/core@1.2.3(ws@8.20.0))':
+  '@langchain/langgraph-sdk@1.10.2(patch_hash=6d2c8a36f6dc2680266f972ceb95b8dd2a089a9aa70fad6707b59970a42f7754)(@langchain/core@1.2.3(ws@8.20.0))':
     dependencies:
       '@langchain/core': 1.2.3(ws@8.20.0)
       '@langchain/protocol': 0.0.19
@@ -2690,7 +2690,7 @@ snapshots:
   '@langchain/vue@1.0.35(@langchain/core@1.2.3(ws@8.20.0))(vue@3.5.40(typescript@5.7.3))':
     dependencies:
       '@langchain/core': 1.2.3(ws@8.20.0)
-      '@langchain/langgraph-sdk': 1.10.2(patch_hash=7c19e2e959b62bcdf07a3936611b078c517439a83a0280ca3a9757a6cc68c3c0)(@langchain/core@1.2.3(ws@8.20.0))
+      '@langchain/langgraph-sdk': 1.10.2(patch_hash=6d2c8a36f6dc2680266f972ceb95b8dd2a089a9aa70fad6707b59970a42f7754)(@langchain/core@1.2.3(ws@8.20.0))
       vue: 3.5.40(typescript@5.7.3)
     transitivePeerDependencies:
       - react
