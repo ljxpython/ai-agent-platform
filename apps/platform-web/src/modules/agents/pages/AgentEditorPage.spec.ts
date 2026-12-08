@@ -314,4 +314,90 @@ describe("AgentEditorPage - Model Resilience Settings", () => {
       }),
     );
   });
+
+  it("formats model options with provider without duplicating identical model names and updates fallback hint", async () => {
+    mockGetAgent.mockResolvedValueOnce({
+      id: "agent-1",
+      name: "测试智能体",
+      description: "老王的测试Agent",
+      graph_id: "graph-chat",
+      status: "active",
+      context: { model_id: "model-a" },
+      model_resilience: {
+        enabled: true,
+        fallback_model_id: null,
+        max_attempts: 3,
+        attempt_timeout_seconds: 600,
+        total_timeout_seconds: 900,
+      },
+    });
+    mockListRuntimeModels.mockResolvedValueOnce({
+      models: [
+        {
+          id: "model-a",
+          display_name: "deepseek-v4.1-flash",
+          provider: "deepseek",
+          model: "deepseek-v4.1-flash",
+          enabled: true,
+        },
+        {
+          id: "model-b",
+          display_name: "deepseek-v4.1-flash",
+          provider: "siliconflow",
+          model: "deepseek-v4.1-flash",
+          enabled: true,
+        },
+        {
+          id: "model-c",
+          display_name: "DeepSeek V4 (中转)",
+          provider: "custom-proxy",
+          model: "deepseek-v4.1-flash",
+          enabled: true,
+        },
+      ],
+    });
+    mockListRuntimeModelPolicies.mockResolvedValueOnce({ items: [] });
+
+    const wrapper = mount(AgentEditorPage, {
+      global: {
+        stubs: {
+          BaseButton: true,
+          BaseIcon: true,
+          BaseSelect: {
+            props: ["options", "modelValue"],
+            template:
+              '<div class="base-select-stub" :data-options="JSON.stringify(options)" />',
+          },
+          PageHeader: true,
+          StateBanner: true,
+          StatusPill: true,
+          SurfaceCard: { template: "<section><slot /></section>" },
+        },
+      },
+    });
+
+    await flushPromises();
+
+    const text = wrapper.text();
+    expect(text).toContain(
+      "主模型遇临时故障时将在同一次运行内自动重试当前模型",
+    );
+    expect(text).toContain("单次调用超时 (秒)");
+    expect(text).toContain("总超时预算 (秒)");
+    expect(text).toContain("含指数退避重试（1s 起步，上限 30s）");
+
+    const selects = wrapper.findAll(".base-select-stub");
+    const fallbackOptionsAttr =
+      selects[selects.length - 1]?.attributes("data-options");
+    expect(fallbackOptionsAttr).toBeDefined();
+    const fallbackOptions = JSON.parse(fallbackOptionsAttr!);
+    expect(fallbackOptions).toEqual([
+      { value: "", label: "仅重试当前模型（无备用）" },
+      { value: "model-b", label: "deepseek-v4.1-flash (siliconflow)" },
+      {
+        value: "model-c",
+        label: "DeepSeek V4 (中转) (custom-proxy / deepseek-v4.1-flash)",
+      },
+    ]);
+  });
 });

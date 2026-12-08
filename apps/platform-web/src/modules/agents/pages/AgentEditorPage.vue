@@ -182,11 +182,20 @@ const statusOptions = [
   { value: "disabled", label: "停用 (Disabled)" },
 ];
 
+function formatModelOptionLabel(m: RuntimeModelItem): string {
+  const meta: string[] = [];
+  if (m.provider) meta.push(m.provider);
+  if (m.model && m.model !== m.display_name) meta.push(m.model);
+  return meta.length > 0
+    ? `${m.display_name} (${meta.join(" / ")})`
+    : m.display_name;
+}
+
 const modelOptions = computed(() => [
   { value: "", label: "使用项目默认模型" },
   ...models.value.map((m) => ({
     value: m.id,
-    label: `${m.display_name} (${m.model || m.provider})`,
+    label: formatModelOptionLabel(m),
   })),
 ]);
 
@@ -196,7 +205,7 @@ const fallbackModelOptions = computed(() => {
     .filter((m) => m.id !== primaryId)
     .map((m) => ({
       value: m.id,
-      label: `${m.display_name} (${m.model || m.provider})`,
+      label: formatModelOptionLabel(m),
     }));
   return [{ value: "", label: "仅重试当前模型（无备用）" }, ...list];
 });
@@ -971,7 +980,15 @@ onScopeDispose(() => {
                         "
                       />
                       <p class="mt-1 text-[11px] text-gray-400">
-                        主模型故障时切入；已自动排除当前主模型
+                        <template v-if="!resilienceDraft.fallback_model_id">
+                          主模型遇临时故障时将在同一次运行内自动重试当前模型
+                        </template>
+                        <template v-else-if="!context.model_id">
+                          主模型故障时切入；主模型使用项目默认时，运行时若与备用模型相同将自动拦截
+                        </template>
+                        <template v-else>
+                          主模型故障时切入；下拉列表已自动排除当前主模型
+                        </template>
                       </p>
                     </div>
 
@@ -1006,7 +1023,7 @@ onScopeDispose(() => {
 
                   <div class="grid gap-4 md:grid-cols-2">
                     <div>
-                      <label class="pw-input-label">单次等待上限 (秒)</label>
+                      <label class="pw-input-label">单次调用超时 (秒)</label>
                       <input
                         v-model.number="resilienceDraft.attempt_timeout_seconds"
                         type="number"
@@ -1017,12 +1034,13 @@ onScopeDispose(() => {
                         class="pw-input font-mono text-xs"
                       />
                       <p class="mt-1 text-[11px] text-gray-400">
-                        一次调用最多等待时长 (1～900 秒)
+                        单次向模型发起调用的最长等待时间，含完整回复生成 (1～900
+                        秒)
                       </p>
                     </div>
 
                     <div>
-                      <label class="pw-input-label">总等待上限 (秒)</label>
+                      <label class="pw-input-label">总超时预算 (秒)</label>
                       <input
                         v-model.number="resilienceDraft.total_timeout_seconds"
                         type="number"
@@ -1033,7 +1051,8 @@ onScopeDispose(() => {
                         class="pw-input font-mono text-xs"
                       />
                       <p class="mt-1 text-[11px] text-gray-400">
-                        包含重试在内的总耗时预算 (&gt;= 单次，最大 1200 秒)
+                        含指数退避重试（1s 起步，上限 30s）在内的整次调用总预算
+                        (&gt;= 单次，最大 1200 秒)
                       </p>
                     </div>
                   </div>
