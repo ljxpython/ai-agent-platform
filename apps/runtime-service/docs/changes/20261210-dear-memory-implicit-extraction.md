@@ -17,3 +17,10 @@
 - `apps/runtime-service/src/runtime_service/services/dearflow_agent/memory.py`
 - `apps/runtime-service/src/runtime_service/services/dearflow_agent/middleware/memory.py`
 - `apps/runtime-service/tests/services/dearflow_agent/test_memory_contract.py`
+
+## 后续演进建议（暂不实施）
+
+详细架构决策见 [DearFlow 长期记忆遗忘与冲突消解演进决策](../../../../docs/decisions/20261210-dear-memory-eviction-and-conflict.md)，后续优先补齐两项轻量级改进（暂不引入后台多条 LLM 压缩合并）：
+
+1. **新旧事实冲突消解（Contradiction Resolution）**：当新提取或新确认的事实否定/替代已有事实（如技术栈迁移）时，支持识别冲突并提示替换或使旧条目标记失效，避免新旧事实并存误导推理。
+2. **激活 `expires_at` 时效性遗忘**：`FactInput` 已预留 `expires_at` 字段，后续在后台抽取提示词中引导模型为明确具备时间窗口的临时事实（如短期出差、阶段性任务）自动填充过期时间，到期自动淡出而不占用 100 条长期配额。
