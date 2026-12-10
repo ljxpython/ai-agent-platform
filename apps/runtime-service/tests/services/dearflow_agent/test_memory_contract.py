@@ -553,3 +553,207 @@ def test_sharing_during_memory_model_call_rejects_result(monkeypatch):
                 Request(), handler
             )
         )
+
+
+def test_memory_extraction_recovers_from_markdown_fenced_json_validation_error(
+    monkeypatch,
+):
+    events = []
+
+    class Store:
+        def begin_extraction(self, *args, **kwargs):
+            return "2099-01-01T00:00:00+00:00"
+
+        def reserve_extraction_attempt(self, *args, **kwargs):
+            return True
+
+        def propose(self, *args, **kwargs):
+            events.append(("propose", kwargs["candidates"]))
+            return {"status": "proposed", "added": len(kwargs["candidates"])}
+
+        def finish_extraction(self, *args, **kwargs):
+            events.append(("finish", kwargs))
+            return True
+
+    monkeypatch.setattr(middleware_module, "MemoryStorage", Store)
+    monkeypatch.setattr(
+        middleware_module, "memory_scope", lambda runtime: ("t", "p", "u")
+    )
+    monkeypatch.setattr(
+        middleware_module,
+        "memory_allowed",
+        lambda runtime: asyncio.sleep(0, result=True),
+    )
+
+    fenced_payload = (
+        "```json\n"
+        "{\n"
+        '  "candidates": [\n'
+        "    {\n"
+        '      "text": "偏好使用 PostgreSQL 15",\n'
+        '      "category": "preference",\n'
+        '      "quote": "PostgreSQL 15",\n'
+        '      "source_message_id": "human",\n'
+        '      "scope": "project",\n'
+        '      "durability": "stable",\n'
+        '      "authority": "personal_fact"\n'
+        "    }\n"
+        "  ]\n"
+        "}\n"
+        "```"
+    )
+
+    def raise_validation_error(*args, **kwargs):
+        middleware_module.Candidates.model_validate_json(fenced_payload)
+
+    model = SimpleNamespace(
+        with_structured_output=lambda *args, **kwargs: SimpleNamespace(
+            ainvoke=AsyncMock(side_effect=raise_validation_error)
+        ),
+        ainvoke=AsyncMock(
+            return_value=SimpleNamespace(content=fenced_payload, usage_metadata={})
+        ),
+    )
+    middleware = middleware_module.MemoryContextMiddleware(model, sync_mode=True)
+    runtime = SimpleNamespace(
+        execution_info=SimpleNamespace(thread_id="thread", run_id="run")
+    )
+    asyncio.run(
+        middleware.aafter_agent(
+            {
+                "dear_memory_source": {
+                    "id": "human",
+                    "text": "记住，我的项目用 PostgreSQL 15",
+                    "epoch": 1,
+                    "enabled": True,
+                }
+            },
+            runtime,
+        )
+    )
+    assert events[0][0] == "propose"
+    assert events[0][1][0]["text"] == "偏好使用 PostgreSQL 15"
+    assert events[1] == (
+        "finish",
+        {
+            "epoch": 1,
+            "thread_id": "thread",
+            "message_id": "human",
+            "run_id": "run",
+            "status": "succeeded",
+            "count": 1,
+            "error_code": None,
+        },
+    )
+
+
+def test_propose_allows_project_scope_and_whitespace_quote_tolerance():
+    from runtime_service.services.dearflow_agent.memory import _quote_matches_source
+
+    assert _quote_matches_source("PostgreSQL15", "我用 PostgreSQL 15 开发")
+    assert not _quote_matches_source("MySQL", "我用 PostgreSQL 15 开发")
+
+
+def test_memory_extraction_passes_prior_assistant_context_for_coreference(monkeypatch):
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    captured_prompts = []
+    proposed_sources = []
+
+    class Store:
+        def read(self, scope):
+            return {"epoch": 1, "automatic_candidates": True}
+
+        def begin_extraction(self, *args, **kwargs):
+            return "2099-01-01T00:00:00+00:00"
+
+        def reserve_extraction_attempt(self, *args, **kwargs):
+            return True
+
+        def propose(self, *args, **kwargs):
+            proposed_sources.append(kwargs["source_text"])
+            return {"status": "proposed", "added": len(kwargs["candidates"])}
+
+        def finish_extraction(self, *args, **kwargs):
+            return True
+
+    monkeypatch.setattr(middleware_module, "MemoryStorage", Store)
+    monkeypatch.setattr(
+        middleware_module, "memory_scope", lambda runtime: ("t", "p", "u")
+    )
+    monkeypatch.setattr(
+        middleware_module,
+        "memory_allowed",
+        lambda runtime: asyncio.sleep(0, result=True),
+    )
+
+    async def fake_structured_invoke(messages, **kwargs):
+        captured_prompts.append(messages[1].content)
+        return {
+            "parsed": middleware_module.Candidates(
+                candidates=[
+                    middleware_module.Candidate(
+                        text="当前项目主要使用 Go",
+                        quote="我平时主要用前者写后端服务",
+                        source_message_id="h2",
+                        scope="project",
+                        durability="stable",
+                        authority="personal_fact",
+                    )
+                ]
+            ),
+            "raw": SimpleNamespace(usage_metadata={}),
+        }
+
+    model = SimpleNamespace(
+        with_structured_output=lambda *args, **kwargs: SimpleNamespace(
+            ainvoke=fake_structured_invoke
+        )
+    )
+    middleware = middleware_module.MemoryContextMiddleware(model, sync_mode=True)
+    runtime = SimpleNamespace(
+        execution_info=SimpleNamespace(thread_id="thread", run_id="run")
+    )
+    messages = [
+        HumanMessage(id="h1", content="Go 和 Rust 哪个更适合网关？"),
+        AIMessage(id="a1", content="Go 在高并发网关和微服务场景生态更成熟。"),
+        HumanMessage(id="h2", content="我平时主要用前者写后端服务"),
+    ]
+    source_update = asyncio.run(
+        middleware.abefore_agent({"messages": messages}, runtime)
+    )
+    assert "prior_context" in source_update["dear_memory_source"]
+    asyncio.run(
+        middleware.aafter_agent(
+            {"messages": messages, **source_update},
+            runtime,
+        )
+    )
+    assert "<prior_assistant_context>" in captured_prompts[0]
+    assert "Go 在高并发网关" in captured_prompts[0]
+    assert proposed_sources == ["我平时主要用前者写后端服务"]
+
+
+def test_parse_candidates_from_raw_handles_trailing_or_multiple_objects():
+    raw = (
+        "{\n"
+        '  "text": "喜欢深色主题",\n'
+        '  "category": "preference",\n'
+        '  "quote": "深色主题",\n'
+        '  "scope": "personal",\n'
+        '  "durability": "stable",\n'
+        '  "authority": "personal_fact"\n'
+        "},\n"
+        "{\n"
+        '  "text": "后端接口返回蛇形命名",\n'
+        '  "category": "fact",\n'
+        '  "quote": "蛇形命名",\n'
+        '  "scope": "project",\n'
+        '  "durability": "stable",\n'
+        '  "authority": "personal_fact"\n'
+        "}"
+    )
+    parsed = middleware_module._parse_candidates_from_raw(raw)
+    assert len(parsed.candidates) == 2
+    assert parsed.candidates[0].text == "喜欢深色主题"
+    assert parsed.candidates[1].scope == "project"

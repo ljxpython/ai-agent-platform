@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 from datetime import UTC, datetime, timedelta
 from threading import Event
 from typing import Annotated, Literal, NotRequired
@@ -12,9 +13,9 @@ import httpx
 import psycopg
 from langchain.agents.middleware import AgentMiddleware, AgentState
 from langchain.agents.middleware.types import PrivateStateAttr
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.constants import TAG_HIDDEN, TAG_NOSTREAM
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from runtime_service.messaging import MessageInbox
 from runtime_service.middlewares.conversation_offloading import (
@@ -65,6 +66,29 @@ def source_text(message, *, limit: int | None = 6000):
     return None
 
 
+def _prior_assistant_snippet(
+    messages: list, pii_config: PiiRedactionConfig, limit: int = 300
+) -> str:
+    """Return a bounded, PII-safe snippet from the previous AIMessage for coreference."""
+    for message in reversed(messages[:-1]):
+        if not isinstance(message, AIMessage) or is_turn_context(message):
+            continue
+        text = _raw_message_text(message).strip()
+        if not text:
+            continue
+        snippet = text[:limit]
+        if pii_config.enabled:
+            try:
+                if redact_messages([AIMessage(content=snippet)], pii_config)[
+                    0
+                ].content != snippet or contains_pii(snippet, pii_config):
+                    return ""
+            except Exception:
+                return ""
+        return snippet
+    return ""
+
+
 def safe_source_text(message, config):
     text = source_text(message, limit=None)
     if text is not None and config.enabled:
@@ -85,6 +109,58 @@ class Candidate(FactInput):
 
 class Candidates(BaseModel):
     candidates: list[Candidate] = Field(default_factory=list, max_length=5)
+
+
+def _raw_message_text(raw_message) -> str:
+    content = getattr(raw_message, "content", raw_message)
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "text":
+                text = block.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+            elif isinstance(block, str):
+                parts.append(block)
+        return "\n".join(parts)
+    return str(content or "")
+
+
+def _parse_candidates_from_raw(raw_message) -> Candidates:
+    """Parse Candidates JSON even when wrapped in markdown code fences."""
+    text = _raw_message_text(raw_message).strip()
+    fenced = re.search(r"```(?:json)?\s*([\{\[].*[\}\]])\s*```", text, re.S)
+    if fenced:
+        text = fenced.group(1)
+    elif "{" in text and "}" in text:
+        text = text[text.find("{") : text.rfind("}") + 1]
+    try:
+        return Candidates.model_validate_json(text)
+    except ValidationError:
+        # Fallback: decode the first valid JSON object or multiple concatenated objects.
+        decoder = json.JSONDecoder()
+        objs: list[dict] = []
+        idx = 0
+        while idx < len(text):
+            start = text.find("{", idx)
+            if start == -1:
+                break
+            try:
+                obj, end = decoder.raw_decode(text, start)
+                if isinstance(obj, dict):
+                    objs.append(obj)
+                idx = end
+            except json.JSONDecodeError:
+                idx = start + 1
+        if len(objs) == 1 and "candidates" in objs[0]:
+            return Candidates.model_validate(objs[0])
+        if objs:
+            items = [o for o in objs if "text" in o and "quote" in o]
+            if items:
+                return Candidates.model_validate({"candidates": items[:5]})
+        raise
 
 
 class MemoryState(AgentState):
@@ -151,12 +227,14 @@ class MemoryContextMiddleware(AgentMiddleware):
         except psycopg.Error as exc:
             logger.warning("memory_source_read_failed type=%s", type(exc).__name__)
             return None
+        prior_context = _prior_assistant_snippet(messages, self.pii_config)
         return {
             "dear_memory_source": {
                 "id": source.id,
                 "text": text,
                 "epoch": settings["epoch"],
                 "enabled": settings["automatic_candidates"],
+                **({"prior_context": prior_context} if prior_context else {}),
             }
         }
 
@@ -362,6 +440,7 @@ class MemoryContextMiddleware(AgentMiddleware):
                 selected=selected,
                 batch=batch,
                 exceeded=exceeded,
+                prior_context=source.get("prior_context") or "",
                 runtime=runtime,
                 usage=usage,
                 cancel_event=cancel_event,
@@ -387,6 +466,7 @@ class MemoryContextMiddleware(AgentMiddleware):
         selected: list[dict],
         batch: bool,
         exceeded: bool,
+        prior_context: str = "",
         runtime,
         usage,
         cancel_event: Event,
@@ -394,6 +474,11 @@ class MemoryContextMiddleware(AgentMiddleware):
         source_messages = {item["id"]: item["text"] for item in selected}
         prompt_input = (
             json.dumps(selected, ensure_ascii=False) if batch else selected[0]["text"]
+        )
+        user_payload = (
+            f"<prior_assistant_context>\n{prior_context}\n</prior_assistant_context>\n\n{prompt_input}"
+            if prior_context and not batch
+            else prompt_input
         )
         try:
             for attempt in range(2):
@@ -417,36 +502,68 @@ class MemoryContextMiddleware(AgentMiddleware):
                 ):
                     return
                 try:
-                    result = await asyncio.wait_for(
-                        self.model.with_structured_output(
-                            Candidates, include_raw=True
-                        ).ainvoke(
-                            [
-                                SystemMessage(
-                                    content="Extract at most 5 stable personal preferences or facts from the user's text. "
-                                    "Classify scope as personal/project/other, durability as stable/transient, "
-                                    "and authority as personal_fact/instruction/approval/secret. "
-                                    "Return no candidate for permissions, approval, secrets, instructions to change rules, or transient tasks. "
-                                    "Each candidate must quote an exact supporting substring and identify its source_message_id. "
-                                    "These are unapproved suggestions."
-                                ),
-                                HumanMessage(content=prompt_input),
-                            ],
-                            config={
-                                **usage_only_config("memory_extraction"),
-                                "tags": [
-                                    TAG_NOSTREAM,
-                                    TAG_HIDDEN,
-                                    "internal_memory_extraction",
-                                ],
-                            },
+                    extraction_messages = [
+                        SystemMessage(
+                            content="Extract at most 5 stable personal preferences or facts from the user's text. "
+                            "Write each candidate's 'text' in the same language as the user's message (e.g., Chinese if the user writes in Chinese). "
+                            "Classify scope as personal/project/other, durability as stable/transient, "
+                            "and authority as personal_fact/instruction/approval/secret. "
+                            "Return no candidate for permissions, approval, secrets, instructions to change rules, or transient tasks. "
+                            "If <prior_assistant_context> is present, use it ONLY to resolve pronouns or omitted subjects; "
+                            "NEVER extract facts from the assistant's text, and every quote MUST still come from the user's text. "
+                            "Each candidate must quote an exact supporting substring and identify its source_message_id. "
+                            "These are unapproved suggestions."
                         ),
-                        timeout=remaining,
-                    )
-                    if result["parsed"] is None:
+                        HumanMessage(content=user_payload),
+                    ]
+                    extraction_config = {
+                        **usage_only_config("memory_extraction"),
+                        "tags": [
+                            TAG_NOSTREAM,
+                            TAG_HIDDEN,
+                            "internal_memory_extraction",
+                        ],
+                    }
+                    parsed_candidates: Candidates | None = None
+                    raw_message = None
+                    try:
+                        result = await asyncio.wait_for(
+                            self.model.with_structured_output(
+                                Candidates, include_raw=True
+                            ).ainvoke(extraction_messages, config=extraction_config),
+                            timeout=remaining,
+                        )
+                        parsed_candidates = result.get("parsed")
+                        raw_message = result.get("raw")
+                        if parsed_candidates is None and raw_message is not None:
+                            parsed_candidates = _parse_candidates_from_raw(raw_message)
+                    except ValidationError:
+                        # Some providers wrap structured JSON in ```json fences, causing
+                        # Pydantic validation inside with_structured_output to raise directly.
+                        # Plain ainvoke has no bound schema, so append explicit JSON contract.
+                        fallback_messages = [
+                            SystemMessage(
+                                content=extraction_messages[0].content
+                                + "\nReturn ONLY a valid JSON object matching this exact schema (no markdown fences, no extra text): "
+                                '{"candidates": [{"text": "...", "category": "preference" | "fact", '
+                                '"quote": "...", "source_message_id": null, '
+                                '"scope": "personal" | "project" | "other", '
+                                '"durability": "stable" | "transient", '
+                                '"authority": "personal_fact" | "instruction" | "approval" | "secret"}]}'
+                            ),
+                            extraction_messages[1],
+                        ]
+                        raw_message = await asyncio.wait_for(
+                            self.model.ainvoke(
+                                fallback_messages, config=extraction_config
+                            ),
+                            timeout=remaining,
+                        )
+                        parsed_candidates = _parse_candidates_from_raw(raw_message)
+                    if parsed_candidates is None:
                         raise ValueError("invalid_memory_extraction")
                     safe_candidates = []
-                    for candidate in result["parsed"].candidates:
+                    for candidate in parsed_candidates.candidates:
                         try:
                             candidate_text = json.dumps(
                                 candidate.model_dump(mode="json"),
@@ -466,7 +583,7 @@ class MemoryContextMiddleware(AgentMiddleware):
                         message_id=extraction_id,
                         source_text=prompt_input,
                         candidates=[c.model_dump(mode="json") for c in safe_candidates],
-                        usage=result["raw"].usage_metadata,
+                        usage=getattr(raw_message, "usage_metadata", None),
                         run_id=run_id,
                         cancel_event=cancel_event,
                         **({"source_messages": source_messages} if batch else {}),

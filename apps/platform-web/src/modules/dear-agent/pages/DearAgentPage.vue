@@ -629,9 +629,18 @@ watch(
         ? (threads.value.find((t) => t.thread_id === threadId) ??
           chatSessionStore.getSession(projectId, threadId)?.thread)
         : undefined;
+    const resolveThreadGraph = (
+      metadata: Record<string, unknown> | null | undefined,
+    ) => {
+      if (!metadata) return undefined;
+      const taskSpec = metadata.task_spec as
+        | Record<string, unknown>
+        | undefined;
+      return textParam(metadata.graph_id) || textParam(taskSpec?.agent_key);
+    };
     const hasSyncThread =
       !threadId ||
-      Boolean(cachedThread && textParam(cachedThread.metadata?.graph_id));
+      Boolean(cachedThread && resolveThreadGraph(cachedThread.metadata));
     if (!hasSyncThread || !target.value) {
       loading.value = !hasSyncThread;
     }
@@ -640,14 +649,14 @@ watch(
       let graphId = textParam(graph);
       let storedThread: ChatThread | undefined = cachedThread;
       if (threadId) {
-        if (!storedThread || !textParam(storedThread.metadata?.graph_id)) {
+        if (!storedThread || !resolveThreadGraph(storedThread.metadata)) {
           storedThread = await service.value.get(threadId);
         }
         if (storedThread) {
           chatSessionStore.setSessionThread(projectId, threadId, storedThread);
         }
         const metadata = storedThread.metadata ?? {};
-        const storedGraph = textParam(metadata.graph_id);
+        const storedGraph = resolveThreadGraph(metadata);
         const storedAgent = textParam(metadata.agent_id);
         if (
           !storedGraph ||

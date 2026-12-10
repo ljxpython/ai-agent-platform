@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import re
 from datetime import UTC, datetime
 from threading import Event
 from typing import Literal
@@ -31,6 +33,21 @@ from runtime_service.services.dearflow_agent.governance_storage import (
 )
 from runtime_service.services.dearflow_agent.relevance import mmr_rerank
 from runtime_service.workspace.documents import DocumentError
+
+logger = logging.getLogger(__name__)
+
+
+def _quote_matches_source(quote: str, actual_text: str) -> bool:
+    """Check whether quote is grounded in actual_text, tolerating whitespace differences."""
+    stripped = quote.strip()
+    if not stripped:
+        return False
+    if stripped in actual_text:
+        return True
+    compact_quote = re.sub(r"\s+", "", stripped)
+    compact_source = re.sub(r"\s+", "", actual_text)
+    return bool(compact_quote) and compact_quote in compact_source
+
 
 GENERIC_QUERY_PHRASES = (
     "记忆",
@@ -541,12 +558,14 @@ class MemoryStorage:
                 fingerprint(f["text"]) for f in doc["facts"] + doc["candidates"]
             } | set(doc["deleted_digests"])
             added = 0
+            dropped: dict[str, int] = {}
             for candidate in candidates[:5]:
                 if run_id and (
-                    candidate.get("scope") != "personal"
+                    candidate.get("scope") not in {"personal", "project"}
                     or candidate.get("durability") != "stable"
                     or candidate.get("authority") != "personal_fact"
                 ):
+                    dropped["policy"] = dropped.get("policy", 0) + 1
                     continue
                 quote = candidate.get("quote", "")
                 actual_id = candidate.get("source_message_id")
@@ -554,6 +573,7 @@ class MemoryStorage:
                     if actual_id is None and len(source_messages) == 1:
                         actual_id = next(iter(source_messages))
                     if actual_id not in source_messages:
+                        dropped["missing_source"] = dropped.get("missing_source", 0) + 1
                         continue
                     actual_text = source_messages[actual_id]
                 else:
@@ -573,13 +593,17 @@ class MemoryStorage:
                     }
                 )
                 if (
-                    not quote.strip()
-                    or quote not in actual_text
+                    not _quote_matches_source(quote, actual_text)
                     or not value.text.strip()
                     or value.expires_at
                     and value.expires_at <= now()
-                    or fingerprint(value.text) in known
                 ):
+                    dropped["invalid_quote_or_empty"] = (
+                        dropped.get("invalid_quote_or_empty", 0) + 1
+                    )
+                    continue
+                if fingerprint(value.text) in known:
+                    dropped["duplicate"] = dropped.get("duplicate", 0) + 1
                     continue
 
                 # Fact near-duplicate deduplication gate
@@ -593,6 +617,7 @@ class MemoryStorage:
                     if near_dup in doc["candidates"]:
                         near_dup["revision"] = near_dup.get("revision", 1) + 1
                     known.add(fingerprint(value.text))
+                    dropped["near_duplicate"] = dropped.get("near_duplicate", 0) + 1
                     continue
 
                 if len(doc["candidates"]) >= 100:
@@ -616,6 +641,13 @@ class MemoryStorage:
                 doc["candidates"].append(fact)
                 known.add(fingerprint(value.text))
                 added += 1
+            if dropped:
+                logger.info(
+                    "memory_candidates_dropped thread_id=%s run_id=%s reasons=%s",
+                    thread_id,
+                    run_id,
+                    dropped,
+                )
             if source_key not in doc["sources"]:
                 if len(doc["sources"]) >= 2000:
                     doc["sources"] = trim_bounded_list(

@@ -48,6 +48,11 @@ const mockList = vi.fn().mockResolvedValue([
   },
 ]);
 
+const mockGet = vi.fn().mockResolvedValue({
+  thread_id: "th-1",
+  metadata: { graph_id: "dearflow_agent" },
+});
+
 vi.mock("@/services/threads/session.service", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/services/threads/session.service")
@@ -57,10 +62,7 @@ vi.mock("@/services/threads/session.service", async (importOriginal) => ({
     list: mockList,
     count: vi.fn().mockResolvedValue(2),
     remove: vi.fn().mockResolvedValue({}),
-    get: vi.fn().mockResolvedValue({
-      thread_id: "th-1",
-      metadata: { graph_id: "dearflow_agent" },
-    }),
+    get: mockGet,
   }),
 }));
 
@@ -220,5 +222,43 @@ describe("DearAgentPage.vue", () => {
 
     const sessionEl = wrapper.findAll('[data-testid="dear-session"]').at(-1)!;
     expect(sessionEl.attributes("data-thread")).toBe("th-2");
+  });
+
+  it("resolves graph_id from task_spec.agent_key for cron threads without metadata.graph_id", async () => {
+    mockGet.mockResolvedValueOnce({
+      thread_id: "th-cron-1",
+      metadata: {
+        cron_id: "cron-1",
+        task_spec: { agent_key: "dearflow_agent", title: "定时任务" },
+      },
+    });
+    routeState.params.projectId = "proj-1";
+    routeState.params.threadId = "th-cron-1";
+    routeState.query = {};
+    const wrapper = mount(DearAgentPageHost, {
+      global: {
+        stubs: {
+          DearAgentThreadSidebar: true,
+          ChatSession: {
+            props: ["projectId", "graphId", "threadId"],
+            template:
+              '<div data-testid="dear-session" :data-graph="graphId" :data-thread="threadId"><slot name="target" /><slot name="actions" /></div>',
+          },
+          WorkspaceProjectSwitcher: true,
+          UserMenu: true,
+          BaseDialog: true,
+          BaseButton: true,
+          BaseIcon: true,
+          EmptyState: true,
+        },
+      },
+    });
+
+    await flushPromises();
+
+    const sessionEl = wrapper.findAll('[data-testid="dear-session"]').at(-1)!;
+    expect(sessionEl.exists()).toBe(true);
+    expect(sessionEl.attributes("data-graph")).toBe("dearflow_agent");
+    expect(sessionEl.attributes("data-thread")).toBe("th-cron-1");
   });
 });

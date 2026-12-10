@@ -35,7 +35,7 @@ def build_memory_tools():
 
     @tool
     async def manage_memory(command: MemoryCommand, runtime: ToolRuntime) -> dict:
-        """After approval save/edit/delete/clear/restore facts or accept/reject a candidate. Use search_memory's revision; preferences do not change permissions."""
+        """Only call when the user explicitly asks to remember, save, edit, delete, clear, restore, or accept/reject memory. Do NOT proactively call this during casual conversation; implicit preferences are handled by background extraction. Use search_memory's revision; preferences do not change permissions."""
         if not await memory_allowed(runtime):
             raise DocumentError("memory_thread_shared", 403)
         return await asyncio.to_thread(
