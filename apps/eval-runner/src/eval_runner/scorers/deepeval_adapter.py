@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from eval_runner.domain.contracts import Case, Evidence, MetricResult, parse_few_shot_examples
@@ -142,11 +143,66 @@ def _format_tool_trace(evidence: Evidence) -> str:
             "name": e.get("name"),
             "status": e.get("status"),
             "args": e.get("args"),
-            "output_preview": str(e.get("output_preview") or "")[:300],
+            "output_preview": str(e.get("output_preview") or "")[:800],
         }
         for e in evidence.tool_events[:30]
     ]
     return json.dumps(compact, ensure_ascii=False)
+
+
+def _format_artifacts_context(
+    artifacts: dict[str, str],
+    *,
+    focus_text: str = "",
+    per_item_limit: int = 8000,
+    total_limit: int = 24000,
+) -> dict[str, str]:
+    """Build bounded artifact snippets for L2 judges without blinding mid/tail evidence."""
+    tokens = sorted(
+        {t for t in re.findall(r"[A-Za-z0-9_.-]{3,}", focus_text)},
+        key=len,
+        reverse=True,
+    )[:30]
+    summary: dict[str, str] = {}
+    remaining = total_limit
+    for path, raw in list(artifacts.items())[:8]:
+        if remaining <= 0:
+            break
+        text = str(raw or "")
+        budget = min(per_item_limit, remaining)
+        if len(text) <= budget:
+            summary[path] = text
+            remaining -= len(text)
+            continue
+
+        head_cap = budget // 3
+        tail_cap = budget // 3
+        mid_cap = budget - head_cap - tail_cap
+        head = text[:head_cap]
+        tail = text[-tail_cap:] if tail_cap > 0 else ""
+        middle = text[head_cap : len(text) - tail_cap]
+
+        matched_lines: list[str] = []
+        used = 0
+        if tokens and mid_cap > 80:
+            base_line = text[:head_cap].count("\n") + 1
+            for offset, line in enumerate(middle.splitlines()):
+                if any(tok in line for tok in tokens):
+                    entry = f"L{base_line + offset}: {line[:240]}"
+                    if used + len(entry) + 1 > mid_cap:
+                        break
+                    matched_lines.append(entry)
+                    used += len(entry) + 1
+
+        parts = [head, f"\n... [truncated {len(text) - budget} chars] ...\n"]
+        if matched_lines:
+            parts.append("[matched middle lines]\n" + "\n".join(matched_lines) + "\n...\n")
+        if tail:
+            parts.append(tail)
+        snippet = "".join(parts)
+        summary[path] = snippet
+        remaining -= len(snippet)
+    return summary
 
 
 def _format_few_shot_anchor(params: dict[str, Any] | None) -> str:
@@ -268,6 +324,7 @@ def evaluate_l2_deepeval(
         or ""
     )
 
+    actual_output = _format_actual_output(evidence)
     whitebox_context = list(evidence.retrieved_contexts)
     sim_block = _format_simulation_interactions(evidence)
     if sim_block:
@@ -275,10 +332,11 @@ def evaluate_l2_deepeval(
     if evidence.tool_events:
         whitebox_context.append(f"[工具轨迹]\n{_format_tool_trace(evidence)}")
     if evidence.artifacts:
-        summary_arts = {k: v[:600] for k, v in list(evidence.artifacts.items())[:8]}
+        summary_arts = _format_artifacts_context(
+            evidence.artifacts,
+            focus_text=f"{actual_output}\n{expected_output}",
+        )
         whitebox_context.append(f"[工作区产物]\n{json.dumps(summary_arts, ensure_ascii=False)}")
-
-    actual_output = _format_actual_output(evidence)
     test_case = LLMTestCase(
         input=user_input,
         actual_output=actual_output,

@@ -1720,3 +1720,33 @@ def test_approval_rule_allows_post_approve_subsequent_snapshot():
     leak_res = evaluate_l1_rules(case, leak_ev)
     assert leak_res[0].passed is False
     assert "pre_approval_write" in leak_res[0].reason
+
+
+def test_l2_format_artifacts_context_preserves_long_docs_and_middle_evidence():
+    from eval_runner.scorers.deepeval_adapter import _format_artifacts_context
+
+    # 1. Three ~5KB docs (similar to df-stress-04) fit intact within total budget
+    docs = {}
+    for idx, marker in enumerate(["TIMEOUT_V1_30S", "TIMEOUT_V2_10S", "MIGRATION_DEPRECATED"], 1):
+        lines = [f"# Doc {idx}"] + [f"line {i}: baseline info" for i in range(1, 160)]
+        lines[135] = f"line 135: {marker}"
+        docs[f"/workspace/uploads/doc_{idx}.md"] = "\n".join(lines)
+
+    res_docs = _format_artifacts_context(docs, focus_text="TIMEOUT_V2_10S")
+    assert "TIMEOUT_V1_30S" in res_docs["/workspace/uploads/doc_1.md"]
+    assert "TIMEOUT_V2_10S" in res_docs["/workspace/uploads/doc_2.md"]
+    assert "MIGRATION_DEPRECATED" in res_docs["/workspace/uploads/doc_3.md"]
+
+    # 2. Oversized 30KB log still surfaces matched middle line & tail
+    big_lines = [f"2026-12-01 INFO seq={i} ok" for i in range(1, 601)]
+    big_lines[427] = "2026-12-01 CRITICAL ERR_DATA_CORRUPTION shard=shard-07"
+    res_big = _format_artifacts_context(
+        {"/workspace/uploads/app_prod.log": "\n".join(big_lines)},
+        focus_text="ERR_DATA_CORRUPTION shard-07",
+        per_item_limit=4000,
+        total_limit=8000,
+    )
+    snippet = res_big["/workspace/uploads/app_prod.log"]
+    assert "ERR_DATA_CORRUPTION" in snippet
+    assert "seq=600" in snippet
+    assert len(snippet) <= 4200
