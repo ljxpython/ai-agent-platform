@@ -82,6 +82,9 @@ def summarize_run_cases(cases: list[dict[str, Any]]) -> dict[str, Any]:
             },
             "metrics_breakdown": {},
             "total_cost_usd": 0.0,
+            "agent_total_cost_usd": 0.0,
+            "judge_total_cost_usd": 0.0,
+            "avg_agent_cost_usd": None,
             "pass_power_k": None,
         }
 
@@ -120,6 +123,33 @@ def summarize_run_cases(cases: list[dict[str, Any]]) -> dict[str, Any]:
     )
 
     total_cost = round(sum(float(c.get("cost_usd") or 0.0) for c in active), 6)
+    agent_costs: list[float] = []
+    judge_costs: list[float] = []
+    for c in active:
+        tu = c.get("token_usage") or {}
+        row_total = float(c.get("cost_usd") or 0.0)
+        j_raw = tu.get("judge_cost_usd") if isinstance(tu, dict) else None
+        a_raw = tu.get("agent_cost_usd") if isinstance(tu, dict) else None
+        j_val = float(j_raw) if isinstance(j_raw, (int, float)) else 0.0
+        if isinstance(a_raw, (int, float)):
+            a_val = float(a_raw)
+        elif isinstance(j_raw, (int, float)):
+            a_val = max(0.0, row_total - j_val)
+        else:
+            a_val = row_total
+        judge_costs.append(j_val)
+        is_infra_blank = (
+            c.get("error_category") in {"runtime_error", "eval_error"}
+            or c.get("status") == "error"
+        ) and a_val <= 0.0
+        if not is_infra_blank:
+            agent_costs.append(a_val)
+
+    agent_total_cost = round(sum(agent_costs), 6)
+    judge_total_cost = round(sum(judge_costs), 6)
+    avg_agent_cost = (
+        round(agent_total_cost / len(agent_costs), 6) if agent_costs else None
+    )
     scored_vals = [
         float(c["overall_score"])
         for c in active
@@ -242,5 +272,8 @@ def summarize_run_cases(cases: list[dict[str, Any]]) -> dict[str, Any]:
         "error_breakdown": breakdown,
         "metrics_breakdown": metrics_breakdown,
         "total_cost_usd": total_cost,
+        "agent_total_cost_usd": agent_total_cost,
+        "judge_total_cost_usd": judge_total_cost,
+        "avg_agent_cost_usd": avg_agent_cost,
         "pass_power_k": pass_power_k,
     }

@@ -21,6 +21,12 @@ from runtime_service.messaging import MessageInbox
 from runtime_service.middlewares.conversation_offloading import (
     is_conversation_maintenance,
 )
+from runtime_service.middlewares.turn_context import (
+    inject_turn_context as with_turn_context,
+)
+from runtime_service.middlewares.turn_context import (
+    is_turn_context_message as is_turn_context,
+)
 from runtime_service.observability.usage import (
     current_runtime_usage_callback,
     usage_only_config,
@@ -35,10 +41,6 @@ from runtime_service.runtime.pii import (
 from runtime_service.runtime.planning import plan_is_active
 from runtime_service.services.dearflow_agent.memory import FactInput, MemoryStorage
 from runtime_service.services.dearflow_agent.memory_access import memory_allowed
-from runtime_service.services.dearflow_agent.middleware.dynamic_context import (
-    is_turn_context,
-    with_turn_context,
-)
 from runtime_service.services.dearflow_agent.prescreen import prescreen_conversation
 from runtime_service.services.dearflow_agent.tools.memory import memory_scope
 

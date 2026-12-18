@@ -11,21 +11,17 @@ from langchain_openai import ChatOpenAI
 from runtime_service.errors import RuntimeAuthError
 from runtime_service.middlewares import (
     ExecutionBudgetMiddleware,
-    MessageQueueMiddleware,
-    ModelCallTimeoutMiddleware,
-    ModelErrorMiddleware,
-    ModelResilienceMiddleware,
-    PiiRedactionMiddleware,
-    RuntimeConfigMiddleware,
     SoftToolCallBudgetMiddleware,
+    StateSizeAlertMiddleware,
     TimeoutWrapupMiddleware,
-    TokenBudgetMiddleware,
-    ToolOutputPruningMiddleware,
+    ToolTimeoutMiddleware,
+    build_in_memory_context_head_middlewares,
+    build_in_memory_context_tail_middlewares,
     build_in_memory_summarization,
+    build_loop_detection_middlewares,
+    build_model_resilience_middlewares,
     inject_turn_context,
-    resolve_pruning_trigger_tokens,
 )
-from runtime_service.middlewares.retry import RuntimeModelRetryMiddleware
 from runtime_service.observability import with_langfuse_tracing
 from runtime_service.observability.startup import StartupDiagnostics
 from runtime_service.runtime import (
@@ -40,9 +36,9 @@ from runtime_service.runtime import (
     runtime_context_hash,
     verified_delegation_from_user,
 )
+from runtime_service.runtime.modes import apply_reasoning, resolve_mode
 from runtime_service.runtime.pii import pii_config_for_facts
 from runtime_service.runtime.run_budget import RUN_BUDGET_KEY, read_run_budget
-from runtime_service.services.dearflow_agent.modes import apply_reasoning, resolve_mode
 from runtime_service.services.platform_assistant.approval import create_platform_agent
 from runtime_service.services.platform_assistant.capabilities import TOOL_NAMES
 from runtime_service.services.platform_assistant.prompts import (
@@ -203,9 +199,10 @@ async def build_agent(config, startup):
     budget = read_run_budget(config, required=facts.scope.operation == "run-create")
     startup.metadata["model_id"] = resolved.model_id
     middleware = [
-        TokenBudgetMiddleware(exit_behavior="end"),
-        _build_summarization(summary_model, pii_config=pii if pii.enabled else None),
-        RuntimeConfigMiddleware(
+        *build_in_memory_context_head_middlewares(
+            summary_model=summary_model,
+            summary_prompt=ASSISTANT_SUMMARY_PROMPT,
+            pii_config=pii,
             principal=facts.principal,
             policy=facts.policy,
             defaults=DEFAULTS,
@@ -221,30 +218,26 @@ async def build_agent(config, startup):
             run_limit=30, warning_calls=5, graph_key="platform_assistant"
         ),
         TimeoutWrapupMiddleware(budget, graph_key="platform_assistant"),
-        *(
-            [
-                ModelResilienceMiddleware(
-                    bundle.policy,
-                    fallback_model,
-                    primary_model_id=resolved.model_id,
-                    context_recovery=True,
-                )
-            ]
-            if bundle.policy.enabled
-            else []
+        *build_model_resilience_middlewares(
+            policy=bundle.policy,
+            fallback_model=fallback_model,
+            primary_model_id=resolved.model_id,
+            retry_metadata=startup.metadata,
+            delegated=bundle.policy.enabled,
+            context_recovery=True,
         ),
-        RuntimeModelRetryMiddleware(startup.metadata, delegated=bundle.policy.enabled),
-        ModelErrorMiddleware(startup.metadata),
-        ModelCallTimeoutMiddleware(
-            bundle.policy.attempt_timeout_seconds if bundle.policy.enabled else None
+        ToolTimeoutMiddleware(),
+        *build_loop_detection_middlewares(
+            TOOL_NAMES,
+            observed_tools=TOOL_NAMES,
+            graph_key="platform_assistant",
+            metadata=startup.metadata,
         ),
-        MessageQueueMiddleware(),
-        *([PiiRedactionMiddleware(pii)] if pii.enabled else []),
-        ToolOutputPruningMiddleware(
-            keep_recent=4,
-            min_chars=4096,
-            trigger_tokens=resolve_pruning_trigger_tokens(model),
+        *build_in_memory_context_tail_middlewares(
+            model=model,
+            pii_config=pii,
         ),
+        StateSizeAlertMiddleware(graph_key="platform_assistant"),
     ]
     agent = create_platform_agent(
         model=model,

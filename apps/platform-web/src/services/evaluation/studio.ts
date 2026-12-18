@@ -305,8 +305,11 @@ export interface PatrolGateConfigPayload {
   min_l1_pass_rate: number;
   max_loop_rate: number;
   max_p95_ttft_ms: number | null;
+  max_total_cost_usd?: number | null;
+  max_avg_agent_cost_usd?: number | null;
   regression_drop_threshold: number;
   ttft_spike_ratio: number;
+  max_cost_spike_ratio?: number;
   consecutive_alert_threshold: number;
 }
 

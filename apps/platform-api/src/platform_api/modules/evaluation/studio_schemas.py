@@ -137,8 +137,11 @@ class PatrolGateConfig(StrictBody):
     min_l1_pass_rate: float = Field(default=0.90, ge=0.0, le=1.0)
     max_loop_rate: float = Field(default=0.10, ge=0.0, le=1.0)
     max_p95_ttft_ms: int | None = Field(default=None, ge=100, le=600000)
+    max_total_cost_usd: float | None = Field(default=None, gt=0, le=10000)
+    max_avg_agent_cost_usd: float | None = Field(default=None, gt=0, le=1000)
     regression_drop_threshold: float = Field(default=0.05, ge=0.0, le=1.0)
     ttft_spike_ratio: float = Field(default=0.50, ge=0.0, le=10.0)
+    max_cost_spike_ratio: float = Field(default=0.50, ge=0.0, le=10.0)
     consecutive_alert_threshold: int = Field(default=1, ge=1, le=10)
 
 

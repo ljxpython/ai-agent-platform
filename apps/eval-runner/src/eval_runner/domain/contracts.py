@@ -178,3 +178,5 @@ class GateLimits(StrictModel):
     min_tsr: float = Field(default=0.8, ge=0.0, le=1.0)
     max_loop_rate: float = Field(default=0.1, ge=0.0, le=1.0)
     max_p95_ttft_ms: int | None = Field(default=None, ge=1)
+    max_total_cost_usd: float | None = Field(default=None, gt=0)
+    max_avg_agent_cost_usd: float | None = Field(default=None, gt=0)

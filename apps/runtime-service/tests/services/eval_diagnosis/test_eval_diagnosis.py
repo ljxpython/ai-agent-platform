@@ -901,3 +901,66 @@ def test_eval_diagnosis_adaptive_routing_direct_vs_parallel_map_reduce(monkeypat
         "case-5",
     ]
     assert 1 <= concurrent_peak <= 3
+
+
+def test_case_auditor_subagent_auto_repairs_invalid_json_output(monkeypatch):
+    from types import SimpleNamespace
+
+    from langchain_core.messages import AIMessage, HumanMessage
+    from support import BindableFakeMessagesChatModel
+
+    from runtime_service.services.eval_diagnosis.schemas import parse_case_audit_report
+    from runtime_service.services.eval_diagnosis.subagents import (
+        build_case_auditor_subagent,
+    )
+
+    monkeypatch.setattr(
+        "runtime_service.services.eval_diagnosis.tools.safe_eval_internal_post",
+        lambda action, path, payload: {
+            "eval_rubric": {"case_key": payload["case_key"], "metrics": []},
+            "agent_execution_transcript": {"conversation_turns": [], "tool_events": []},
+            "infra_and_error_signals": {"has_infra_anomaly": False},
+            "compact_metrics_summary": {},
+            "packet_meta": {"truncated": False},
+        },
+    )
+    facts = SimpleNamespace(principal=SimpleNamespace(project_id="proj-1"))
+    valid_json = json.dumps(
+        {
+            "case_key": "df-repair-01",
+            "root_cause_layer": "reasoning_gap",
+            "judge_validity": "accurate",
+            "broken_turn": "第 2 轮漏调工具",
+            "evidence_quotes": ["裁判 reason: 未调用预期检索工具"],
+            "minimal_fix_target": "在 System Prompt 明确检索前置要求",
+        },
+        ensure_ascii=False,
+    )
+    sub_model = BindableFakeMessagesChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "read_case_diagnosis_packet",
+                        "args": {"run_id": "run-r1", "case_key": "df-repair-01"},
+                        "id": "call-r1",
+                    }
+                ],
+            ),
+            # First final attempt is prose instead of JSON; guard must repair in 1 retry.
+            AIMessage(content="结论：我觉得这是 reasoning_gap。"),
+            AIMessage(content=valid_json),
+        ]
+    )
+    spec = build_case_auditor_subagent(model=sub_model, facts=facts)
+    out = spec["runnable"].invoke(
+        {
+            "messages": [
+                HumanMessage(content="核查 run_id=run-r1, case_key=df-repair-01")
+            ]
+        }
+    )
+    parsed = parse_case_audit_report(out["messages"][-1].content)
+    assert parsed["case_key"] == "df-repair-01"
+    assert parsed["root_cause_layer"] == "reasoning_gap"

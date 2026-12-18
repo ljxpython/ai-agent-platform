@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+from collections.abc import Iterable
 from typing import Annotated, Any, NotRequired
 from uuid import uuid4
 
@@ -176,6 +177,44 @@ def _graph_namespace(config) -> str:
     return namespace.rpartition("|")[0]
 
 
+def _latest_completed_error_batch(
+    messages,
+) -> tuple[str, str | None, bool] | None:
+    """Inspect the latest completed batch for consecutive tool-error tracking.
+
+    Returns `(cursor, single_error_tool_name, all_errors)` or `None` when incomplete.
+    """
+
+    results: dict[str, ToolMessage] = {}
+    ai = None
+    for message in reversed(messages[-MAX_MESSAGES:]):
+        if isinstance(message, ToolMessage):
+            if message.tool_call_id in results or len(results) >= MAX_CALLS:
+                return None
+            results[message.tool_call_id] = message
+        elif isinstance(message, AIMessage):
+            ai = message
+            break
+        else:
+            return None
+    if ai is None or ai.invalid_tool_calls or not 0 < len(ai.tool_calls) <= MAX_CALLS:
+        return None
+    cursor = _message_id(ai)
+    ids = [call.get("id") for call in ai.tool_calls]
+    if not cursor or len(set(ids)) != len(ids) or set(ids) != set(results):
+        return None
+    error_names: list[str] = []
+    for call in ai.tool_calls:
+        result = results[call["id"]]
+        if result.status == "error":
+            error_names.append(str(call.get("name") or result.name or "tool"))
+        else:
+            return cursor, None, False
+    unique_names = set(error_names)
+    single_tool = next(iter(unique_names)) if len(unique_names) == 1 else None
+    return cursor, single_tool, True
+
+
 class LoopDetectionMiddleware(AgentMiddleware):
     state_schema = LoopDetectionState
 
@@ -183,16 +222,36 @@ class LoopDetectionMiddleware(AgentMiddleware):
         self,
         tool_names,
         *,
+        observed_tools: Iterable[str] | None = None,
         scope="primary",
         graph_key="agent",
         metadata=None,
         observe_only=False,
+        consecutive_error_warn: int | None = None,
+        consecutive_error_hard: int | None = None,
     ):
-        self.observed_tools = READ_TOOLS.intersection(tool_names)
+        allowed = READ_TOOLS if observed_tools is None else frozenset(observed_tools)
+        self.observed_tools = allowed.intersection(tool_names)
         self.scope = scope
         self.graph_key = graph_key
         self.metadata = dict(metadata or {})
         self.observe_only = observe_only
+        if consecutive_error_warn is not None and (
+            type(consecutive_error_warn) is not int or consecutive_error_warn < 1
+        ):
+            raise ValueError("consecutive_error_warn must be a positive integer")
+        if consecutive_error_hard is not None and (
+            type(consecutive_error_hard) is not int or consecutive_error_hard < 1
+        ):
+            raise ValueError("consecutive_error_hard must be a positive integer")
+        if (
+            consecutive_error_warn is not None
+            and consecutive_error_hard is not None
+            and consecutive_error_hard < consecutive_error_warn
+        ):
+            raise ValueError("consecutive_error_hard must be >= consecutive_error_warn")
+        self.consecutive_error_warn = consecutive_error_warn
+        self.consecutive_error_hard = consecutive_error_hard
 
     def _owner(self, runtime, config) -> str | None:
         info = runtime.execution_info
@@ -225,6 +284,14 @@ class LoopDetectionMiddleware(AgentMiddleware):
             "signature": None,
             "sequence": None,
             "repetitions": 0,
+            "error_cursor": completed[0]
+            if completed
+            else _message_id(messages[-1])
+            if messages
+            else None,
+            "error_tool": None,
+            "tool_error_count": 0,
+            "total_error_count": 0,
         }
         if self.observe_only:
             marker.update(eligible_batches=0, ineligible_batches=0, signals=0)
@@ -332,7 +399,15 @@ class LoopDetectionMiddleware(AgentMiddleware):
         messages = state.get("messages", [])
         user = _last_user(messages)
         if user is not None and user != marker.get("user"):
-            marker.update(user=user, signature=None, sequence=None, repetitions=0)
+            marker.update(
+                user=user,
+                signature=None,
+                sequence=None,
+                repetitions=0,
+                error_tool=None,
+                tool_error_count=0,
+                total_error_count=0,
+            )
             if self.observe_only:
                 marker.update(recent=[], alternating_signaled=False)
         batch = _completed_batch(messages, self.observed_tools)
@@ -383,7 +458,99 @@ class LoopDetectionMiddleware(AgentMiddleware):
                         config,
                     )
                 marker.update(recent=recent, alternating_signaled=alternating)
-        if not self.observe_only and marker["repetitions"] >= HARD_LIMIT:
+        if (
+            self.consecutive_error_warn is not None
+            or self.consecutive_error_hard is not None
+        ):
+            err_batch = _latest_completed_error_batch(messages)
+            if err_batch is not None and err_batch[0] != marker.get("error_cursor"):
+                err_cursor, err_tool, all_errors = err_batch
+                marker["error_cursor"] = err_cursor
+                if all_errors:
+                    prev_tool_count = marker.get("tool_error_count", 0)
+                    prev_total_count = marker.get("total_error_count", 0)
+                    new_total_count = prev_total_count + 1
+                    if err_tool is not None:
+                        new_tool_count = (
+                            prev_tool_count + 1
+                            if marker.get("error_tool") == err_tool
+                            else 1
+                        )
+                    else:
+                        new_tool_count = 0
+                    marker["error_tool"] = err_tool
+                    marker["tool_error_count"] = new_tool_count
+                    marker["total_error_count"] = new_total_count
+                    peak_errors = max(new_tool_count, new_total_count)
+                    warn_at = self.consecutive_error_warn
+                    hard_at = self.consecutive_error_hard
+                    hit_warn = warn_at is not None and peak_errors == warn_at
+                    hit_hard = hard_at is not None and peak_errors >= hard_at
+                    if hit_warn or hit_hard:
+                        if self.observe_only:
+                            marker["signals"] = marker.get("signals", 0) + 1
+                            self._observe(
+                                "runtime.loop.observation",
+                                marker,
+                                config,
+                                code="consecutive_tool_errors_suspected",
+                                error_tool=err_tool,
+                                consecutive_errors=peak_errors,
+                                threshold=warn_at or hard_at,
+                                outcome="suspected",
+                                confirmation_status="suspected",
+                                content_hash=_hash(
+                                    f"{marker['owner']}:{err_cursor}:{err_tool}"
+                                ),
+                            )
+                        else:
+                            code = (
+                                "tool_loop_reached"
+                                if hit_hard
+                                else "tool_loop_approaching"
+                            )
+                            limit_val = hard_at if hard_at is not None else warn_at
+                            emit_budget_notice(
+                                build_budget_notice(
+                                    code=code,
+                                    budget_scope="run",
+                                    unit="tool_rounds",
+                                    scope=self.scope,
+                                    graph_key=f"{self.graph_key}:{err_cursor}",
+                                    limit=limit_val,
+                                    used=peak_errors,
+                                    remaining=max(0, limit_val - peak_errors),
+                                ),
+                                runtime,
+                            )
+                            log_diagnostic(
+                                "runtime.loop.transition",
+                                {
+                                    **self.metadata,
+                                    "run_id": (config.get("metadata") or {}).get(
+                                        "run_id"
+                                    ),
+                                    "scope": self.scope,
+                                    "code": code,
+                                    "error_tool": err_tool,
+                                    "consecutive_errors": peak_errors,
+                                    "threshold": peak_errors,
+                                },
+                            )
+                else:
+                    marker["error_tool"] = None
+                    marker["tool_error_count"] = 0
+                    marker["total_error_count"] = 0
+        error_hard_hit = (
+            self.consecutive_error_hard is not None
+            and max(
+                marker.get("tool_error_count", 0), marker.get("total_error_count", 0)
+            )
+            >= self.consecutive_error_hard
+        )
+        if not self.observe_only and (
+            marker["repetitions"] >= HARD_LIMIT or error_hard_hit
+        ):
             raise RuntimeExecutionError("runtime.loop.detected")
         return (
             {"runtime_loop_state": marker}
@@ -394,21 +561,30 @@ class LoopDetectionMiddleware(AgentMiddleware):
     async def abefore_model(self, state, runtime):
         return self.before_model(state, runtime)
 
+    def _should_warn(self, request) -> bool:
+        if self.observe_only:
+            return False
+        loop_state = request.state.get("runtime_loop_state", {})
+        if loop_state.get("repetitions", 0) >= WARN_THRESHOLD:
+            return True
+        if self.consecutive_error_warn is not None:
+            peak_errors = max(
+                loop_state.get("tool_error_count", 0),
+                loop_state.get("total_error_count", 0),
+            )
+            if peak_errors >= self.consecutive_error_warn:
+                return True
+        return False
+
     def wrap_model_call(self, request, handler):
-        warned = (
-            not self.observe_only
-            and request.state.get("runtime_loop_state", {}).get("repetitions", 0)
-            >= WARN_THRESHOLD
+        return handler(
+            add_wrapup_instruction(request) if self._should_warn(request) else request
         )
-        return handler(add_wrapup_instruction(request) if warned else request)
 
     async def awrap_model_call(self, request, handler):
-        warned = (
-            not self.observe_only
-            and request.state.get("runtime_loop_state", {}).get("repetitions", 0)
-            >= WARN_THRESHOLD
+        return await handler(
+            add_wrapup_instruction(request) if self._should_warn(request) else request
         )
-        return await handler(add_wrapup_instruction(request) if warned else request)
 
 
 __all__ = [

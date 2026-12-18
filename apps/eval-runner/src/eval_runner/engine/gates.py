@@ -48,5 +48,23 @@ def evaluate_gate(
     p95 = (summary.get("ttft_ms") or {}).get("p95")
     if cfg.max_p95_ttft_ms is not None and p95 is not None and p95 > cfg.max_p95_ttft_ms:
         reasons.append(f"p95_ttft_ms:{p95}>{cfg.max_p95_ttft_ms}")
+    total_cost = summary.get("total_cost_usd")
+    if (
+        cfg.max_total_cost_usd is not None
+        and isinstance(total_cost, (int, float))
+        and float(total_cost) > cfg.max_total_cost_usd
+    ):
+        reasons.append(
+            f"total_cost_usd:{float(total_cost):.4f}>{cfg.max_total_cost_usd:.4f}"
+        )
+    avg_agent_cost = summary.get("avg_agent_cost_usd")
+    if (
+        cfg.max_avg_agent_cost_usd is not None
+        and isinstance(avg_agent_cost, (int, float))
+        and float(avg_agent_cost) > cfg.max_avg_agent_cost_usd
+    ):
+        reasons.append(
+            f"avg_agent_cost_usd:{float(avg_agent_cost):.4f}>{cfg.max_avg_agent_cost_usd:.4f}"
+        )
 
     return {"passed": len(reasons) == 0, "exit_code": 0 if not reasons else 1, "reasons": reasons}

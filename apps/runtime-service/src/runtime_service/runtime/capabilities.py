@@ -1,14 +1,19 @@
 """Side-effect-free declarations for deployed graphs, never user grants."""
 
 import json
+import os
 from importlib.resources import files
 
+from runtime_service.background_tasks.capabilities import query_enabled, start_enabled
 from runtime_service.runtime.mcp_config import configured_mcp_names
-from runtime_service.runtime.planning import PLAN_TOOL_NAMES
+from runtime_service.runtime.planning import PLAN_GRAPHS, PLAN_TOOL_NAMES
+from runtime_service.runtime.sandbox_profiles import (  # noqa: F401
+    SandboxGraphProfile,
+    sandbox_graph_profile,
+)
 from runtime_service.services.dearflow_agent.capabilities import (
     DEAR_TOOLS,
     WORK_TOOLS,
-    graph_capabilities,  # noqa: F401 - public compatibility export
 )
 from runtime_service.services.eval_copilot.capabilities import (
     DECLARED_GRAPH_TOOLS as EVAL_COPILOT_TOOLS,
@@ -19,8 +24,59 @@ from runtime_service.services.eval_diagnosis.capabilities import (
 from runtime_service.services.platform_assistant.capabilities import (
     TOOL_NAMES as PLATFORM_ASSISTANT_TOOLS,
 )
+from runtime_service.workspace.artifact_refs import ARTIFACT_MIMES
 
 REFERENCE_TOOLS = ("read_reference", *PLAN_TOOL_NAMES)
+
+
+def graph_capabilities(graph_id: str) -> dict:
+    """Return a fresh transport value; capabilities never grant permissions."""
+    return {
+        "schema_version": 1,
+        "graph_id": graph_id,
+        "plan_mode": graph_id in PLAN_GRAPHS,
+        "files": graph_id in {"showcase_demo", "dearflow_agent", "eval_copilot"},
+        "workspace": graph_id in {"showcase_demo", "dearflow_agent"},
+        "background_tasks": graph_id in {"showcase_demo", "dearflow_agent"}
+        and query_enabled(),
+        "background_tasks_start_enabled": graph_id
+        in {"showcase_demo", "dearflow_agent"}
+        and start_enabled(),
+        "terminal": graph_id in {"showcase_demo", "dearflow_agent"}
+        and os.name == "posix"
+        and os.getenv("RUNTIME_TERMINAL_ENABLED", "0") == "1",
+        "images": graph_id in {"showcase_demo", "dearflow_agent"},
+        "message_queue": graph_id
+        in {"reference_agent", "showcase_demo", "dearflow_agent", "platform_assistant"},
+        "conversation_offloading": graph_id in {"showcase_demo", "dearflow_agent"}
+        and os.environ.get("AGENT_CONTEXT_MANAGEMENT_ENABLED") == "1",
+        "execution_modes": ["flash", "standard", "pro", "ultra"]
+        if graph_id == "dearflow_agent"
+        else [],
+        "clarification_field_types": [
+            "text",
+            "textarea",
+            "number",
+            "select",
+            "multi_select",
+            "checkbox",
+            "date",
+        ]
+        if graph_id == "dearflow_agent"
+        else [],
+        "research": bool(os.environ.get("TAVILY_API_KEY"))
+        if graph_id in {"dearflow_agent", "platform_assistant"}
+        else False,
+        "artifacts": sorted(set(ARTIFACT_MIMES.values()))
+        if graph_id in {"dearflow_agent", "showcase_demo"}
+        else [],
+        "independent_subagent_cancel": False,
+        "memory": graph_id == "dearflow_agent"
+        and os.environ.get("RUNTIME_DEAR_GOVERNANCE_ENABLED") == "1",
+        "skill_management": graph_id == "dearflow_agent"
+        and os.environ.get("RUNTIME_DEAR_GOVERNANCE_ENABLED") == "1",
+    }
+
 
 SHOWCASE_TOOLS = (
     *PLAN_TOOL_NAMES,

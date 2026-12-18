@@ -82,6 +82,16 @@ _FIELDS = frozenset(
         "eligible_batches",
         "ineligible_batches",
         "signals",
+        "context_management_enabled",
+        "loop_detection_enabled",
+        "loop_observation_enabled",
+        "token_budget_enabled",
+        "token_budget_exit_behavior",
+        "model_circuit_breaker_enabled",
+        "tool_cache_enabled",
+        "gateway_budget_enabled",
+        "usage_enabled",
+        "state_size_warn_bytes",
     }
 )
 
@@ -155,6 +165,8 @@ def safe_fields(fields: Mapping[str, Any]) -> dict[str, Any]:
             and len(value) <= 256
             and not any(c in value for c in ("\n", "\r", "/", "\\"))
         ):
+            result[key] = value
+        elif isinstance(value, bool):
             result[key] = value
         elif type(value) in (int, float) and math.isfinite(value) and value >= 0:
             result[key] = value

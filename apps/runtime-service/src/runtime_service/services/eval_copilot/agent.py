@@ -13,20 +13,17 @@ from langgraph.pregel import Pregel
 from runtime_service.errors import RuntimeAuthError
 from runtime_service.middlewares import (
     ExecutionBudgetMiddleware,
-    MessageQueueMiddleware,
-    ModelCallTimeoutMiddleware,
-    ModelErrorMiddleware,
-    ModelResilienceMiddleware,
-    PiiRedactionMiddleware,
-    RuntimeConfigMiddleware,
+    ReadOnlyToolCacheMiddleware,
     SoftToolCallBudgetMiddleware,
+    StateSizeAlertMiddleware,
     TimeoutWrapupMiddleware,
-    TokenBudgetMiddleware,
-    ToolOutputPruningMiddleware,
+    ToolTimeoutMiddleware,
+    build_in_memory_context_head_middlewares,
+    build_in_memory_context_tail_middlewares,
     build_in_memory_summarization,
-    resolve_pruning_trigger_tokens,
+    build_loop_detection_middlewares,
+    build_model_resilience_middlewares,
 )
-from runtime_service.middlewares.retry import RuntimeModelRetryMiddleware
 from runtime_service.observability import with_langfuse_tracing
 from runtime_service.observability.startup import StartupDiagnostics
 from runtime_service.runtime import (
@@ -41,9 +38,9 @@ from runtime_service.runtime import (
     runtime_context_hash,
     verified_delegation_from_user,
 )
+from runtime_service.runtime.modes import apply_reasoning, resolve_mode
 from runtime_service.runtime.pii import pii_config_for_facts
 from runtime_service.runtime.run_budget import RUN_BUDGET_KEY, read_run_budget
-from runtime_service.services.dearflow_agent.modes import apply_reasoning, resolve_mode
 from runtime_service.services.eval_copilot.approval import (
     CopilotWorkingMemoryMiddleware,
     EvalCopilotState,
@@ -91,6 +88,22 @@ def make_tools(facts: Any, config: RunnableConfig | None = None):
         ),
     )
 
+
+_READ_ONLY_TOOLS = (
+    "read_file",
+    "list_authoring_skills",
+    "read_authoring_skill",
+    "list_uploaded_materials",
+    "read_material_file",
+    "calculate",
+    "list_project_suites",
+    "fetch_suite_context",
+    "list_target_capabilities",
+    "read_session_snapshot",
+    "fetch_recent_failures",
+    "validate_case",
+    "get_run_progress_and_evidence",
+)
 
 DEFAULTS = AgentDefaults(
     model_id="deepseek:DeepSeek-V4-Flash",
@@ -174,13 +187,10 @@ async def get_agent(config: RunnableConfig) -> Pregel:
         budget = read_run_budget(config, required=facts.scope.operation == "run-create")
         startup.metadata["model_id"] = resolved.model_id
         middleware = [
-            TokenBudgetMiddleware(exit_behavior="end"),
-            build_in_memory_summarization(
-                summary_model,
+            *build_in_memory_context_head_middlewares(
+                summary_model=summary_model,
                 summary_prompt=COPILOT_SUMMARY_PROMPT,
-                pii_config=pii if pii.enabled else None,
-            ),
-            RuntimeConfigMiddleware(
+                pii_config=pii,
                 principal=facts.principal,
                 policy=facts.policy,
                 defaults=DEFAULTS,
@@ -195,33 +205,43 @@ async def get_agent(config: RunnableConfig) -> Pregel:
                 run_limit=48, warning_calls=6, graph_key=graph_id
             ),
             TimeoutWrapupMiddleware(budget, graph_key=graph_id),
-            *(
-                [
-                    ModelResilienceMiddleware(
-                        bundle.policy,
-                        fallback_model,
-                        primary_model_id=resolved.model_id,
-                        context_recovery=True,
-                    )
-                ]
-                if bundle.policy.enabled
-                else []
+            *build_model_resilience_middlewares(
+                policy=bundle.policy,
+                fallback_model=fallback_model,
+                primary_model_id=resolved.model_id,
+                retry_metadata=startup.metadata,
+                delegated=bundle.policy.enabled,
+                context_recovery=True,
             ),
-            RuntimeModelRetryMiddleware(
-                startup.metadata, delegated=bundle.policy.enabled
+            *build_in_memory_context_tail_middlewares(
+                model=model,
+                pii_config=pii,
             ),
-            ModelErrorMiddleware(startup.metadata),
-            ModelCallTimeoutMiddleware(
-                bundle.policy.attempt_timeout_seconds if bundle.policy.enabled else None
-            ),
-            MessageQueueMiddleware(),
-            *([PiiRedactionMiddleware(pii)] if pii.enabled else []),
-            ToolOutputPruningMiddleware(
-                keep_recent=4,
-                min_chars=4096,
-                trigger_tokens=resolve_pruning_trigger_tokens(model),
+            *build_loop_detection_middlewares(
+                TOOL_NAMES,
+                observed_tools=_READ_ONLY_TOOLS,
+                graph_key=graph_id,
+                metadata=startup.metadata,
             ),
             _build_hitl_middleware(),
+            ToolTimeoutMiddleware(),
+            ReadOnlyToolCacheMiddleware(
+                allowed_tools=(
+                    "read_file",
+                    "list_authoring_skills",
+                    "read_authoring_skill",
+                    "list_uploaded_materials",
+                    "read_material_file",
+                    "list_target_capabilities",
+                    "read_session_snapshot",
+                    "fetch_suite_context",
+                    "calculate",
+                ),
+                tenant_id=facts.principal.tenant_id,
+                project_id=facts.principal.project_id,
+                graph_key=graph_id,
+            ),
+            StateSizeAlertMiddleware(graph_key=graph_id),
         ]
         agent = create_agent(
             model=model,

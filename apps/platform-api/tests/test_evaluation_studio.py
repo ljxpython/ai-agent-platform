@@ -1244,6 +1244,8 @@ def test_patrol_schedule_crud_trigger_overlap_and_alert_recovery(monkeypatch):
     assert patrol["target_graph_id"] == "reference_agent"
     assert patrol["next_run_at"] is not None
     assert patrol["suite_name"] == "Patrol Smoke Suite"
+    assert patrol["gate_config"]["max_cost_spike_ratio"] == 0.5
+    assert patrol["gate_config"]["max_avg_agent_cost_usd"] is None
 
     # 4. List + Patch + Trigger Now
     list_res = client.get("/api/evaluation/studio/patrols", headers=headers)
@@ -1253,11 +1255,21 @@ def test_patrol_schedule_crud_trigger_overlap_and_alert_recovery(monkeypatch):
     patch_res = client.patch(
         f"/api/evaluation/studio/patrols/{patrol_id}",
         headers=headers,
-        json={"name": "凌晨核心冒烟巡检-v2", "concurrency": 3},
+        json={
+            "name": "凌晨核心冒烟巡检-v2",
+            "concurrency": 3,
+            "gate_config": {
+                "min_tsr": 0.75,
+                "max_avg_agent_cost_usd": 0.12,
+                "max_cost_spike_ratio": 0.35,
+            },
+        },
     )
     assert patch_res.status_code == 200
     assert patch_res.json()["name"] == "凌晨核心冒烟巡检-v2"
     assert patch_res.json()["concurrency"] == 3
+    assert patch_res.json()["gate_config"]["max_avg_agent_cost_usd"] == 0.12
+    assert patch_res.json()["gate_config"]["max_cost_spike_ratio"] == 0.35
 
     trig_res = client.post(
         f"/api/evaluation/studio/patrols/{patrol_id}/trigger", headers=headers

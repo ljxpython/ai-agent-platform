@@ -6,6 +6,8 @@ import json
 import re
 from typing import Any, Literal, TypedDict
 
+from pydantic import BaseModel, Field, field_validator
+
 ROOT_CAUSE_LAYERS: frozenset[str] = frozenset(
     {
         "eval_artifact_issue",
@@ -35,6 +37,64 @@ class CaseAuditReport(TypedDict):
     broken_turn: str
     evidence_quotes: list[str]
     minimal_fix_target: str
+
+
+class CaseAuditReportSchema(BaseModel):
+    """Pydantic schema backing StructuredOutputGuardMiddleware on case_auditor."""
+
+    case_key: str = Field(..., min_length=1)
+    root_cause_layer: Literal[
+        "eval_artifact_issue",
+        "infra_error",
+        "data_gap",
+        "retrieval_gap",
+        "reasoning_gap",
+    ]
+    judge_validity: Literal["accurate", "too_strict", "standard_mismatch"]
+    broken_turn: str = Field(..., min_length=1)
+    evidence_quotes: list[str] = Field(..., min_length=1)
+    minimal_fix_target: str = Field(..., min_length=1)
+
+    @field_validator("case_key", "broken_turn", "minimal_fix_target")
+    @classmethod
+    def _strip_non_empty(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("must not be empty")
+        return cleaned
+
+    @field_validator("evidence_quotes")
+    @classmethod
+    def _clean_quotes(cls, values: list[str]) -> list[str]:
+        cleaned = [str(item).strip() for item in values if str(item).strip()][:5]
+        if not cleaned:
+            raise ValueError("must contain at least one non-empty quote")
+        return cleaned
+
+
+def build_case_audit_fallback(
+    raw_text: str, errors: list[dict[str, str]]
+) -> dict[str, Any]:
+    """Produce a schema-valid fallback report if case_auditor fails all JSON repair attempts."""
+    err_summary = (
+        "; ".join(
+            f"{item.get('loc', '<root>')}: {item.get('msg', 'invalid')}"
+            for item in errors[:3]
+        )
+        or "structured output validation exhausted"
+    )
+    snippet = re.sub(r"\s+", " ", raw_text or "").strip()[:180]
+    quotes = [f"structured_output_guard_fallback: {err_summary}"]
+    if snippet:
+        quotes.append(f"raw_excerpt: {snippet}")
+    return {
+        "case_key": "unknown",
+        "root_cause_layer": "reasoning_gap",
+        "judge_validity": "standard_mismatch",
+        "broken_turn": "case_auditor 输出未通过结构化校验，已触发安全降级",
+        "evidence_quotes": quotes,
+        "minimal_fix_target": "复核该 case 的原始诊断 packet 并检查结构化输出提示词",
+    }
 
 
 def parse_case_audit_report(raw: str | dict[str, Any]) -> CaseAuditReport:

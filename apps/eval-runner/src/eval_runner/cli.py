@@ -128,6 +128,8 @@ def run_gate(
     min_l1: float = typer.Option(0.95, min=0.0, max=1.0),
     max_loop_rate: float = typer.Option(0.05, min=0.0, max=1.0),
     max_p95_ttft_ms: int | None = typer.Option(None, min=100),
+    max_total_cost_usd: float | None = typer.Option(None),
+    max_avg_agent_cost_usd: float | None = typer.Option(None),
     poll_interval: float = typer.Option(3.0, min=0.2, max=60.0),
     timeout_sec: float = typer.Option(1800.0, min=5.0),
 ) -> None:
@@ -155,6 +157,8 @@ def run_gate(
                 min_l1_pass_rate=min_l1,
                 max_loop_rate=max_loop_rate,
                 max_p95_ttft_ms=max_p95_ttft_ms,
+                max_total_cost_usd=max_total_cost_usd,
+                max_avg_agent_cost_usd=max_avg_agent_cost_usd,
             ),
         )
         typer.echo(json.dumps(res["gate"], ensure_ascii=False))
@@ -184,6 +188,8 @@ def run_gate(
         min_l1_pass_rate=min_l1,
         max_loop_rate=max_loop_rate,
         max_p95_ttft_ms=max_p95_ttft_ms,
+        max_total_cost_usd=max_total_cost_usd,
+        max_avg_agent_cost_usd=max_avg_agent_cost_usd,
     )
     client = StudioGateClient(
         resolved_api,

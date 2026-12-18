@@ -1,11 +1,8 @@
 """Dear Agent capability declarations."""
 
-import os
 from importlib.resources import files
 
-from runtime_service.background_tasks.capabilities import query_enabled, start_enabled
-from runtime_service.runtime.planning import PLAN_GRAPHS, PLAN_TOOL_NAMES
-from runtime_service.workspace.artifact_refs import ARTIFACT_MIMES
+from runtime_service.runtime.planning import PLAN_TOOL_NAMES
 
 CHART_NAMES = tuple(
     sorted(
@@ -56,49 +53,9 @@ DEAR_TOOLS = (
 
 
 def graph_capabilities(graph_id: str) -> dict:
-    """Return a fresh transport value; capabilities never grant permissions."""
-    return {
-        "schema_version": 1,
-        "graph_id": graph_id,
-        "plan_mode": graph_id in PLAN_GRAPHS,
-        "files": graph_id in {"showcase_demo", "dearflow_agent", "eval_copilot"},
-        "workspace": graph_id in {"showcase_demo", "dearflow_agent"},
-        "background_tasks": graph_id in {"showcase_demo", "dearflow_agent"}
-        and query_enabled(),
-        "background_tasks_start_enabled": graph_id
-        in {"showcase_demo", "dearflow_agent"}
-        and start_enabled(),
-        "terminal": graph_id in {"showcase_demo", "dearflow_agent"}
-        and os.name == "posix"
-        and os.getenv("RUNTIME_TERMINAL_ENABLED", "0") == "1",
-        "images": graph_id in {"showcase_demo", "dearflow_agent"},
-        "message_queue": graph_id
-        in {"reference_agent", "showcase_demo", "dearflow_agent", "platform_assistant"},
-        "conversation_offloading": graph_id in {"showcase_demo", "dearflow_agent"}
-        and os.environ.get("AGENT_CONTEXT_MANAGEMENT_ENABLED") == "1",
-        "execution_modes": ["flash", "standard", "pro", "ultra"]
-        if graph_id == "dearflow_agent"
-        else [],
-        "clarification_field_types": [
-            "text",
-            "textarea",
-            "number",
-            "select",
-            "multi_select",
-            "checkbox",
-            "date",
-        ]
-        if graph_id == "dearflow_agent"
-        else [],
-        "research": bool(os.environ.get("TAVILY_API_KEY"))
-        if graph_id in {"dearflow_agent", "platform_assistant"}
-        else False,
-        "artifacts": sorted(set(ARTIFACT_MIMES.values()))
-        if graph_id in {"dearflow_agent", "showcase_demo"}
-        else [],
-        "independent_subagent_cancel": False,
-        "memory": graph_id == "dearflow_agent"
-        and os.environ.get("RUNTIME_DEAR_GOVERNANCE_ENABLED") == "1",
-        "skill_management": graph_id == "dearflow_agent"
-        and os.environ.get("RUNTIME_DEAR_GOVERNANCE_ENABLED") == "1",
-    }
+    """Compatibility shim; canonical implementation lives in runtime_service.runtime.capabilities."""
+    from runtime_service.runtime.capabilities import (
+        graph_capabilities as _runtime_graph_capabilities,
+    )
+
+    return _runtime_graph_capabilities(graph_id)

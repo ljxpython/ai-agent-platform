@@ -22,6 +22,7 @@ from uuid import uuid4
 
 from langchain_core.tools import ToolException
 
+from runtime_service.runtime.sandbox_profiles import sandbox_graph_profile
 from runtime_service.workspace.docker_policy import (
     docker_workspace_args,
     runtime_backend,
@@ -103,28 +104,19 @@ class TerminalSession:
             if not docker:
                 raise DocumentError("terminal_docker_unavailable", 503)
             self.container = "runtime-terminal-" + uuid4().hex
-            image = (
-                os.getenv("RUNTIME_SHOWCASE_IMAGE", "python:3.13-slim")
-                if graph == "showcase_demo"
-                else os.getenv("RUNTIME_WORKSPACE_IMAGE", "runtime-agent-workspace:p5")
-            )
+            profile = sandbox_graph_profile(graph)
+            image = os.getenv(profile.image_env, profile.default_image)
             skills = None
-            if graph == "dearflow_agent":
+            if profile.mount_skills_in_terminal and profile.skills_package:
                 from importlib.resources import files
 
-                skills = Path(
-                    str(
-                        files("runtime_service.services.dearflow_agent").joinpath(
-                            "skills"
-                        )
-                    )
-                )
+                skills = Path(str(files(profile.skills_package).joinpath("skills")))
             try:
                 args = docker_workspace_args(
                     self.root,
                     image=image,
                     name=self.container,
-                    protected=graph == "dearflow_agent",
+                    protected=profile.protected,
                     skills=skills,
                 )
             except ValueError as exc:

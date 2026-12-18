@@ -16,20 +16,17 @@ from runtime_service.errors import RuntimeAuthError
 from runtime_service.middlewares import (
     DelegationConcurrencyMiddleware,
     ExecutionBudgetMiddleware,
-    MessageQueueMiddleware,
-    ModelCallTimeoutMiddleware,
-    ModelErrorMiddleware,
-    ModelResilienceMiddleware,
-    PiiRedactionMiddleware,
-    RuntimeConfigMiddleware,
+    ReadOnlyToolCacheMiddleware,
     SoftToolCallBudgetMiddleware,
+    StateSizeAlertMiddleware,
     TimeoutWrapupMiddleware,
-    TokenBudgetMiddleware,
-    ToolOutputPruningMiddleware,
+    ToolTimeoutMiddleware,
+    build_in_memory_context_head_middlewares,
+    build_in_memory_context_tail_middlewares,
     build_in_memory_summarization,
-    resolve_pruning_trigger_tokens,
+    build_loop_detection_middlewares,
+    build_model_resilience_middlewares,
 )
-from runtime_service.middlewares.retry import RuntimeModelRetryMiddleware
 from runtime_service.observability import with_langfuse_tracing
 from runtime_service.observability.startup import StartupDiagnostics
 from runtime_service.runtime import (
@@ -44,9 +41,9 @@ from runtime_service.runtime import (
     runtime_context_hash,
     verified_delegation_from_user,
 )
+from runtime_service.runtime.modes import apply_reasoning, resolve_mode
 from runtime_service.runtime.pii import pii_config_for_facts
 from runtime_service.runtime.run_budget import RUN_BUDGET_KEY, read_run_budget
-from runtime_service.services.dearflow_agent.modes import apply_reasoning, resolve_mode
 from runtime_service.services.eval_diagnosis.capabilities import TOOL_NAMES
 from runtime_service.services.eval_diagnosis.prompts import (
     DIAGNOSIS_SUMMARY_PROMPT,
@@ -62,6 +59,21 @@ from runtime_service.services.eval_diagnosis.working_memory import (
 )
 
 GRAPH_ID = "eval_diagnosis"
+
+_READ_ONLY_TOOLS = (
+    "list_diagnosis_skills",
+    "read_diagnosis_skill",
+    "read_case_diagnosis_packet",
+    "read_evidence",
+    "analyze_run_failures",
+    "summarize_group_runs",
+    "fetch_cleaned_agent_trace",
+    "fetch_agent_runtime_logs",
+    "inspect_case_definition_and_capabilities",
+    "compare_eval_runs",
+    "list_suite_run_history",
+    "calculate",
+)
 
 DEFAULTS = AgentDefaults(
     model_id="deepseek:DeepSeek-V4-Flash",
@@ -152,13 +164,10 @@ async def get_agent(config: RunnableConfig) -> Pregel:
             pii=pii if pii.enabled else None,
         )
         middleware = [
-            TokenBudgetMiddleware(exit_behavior="end"),
-            build_in_memory_summarization(
-                summary_model,
+            *build_in_memory_context_head_middlewares(
+                summary_model=summary_model,
                 summary_prompt=DIAGNOSIS_SUMMARY_PROMPT,
-                pii_config=pii if pii.enabled else None,
-            ),
-            RuntimeConfigMiddleware(
+                pii_config=pii,
                 principal=facts.principal,
                 policy=facts.policy,
                 defaults=DEFAULTS,
@@ -182,32 +191,32 @@ async def get_agent(config: RunnableConfig) -> Pregel:
                 system_prompt=None,
             ),
             TimeoutWrapupMiddleware(budget, graph_key=GRAPH_ID),
-            *(
-                [
-                    ModelResilienceMiddleware(
-                        bundle.policy,
-                        fallback_model,
-                        primary_model_id=resolved.model_id,
-                        context_recovery=True,
-                    )
-                ]
-                if bundle.policy.enabled
-                else []
+            *build_model_resilience_middlewares(
+                policy=bundle.policy,
+                fallback_model=fallback_model,
+                primary_model_id=resolved.model_id,
+                retry_metadata=startup.metadata,
+                delegated=bundle.policy.enabled,
+                context_recovery=True,
             ),
-            RuntimeModelRetryMiddleware(
-                startup.metadata, delegated=bundle.policy.enabled
+            ToolTimeoutMiddleware(),
+            *build_loop_detection_middlewares(
+                TOOL_NAMES,
+                observed_tools=_READ_ONLY_TOOLS,
+                graph_key=GRAPH_ID,
+                metadata=startup.metadata,
             ),
-            ModelErrorMiddleware(startup.metadata),
-            ModelCallTimeoutMiddleware(
-                bundle.policy.attempt_timeout_seconds if bundle.policy.enabled else None
+            ReadOnlyToolCacheMiddleware(
+                allowed_tools=_READ_ONLY_TOOLS,
+                tenant_id=facts.principal.tenant_id,
+                project_id=facts.principal.project_id,
+                graph_key=GRAPH_ID,
             ),
-            MessageQueueMiddleware(),
-            *([PiiRedactionMiddleware(pii)] if pii.enabled else []),
-            ToolOutputPruningMiddleware(
-                keep_recent=4,
-                min_chars=4096,
-                trigger_tokens=resolve_pruning_trigger_tokens(model),
+            *build_in_memory_context_tail_middlewares(
+                model=model,
+                pii_config=pii,
             ),
+            StateSizeAlertMiddleware(graph_key=GRAPH_ID),
         ]
 
         agent = create_agent(

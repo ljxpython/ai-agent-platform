@@ -18,7 +18,7 @@ Task23当前批准的双机迁移、单并发连续容量及合并后联合读�
 
 用户于2026-11-21批准沉淀OOM经验：Runtime内部CHAIN采集去重写入本仓经验库；有界取证、软内存阈值与Loki标签治理写入关联EvalFlow经验库，索引已更新。该知识提交仅文档；随后Task22的正式加载与生产验收单独留证。
 
-> **最后更新：** 2026-12-18（已完成 `BaseSelect` 弹层自适应宽度、L2 防偏见下拉框加宽与打擂大厅 `Metrics Breakdown` 中英双行展示，前端 30 项单测与 `vue-tsc`/`vite build` 通过，已部署至 `sshmy1` `/www/wwwroot/agent-platform`；前序打擂「查看原对话 ↗」已部署并推送 `247b9e9`）。
+> **最后更新：** 2026-12-18（`20261218-runtime-enterprise-component-hardening` **技术验证全面通过（partial · 待人工评审收口）**：专题 01–04 全部完成，专题 05 完成 `.env.example` 全量 102 变量对齐与经验沉淀（`docs/lessons/runtime-service.md` 第 33–34 条），修复 `sshmy2` 远端沙箱白名单并在原生 `docker + remote` 全栈实测通过全部 5 图真机对话（`dearflow_agent` 含容器 `execute`/工作区、`platform_assistant`、`reference_agent`、`eval_copilot`、`eval_diagnosis`）及 `eval-runner` 真实定时巡检执行（Run `d60a873b` 2/2 通过）；终轮总回归 `runtime-service` `694 passed, 2 deselected`、`eval-runner` `34 passed`、`platform-api` `2 passed`、`platform-web` `PatrolSchedules.spec.ts` `4 passed` + `vue-tsc` + `vite build` 全绿，待人工批准收口）。
 > **AI 读取规则：** 每次新会话开始前主动读此文件；改动完成后更新对应行。
 > **维护规则（渐进式快照）：**
 > - 「最近改动」只保留最新一条完整描述；新条目写入时将上一条折叠进「本月归并」
@@ -184,6 +184,8 @@ EvalFlow全链路专项在本仓仅追加通知同origin判定、旧评测工作
 2026-10-22 | **工业级可观测性与指标大盘全栈落地与前端方案 B 内嵌**：建立 Langfuse + Prometheus 双轨制架构；彻底重构 Platform API 内存锁计数器，引入标准 prometheus-client 并提供防内存泄漏的路径归一化；在 API (2142) 与 Runtime (8123) 暴露标准 /metrics 接口；生产主机 sshmy1 成功部署 Prometheus (19.59MB) 与 Grafana (50.5MB)，常驻内存总增量仅 70.09MB，双抓取 Targets 100% UP；实装前端方案 B 内嵌大盘（`ObservabilityDashboardPage.vue`，Kiosk 沉浸式无边框、深浅色主题双向联动、全屏与独立窗口跳转、系统探测快速直达），远端 Grafana 容器安全配置 `GF_SECURITY_ALLOW_EMBEDDING=true` 与免密只读已平滑热生效，前端全量 906 项单测及构建 100% 绿灯。
 
 ## 活跃项目
+
+- [企业级 Agent 运行时公共组件治理与底座能力补齐](projects/20261218-runtime-enterprise-component-hardening/README.md)：部分完成（partial — **专题 01、02 已完成（done）**：公共底座解耦与 AST 守门、`LoopDetection` 连续报错拦截与三专家图接入、`ToolTimeoutMiddleware`（`180s/300s`）及进程内 `ModelCircuitBreaker` 全部验证通过；专题 03–05 待推进）。
 
 - [评测打擂大厅与多维深度对比链路升级](projects/20261203-eval-arena-ui-and-diff-upgrade/README.md)：已完成（done — Task 1–4、远端推送、部署 `sshmy1` 与 `/browser` 真实浏览器 Final 验收全部通过）；`platform-api` `compare_runs` 增量提供 `tool_diff`、`metric_diffs` 与 `win_tie_loss`；`platform-web` 落地评测集默认折叠、筛选双视图、`matrix_group_id` 矩阵聚合、底部悬浮对比栏、`RunEvidenceDetail` 子指标得分卡，以及 `ComparisonPkDialog` 2～4 场排行、4 联战局卡与可折叠工具轨迹 Diff。
 - [出题大师防呆校验与 eval-runner 评测执行/断言治理](projects/20261201-eval-copilot-and-runner-hardening/README.md)：部分完成（partial — Task 1–4 本地实现与阶段验证已完成，待授权部署 `sshmy1` 完成 Final 实测）；Phase 1 补全 `eval_copilot` `validate_case_draft`（`answer_contains` 非空与正则拦截、兼容 `metadata.fixture`、语义互斥检查）与 `platform-web` `parseCandidateCases` 状态机防吞卡片；Phase 2 实现 `rules.py` `answer_contains` 轻标准化、Turn 0 夹具归一化、`runtime-service` 受控内部 `raw=true` 夹具通道防损坏 `.json` 422 误杀、`platform-api` 移除吞错返假 `200`、`eval-runner` 建流前 `503` 3 次退避重试与完整错误透传，并定位修复 `RuntimeUsageCallback._finish_collection` 提前清除后台 `memory_extraction` 租约引发的连续评测 `503 BUDGET_ACCOUNTING_UNAVAILABLE` 竞态。

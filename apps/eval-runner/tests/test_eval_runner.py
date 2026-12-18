@@ -1750,3 +1750,101 @@ def test_l2_format_artifacts_context_preserves_long_docs_and_middle_evidence():
     assert "ERR_DATA_CORRUPTION" in snippet
     assert "seq=600" in snippet
     assert len(snippet) <= 4200
+
+
+def test_cost_summary_split_and_dual_cost_gates():
+    from eval_runner.domain.contracts import GateLimits
+    from eval_runner.domain.metrics_summary import summarize_run_cases
+    from eval_runner.engine.gates import evaluate_gate
+    from eval_runner.engine.patrol import evaluate_patrol_outcome
+
+    # 1. Infra blank errors with 0 agent cost do not dilute avg_agent_cost_usd; judge cost stays isolated.
+    cases = [
+        {
+            "case_key": "c1",
+            "status": "completed",
+            "rule_passed": True,
+            "overall_score": 1.0,
+            "cost_usd": 0.12,
+            "token_usage": {
+                "total_tokens": 1000,
+                "agent_cost_usd": 0.04,
+                "judge_cost_usd": 0.08,
+            },
+            "error_category": "none",
+            "results": {"metrics": []},
+        },
+        {
+            "case_key": "c2",
+            "status": "completed",
+            "rule_passed": True,
+            "overall_score": 1.0,
+            "cost_usd": 0.14,
+            "token_usage": {
+                "total_tokens": 1200,
+                "agent_cost_usd": 0.06,
+                "judge_cost_usd": 0.08,
+            },
+            "error_category": "none",
+            "results": {"metrics": []},
+        },
+        {
+            "case_key": "c3_infra",
+            "status": "error",
+            "rule_passed": False,
+            "overall_score": 0.0,
+            "cost_usd": 0.0,
+            "token_usage": {"total_tokens": 0, "agent_cost_usd": 0.0, "judge_cost_usd": 0.0},
+            "error_category": "runtime_error",
+            "results": {"metrics": []},
+        },
+    ]
+    summary = summarize_run_cases(cases)
+    assert summary["total_cost_usd"] == 0.26
+    assert summary["agent_total_cost_usd"] == 0.1
+    assert summary["judge_total_cost_usd"] == 0.16
+    # Average over the 2 non-infra-blank executions: (0.04 + 0.06) / 2 = 0.05
+    assert summary["avg_agent_cost_usd"] == 0.05
+
+    # 2. Changing judge cost alone does not trigger max_avg_agent_cost_usd.
+    ok_gate = evaluate_gate(
+        summary,
+        cases,
+        GateLimits(min_tsr=0.5, min_l1_pass_rate=0.5, max_avg_agent_cost_usd=0.06),
+    )
+    assert ok_gate["passed"] is True
+
+    # Exceeding max_avg_agent_cost_usd or max_total_cost_usd fails the absolute gate.
+    fail_gate = evaluate_gate(
+        summary,
+        cases,
+        GateLimits(
+            min_tsr=0.5,
+            min_l1_pass_rate=0.5,
+            max_avg_agent_cost_usd=0.04,
+            max_total_cost_usd=0.20,
+        ),
+    )
+    assert fail_gate["passed"] is False
+    assert any(r.startswith("avg_agent_cost_usd:") for r in fail_gate["reasons"])
+    assert any(r.startswith("total_cost_usd:") for r in fail_gate["reasons"])
+
+    # 3. Patrol outcome detects >= 50% relative agent cost spike against baseline as degraded.
+    outcome = evaluate_patrol_outcome(
+        summary,
+        cases,
+        gate_config={
+            "min_tsr": 0.5,
+            "min_l1_pass_rate": 0.5,
+            "max_cost_spike_ratio": 0.50,
+        },
+        baseline_summary={
+            "tsr_pass_at_1": 0.66,
+            "overall_score": 0.66,
+            "avg_agent_cost_usd": 0.03,
+        },
+    )
+    assert outcome["verdict"] == "degraded"
+    assert any(r.startswith("cost_spike:") for r in outcome["reasons"])
+    assert outcome["metrics_snapshot"]["avg_agent_cost_usd"] == 0.05
+    assert outcome["metrics_snapshot"]["total_cost_usd"] == 0.26

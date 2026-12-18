@@ -18,6 +18,7 @@ from deepagents.backends.protocol import (
     WriteResult,
 )
 
+from runtime_service.runtime.sandbox_profiles import sandbox_graph_profile
 from runtime_service.workspace.execution import execute_in_workspace
 from runtime_service.workspace.target import RemoteSkills
 
@@ -34,12 +35,11 @@ class RemoteWorkspaceBackend(SandboxBackendProtocol):
 
     def prepare(self):
         examples = {}
-        if self.root.graph == "showcase_demo":
+        profile = sandbox_graph_profile(self.root.graph)
+        if profile.examples_package:
             examples = {
                 p.name: p.read_bytes()
-                for p in files("runtime_service.services.demo.showcase_demo")
-                .joinpath("examples")
-                .iterdir()
+                for p in files(profile.examples_package).joinpath("examples").iterdir()
                 if p.is_file()
             }
         return self.root.call("prepare", examples=examples)
@@ -101,23 +101,20 @@ class RemoteWorkspaceBackend(SandboxBackendProtocol):
         return asyncio.run(self.aexecute(command, timeout=timeout))
 
     async def aexecute(self, command, *, timeout=None):
-        dear = self.root.graph == "dearflow_agent"
+        profile = sandbox_graph_profile(self.root.graph)
         return await execute_in_workspace(
             self.root,
             command,
             timeout=timeout,
-            protected=dear,
+            protected=profile.protected,
             skills=self.skills_root,
-            image=os.getenv("RUNTIME_WORKSPACE_IMAGE", "runtime-agent-workspace:p5")
-            if dear
-            else os.getenv("RUNTIME_SHOWCASE_IMAGE", "python:3.13-slim"),
+            image=os.getenv(profile.image_env, profile.default_image),
         )
 
     def publish_skills(self, documents, *, run_id=None):
+        profile = sandbox_graph_profile(self.root.graph)
         package = (
-            "runtime_service.services.dearflow_agent"
-            if self.root.graph == "dearflow_agent"
-            else "runtime_service.services.demo.showcase_demo"
+            profile.skills_package or "runtime_service.services.demo.showcase_demo"
         )
         public = files(package).joinpath("skills")
         contents = {

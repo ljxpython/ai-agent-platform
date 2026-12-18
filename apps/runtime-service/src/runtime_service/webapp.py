@@ -64,10 +64,12 @@ from runtime_service.workspace.image_refs import validate_image_ref
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     from runtime_service.middlewares import loop_detection_enabled
+    from runtime_service.observability.startup import log_guardrail_startup_audit
 
     loop_detection_enabled()
     load_pii_redaction_config()
     resolve_wrapup_after_seconds()
+    log_guardrail_startup_audit()
     from runtime_service.workspace.target import NodeConnection, sandbox_target
 
     if sandbox_target() == "remote":

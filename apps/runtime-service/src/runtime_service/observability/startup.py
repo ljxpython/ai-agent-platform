@@ -203,4 +203,59 @@ class StartupDiagnostics:
         startup.end(end_time=self.ended_ns)
 
 
-__all__ = ["StartupDiagnostics"]
+_TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
+
+
+def _is_truthy_env(name: str, *, default: str = "false") -> bool:
+    import os
+
+    return os.getenv(name, default).strip().lower() in _TRUE_VALUES
+
+
+def collect_guardrail_flags() -> dict[str, Any]:
+    """Snapshot effective safety/guardrail environment configuration at startup."""
+    import os
+
+    from runtime_service.middlewares import (
+        circuit_breaker_enabled,
+        context_management_enabled,
+        loop_detection_enabled,
+        loop_observation_enabled,
+        resolve_state_size_warn_bytes,
+        tool_cache_enabled,
+    )
+
+    exit_behavior = (
+        os.getenv("RUNTIME_TOKEN_BUDGET_EXIT_BEHAVIOR", "error").strip().lower()
+        or "error"
+    )
+    return {
+        "context_management_enabled": context_management_enabled(),
+        "loop_detection_enabled": loop_detection_enabled(),
+        "loop_observation_enabled": loop_observation_enabled(),
+        "token_budget_enabled": _is_truthy_env(
+            "RUNTIME_TOKEN_BUDGET_ENABLED", default="false"
+        ),
+        "token_budget_exit_behavior": exit_behavior,
+        "model_circuit_breaker_enabled": circuit_breaker_enabled(),
+        "tool_cache_enabled": tool_cache_enabled(),
+        "gateway_budget_enabled": _is_truthy_env(
+            "RUNTIME_GATEWAY_BUDGET_ENABLED", default="false"
+        ),
+        "usage_enabled": _is_truthy_env("RUNTIME_USAGE_ENABLED", default="false"),
+        "state_size_warn_bytes": resolve_state_size_warn_bytes(),
+    }
+
+
+def log_guardrail_startup_audit() -> dict[str, Any]:
+    """Emit a structured startup audit log of guardrail toggles without mutating state."""
+    snapshot = collect_guardrail_flags()
+    log_diagnostic("runtime.startup.guardrail_audit", snapshot)
+    return snapshot
+
+
+__all__ = [
+    "StartupDiagnostics",
+    "collect_guardrail_flags",
+    "log_guardrail_startup_audit",
+]

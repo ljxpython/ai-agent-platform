@@ -30,13 +30,16 @@ from langchain_core.exceptions import ContextOverflowError, ModelError
 from langchain_core.messages import AIMessage
 from langchain_deepseek import ChatDeepSeek
 from langchain_openai import ChatOpenAI
+from langgraph.config import get_config
 from langgraph.errors import GraphBubbleUp
 
 from runtime_service.errors import RuntimeErrorBase, RuntimeResolutionError
+from runtime_service.middlewares.circuit_breaker import ModelCircuitBreaker
 from runtime_service.middlewares.pii_redaction import PiiSummarizationMiddleware
 from runtime_service.observability.errors import classify_exception
 from runtime_service.runtime.contracts import ModelResiliencePolicy
 from runtime_service.runtime.pii import PiiRedactionConfig
+from runtime_service.runtime.run_budget import read_run_budget
 
 logger = logging.getLogger(__name__)
 _STATUS_CODES = {408, 429, 500, 502, 503, 504, 529}
@@ -274,6 +277,9 @@ class _Invocation:
     policy: ModelResiliencePolicy
     primary_model_id: str
     fallback_model: object
+    circuit_breaker: ModelCircuitBreaker | None = None
+    circuit_state: str = "closed"
+    probing_primary: bool = False
     observer: _OutputObserver = field(default_factory=_OutputObserver)
     attempts: int = 0
     last_error: Exception | None = None
@@ -288,6 +294,18 @@ class _Invocation:
             and is_transient_model_error(exc)
         )
 
+    def _remaining_budget_seconds(self) -> float | None:
+        try:
+            config = get_config()
+        except RuntimeError:
+            return None
+        if not isinstance(config, Mapping):
+            return None
+        budget = read_run_budget(config, required=False)
+        if budget is None:
+            return None
+        return budget.deadline_monotonic - time.monotonic()
+
     async def call(self, candidate: ModelRequest, handler):
         if self.last_error is not None and not self.can_retry(self.last_error):
             raise self.last_error
@@ -299,6 +317,11 @@ class _Invocation:
             _check_fallback_capabilities(candidate)
         delay = self.cooldowns.get(self.effective_model_id, 0) - time.monotonic()
         if delay > 0:
+            remaining_s = self._remaining_budget_seconds()
+            if remaining_s is not None and remaining_s <= delay + 1.0:
+                if self.last_error is not None:
+                    raise self.last_error
+                raise RuntimeResolutionError("runtime.model.retry_budget_exceeded")
             logger.info(
                 "model_attempt_wait",
                 extra={
@@ -311,8 +334,23 @@ class _Invocation:
         self.attempts += 1
         attempt_started = time.monotonic()
         try:
-            return await handler(_observed_request(candidate, self.observer))
+            response = await handler(_observed_request(candidate, self.observer))
+        except asyncio.CancelledError:
+            if (
+                self.circuit_breaker is not None
+                and not fallback
+                and self.probing_primary
+            ):
+                self.circuit_breaker.release_probe(self.primary_model_id)
+                self.probing_primary = False
+            raise
         except Exception as exc:
+            if self.circuit_breaker is not None:
+                self.circuit_breaker.record_failure(
+                    self.effective_model_id, transient=is_transient_model_error(exc)
+                )
+                if not fallback:
+                    self.probing_primary = False
             self.last_error = exc
             self.cooldowns[self.effective_model_id] = (
                 time.monotonic() + retry_after_seconds(exc)
@@ -334,15 +372,23 @@ class _Invocation:
                 },
             )
             raise
+        if self.circuit_breaker is not None:
+            self.circuit_breaker.record_success(self.effective_model_id)
+            if not fallback:
+                self.probing_primary = False
+        return response
 
     def summary(self) -> dict:
-        return {
+        data = {
             "version": 1,
             "requested_model_id": self.primary_model_id,
             "effective_model_id": self.effective_model_id,
             "attempts": self.attempts,
             "fallback_used": self.effective_model_id != self.primary_model_id,
         }
+        if self.circuit_breaker is not None:
+            data["circuit_breaker_state"] = self.circuit_state
+        return data
 
 
 class ModelResilienceSummarizationMiddleware(AgentMiddleware):
@@ -383,12 +429,14 @@ class ModelResilienceMiddleware(AgentMiddleware):
         *,
         primary_model_id: str,
         context_recovery: bool = False,
+        circuit_breaker: ModelCircuitBreaker | None = None,
     ) -> None:
         super().__init__()
         self.policy = policy
         self.fallback_model = fallback_model
         self.primary_model_id = primary_model_id
         self.context_recovery = context_recovery
+        self.circuit_breaker = circuit_breaker
         if fallback_model is not None and (
             not policy.fallback_model_id or policy.fallback_model_id == primary_model_id
         ):
@@ -398,14 +446,43 @@ class ModelResilienceMiddleware(AgentMiddleware):
         if not self.policy.enabled:
             return await handler(request)
         invocation = _Invocation(
-            self.policy, self.primary_model_id, self.fallback_model
+            self.policy,
+            self.primary_model_id,
+            self.fallback_model,
+            circuit_breaker=self.circuit_breaker,
         )
+        initial_request = request
+        skip_primary = False
+        if self.circuit_breaker is not None:
+            decision = self.circuit_breaker.acquire(self.primary_model_id)
+            invocation.circuit_state = decision.state
+            invocation.probing_primary = decision.probe
+            if not decision.allowed:
+                if self.fallback_model is None:
+                    logger.info(
+                        "model_circuit_open_no_fallback",
+                        extra={
+                            "requested_model_id": self.primary_model_id,
+                            "circuit_breaker_state": decision.state,
+                        },
+                    )
+                    raise RuntimeResolutionError("runtime.model.retry_exhausted")
+                skip_primary = True
+                initial_request = request.override(model=self.fallback_model)
+                logger.info(
+                    "model_circuit_bypassed_primary",
+                    extra={
+                        "requested_model_id": self.primary_model_id,
+                        "fallback_model_id": self.policy.fallback_model_id,
+                        "circuit_breaker_state": decision.state,
+                    },
+                )
 
         async def guarded(candidate):
             return await invocation.call(candidate, handler)
 
         async def candidates(candidate):
-            if self.fallback_model is None:
+            if skip_primary or self.fallback_model is None:
                 return await guarded(candidate)
             return await ModelFallbackMiddleware(self.fallback_model).awrap_model_call(
                 candidate, guarded
@@ -420,7 +497,7 @@ class ModelResilienceMiddleware(AgentMiddleware):
         budget = asyncio.timeout(self.policy.total_timeout_seconds)
         try:
             async with budget:
-                result = await retry.awrap_model_call(request, candidates)
+                result = await retry.awrap_model_call(initial_request, candidates)
         except (RuntimeErrorBase, GraphBubbleUp):
             raise
         except Exception as exc:
@@ -441,6 +518,10 @@ class ModelResilienceMiddleware(AgentMiddleware):
             model_error_code = classify_exception(exc)
         else:
             code = None
+        finally:
+            if self.circuit_breaker is not None and invocation.probing_primary:
+                self.circuit_breaker.release_probe(self.primary_model_id)
+                invocation.probing_primary = False
         if code is not None:
             logger.info(
                 "model_invocation_failed",

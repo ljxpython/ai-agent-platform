@@ -68,6 +68,8 @@ const notifyOnRecovery = ref(true);
 const minTsrPct = ref("70");
 const minL1Pct = ref("90");
 const dropThresholdPct = ref("5");
+const maxAvgAgentCostUsd = ref("");
+const maxCostSpikeRatioPct = ref("50");
 const consecutiveAlertThreshold = ref("1");
 const selectedCaseKeys = ref<string[]>([]);
 const splitFilter = ref<SplitFilter>("all");
@@ -164,6 +166,13 @@ watch(
       dropThresholdPct.value = String(
         Math.round((ed.gate_config?.regression_drop_threshold ?? 0.05) * 100),
       );
+      maxAvgAgentCostUsd.value =
+        ed.gate_config?.max_avg_agent_cost_usd != null
+          ? String(ed.gate_config.max_avg_agent_cost_usd)
+          : "";
+      maxCostSpikeRatioPct.value = String(
+        Math.round((ed.gate_config?.max_cost_spike_ratio ?? 0.5) * 100),
+      );
       consecutiveAlertThreshold.value = String(
         ed.gate_config?.consecutive_alert_threshold ?? 1,
       );
@@ -192,6 +201,8 @@ watch(
       minTsrPct.value = "70";
       minL1Pct.value = "90";
       dropThresholdPct.value = "5";
+      maxAvgAgentCostUsd.value = "";
+      maxCostSpikeRatioPct.value = "50";
       consecutiveAlertThreshold.value = "1";
       selectedCaseKeys.value = [];
       splitFilter.value = "all";
@@ -223,6 +234,16 @@ function toggleCaseKey(key: string) {
 }
 
 function submit() {
+  const parsedAvgCost = String(maxAvgAgentCostUsd.value ?? "").trim();
+  const avgCostLimit =
+    parsedAvgCost !== "" && Number(parsedAvgCost) > 0
+      ? Number(parsedAvgCost)
+      : null;
+  const parsedSpikePct = String(maxCostSpikeRatioPct.value ?? "").trim();
+  const costSpikeRatio =
+    parsedSpikePct !== "" && Number.isFinite(Number(parsedSpikePct))
+      ? Math.min(10, Math.max(0, Number(parsedSpikePct) / 100))
+      : 0.5;
   const gateConfig = {
     min_tsr: Math.min(1, Math.max(0, Number(minTsrPct.value || 70) / 100)),
     min_l1_pass_rate: Math.min(
@@ -231,11 +252,13 @@ function submit() {
     ),
     max_loop_rate: 0.1,
     max_p95_ttft_ms: null,
+    max_avg_agent_cost_usd: avgCostLimit,
     regression_drop_threshold: Math.min(
       1,
       Math.max(0, Number(dropThresholdPct.value || 5) / 100),
     ),
     ttft_spike_ratio: 0.5,
+    max_cost_spike_ratio: costSpikeRatio,
     consecutive_alert_threshold: Math.max(
       1,
       Math.min(10, Number(consecutiveAlertThreshold.value || 1)),
@@ -493,6 +516,32 @@ function submit() {
                   type="number"
                   min="1"
                   max="10"
+                  class="w-full rounded border border-gray-300 dark:border-dark-600 bg-white dark:bg-dark-900 px-2 py-1"
+                />
+              </label>
+              <label class="space-y-0.5">
+                <span class="text-gray-500"
+                  >单题均摊 Agent 成本上限 ($，留空不限)</span
+                >
+                <input
+                  v-model="maxAvgAgentCostUsd"
+                  data-testid="max-avg-agent-cost-input"
+                  type="number"
+                  step="0.0001"
+                  min="0.0001"
+                  max="1000"
+                  placeholder="留空不限"
+                  class="w-full rounded border border-gray-300 dark:border-dark-600 bg-white dark:bg-dark-900 px-2 py-1"
+                />
+              </label>
+              <label class="space-y-0.5">
+                <span class="text-gray-500">相对上次成本飙升触发退化 (%)</span>
+                <input
+                  v-model="maxCostSpikeRatioPct"
+                  data-testid="max-cost-spike-ratio-input"
+                  type="number"
+                  min="0"
+                  max="1000"
                   class="w-full rounded border border-gray-300 dark:border-dark-600 bg-white dark:bg-dark-900 px-2 py-1"
                 />
               </label>

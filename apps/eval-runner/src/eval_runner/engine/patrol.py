@@ -45,12 +45,23 @@ def evaluate_patrol_outcome(
             if cfg.get("max_p95_ttft_ms") is not None
             else None
         ),
+        max_total_cost_usd=(
+            float(cfg["max_total_cost_usd"])
+            if cfg.get("max_total_cost_usd") is not None
+            else None
+        ),
+        max_avg_agent_cost_usd=(
+            float(cfg["max_avg_agent_cost_usd"])
+            if cfg.get("max_avg_agent_cost_usd") is not None
+            else None
+        ),
     )
     gate = evaluate_gate(summary, case_records, limits)
     reasons = list(gate.get("reasons") or [])
 
     drop_threshold = float(cfg.get("regression_drop_threshold", 0.05))
     ttft_spike_ratio = float(cfg.get("ttft_spike_ratio", 0.50))
+    cost_spike_ratio = float(cfg.get("max_cost_spike_ratio", 0.50))
     regression_reasons: list[str] = []
 
     if baseline_summary and gate["exit_code"] != 2:
@@ -91,6 +102,20 @@ def evaluate_patrol_outcome(
                 f"ttft_p95_spike:{int(base_p95)}ms->{int(cur_p95)}ms"
             )
 
+        cur_avg_cost = summary.get("avg_agent_cost_usd")
+        base_avg_cost = baseline_summary.get("avg_agent_cost_usd")
+        if (
+            isinstance(cur_avg_cost, (int, float))
+            and isinstance(base_avg_cost, (int, float))
+            and base_avg_cost > 0
+            and cost_spike_ratio > 0
+            and ((float(cur_avg_cost) - float(base_avg_cost)) / float(base_avg_cost))
+            >= cost_spike_ratio
+        ):
+            regression_reasons.append(
+                f"cost_spike:${float(base_avg_cost):.4f}->${float(cur_avg_cost):.4f}"
+            )
+
     all_reasons = reasons + regression_reasons
     if gate["exit_code"] == 2:
         verdict = "infra_error"
@@ -121,5 +146,7 @@ def evaluate_patrol_outcome(
             "l1_pass_rate": summary.get("l1_pass_rate"),
             "loop_rate": summary.get("loop_rate"),
             "ttft_p95_ms": p95_val,
+            "total_cost_usd": summary.get("total_cost_usd"),
+            "avg_agent_cost_usd": summary.get("avg_agent_cost_usd"),
         },
     }

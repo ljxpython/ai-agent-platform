@@ -29,6 +29,13 @@ from runtime_service.runtime.modeling import (
     fetch_model_bundle,
     fetch_model_connection,
 )
+from runtime_service.runtime.modes import (
+    MODES,
+    AgentMode,
+    ModeName,
+    apply_reasoning,
+    resolve_mode,
+)
 from runtime_service.runtime.resolver import (
     parse_runtime_context,
     parse_runtime_policy,
@@ -43,6 +50,10 @@ from runtime_service.runtime.resource_bindings import (
     RuntimeResourceBinding,
     resolve_resource_binding,
     thread_resource_metadata,
+)
+from runtime_service.runtime.sandbox_profiles import (
+    SandboxGraphProfile,
+    sandbox_graph_profile,
 )
 
 __all__ = [
@@ -78,4 +89,11 @@ __all__ = [
     "resolve_resource_binding",
     "thread_resource_metadata",
     "interrupts_for_access_policy",
+    "AgentMode",
+    "MODES",
+    "ModeName",
+    "SandboxGraphProfile",
+    "apply_reasoning",
+    "resolve_mode",
+    "sandbox_graph_profile",
 ]

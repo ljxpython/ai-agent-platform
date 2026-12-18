@@ -24,34 +24,31 @@ from langgraph.pregel import Pregel
 from runtime_service.middlewares import (
     ContextBudgetMiddleware,
     ConversationOffloadingMiddleware,
+    CurrentDateMiddleware,
     DocumentToolsMiddleware,
     ExecutionBudgetMiddleware,
     ImageReferenceFilesystemMiddleware,
-    LoopDetectionMiddleware,
+    InMemoryToolCacheStore,
     MaintenanceSafeToolCallsMiddleware,
     MessageQueueMiddleware,
-    ModelCallTimeoutMiddleware,
-    ModelErrorMiddleware,
-    ModelResilienceMiddleware,
-    ModelResilienceSummarizationMiddleware,
     PiiRedactionMiddleware,
-    PiiSummarizationMiddleware,
     PlanModeMiddleware,
+    ReadOnlyToolCacheMiddleware,
     ResultFilesystemMiddleware,
     RuntimeConfigMiddleware,
+    StateSizeAlertMiddleware,
     TimeoutWrapupMiddleware,
     TokenBudgetMiddleware,
     ToolOutputPruningMiddleware,
+    ToolTimeoutMiddleware,
+    build_loop_detection_middlewares,
+    build_model_resilience_middlewares,
+    build_summarization_middlewares,
     context_management_enabled,
-    loop_detection_enabled,
-    loop_observation_enabled,
     resolve_tool_output_limit,
     resolve_wrapup_after_seconds,
 )
-from runtime_service.middlewares.retry import (
-    DelegatedTaskRetryMiddleware,
-    RuntimeModelRetryMiddleware,
-)
+from runtime_service.middlewares.retry import DelegatedTaskRetryMiddleware
 from runtime_service.observability import with_langfuse_tracing
 from runtime_service.observability.startup import StartupDiagnostics
 from runtime_service.runtime import (
@@ -73,6 +70,7 @@ from runtime_service.runtime.mcp_config import (
     KNOWLEDGE_SUBMIT_TOOL,
     configured_mcp_names,
 )
+from runtime_service.runtime.modes import apply_reasoning, resolve_mode
 from runtime_service.runtime.pii import load_pii_redaction_config, pii_config_for_facts
 from runtime_service.runtime.run_budget import read_run_budget
 from runtime_service.services.dearflow_agent.capabilities import (
@@ -91,16 +89,12 @@ from runtime_service.services.dearflow_agent.middleware.clarification import (
 from runtime_service.services.dearflow_agent.middleware.delegation import (
     DelegationConcurrencyMiddleware,
 )
-from runtime_service.services.dearflow_agent.middleware.dynamic_context import (
-    CurrentDateMiddleware,
-)
 from runtime_service.services.dearflow_agent.middleware.memory import (
     MemoryContextMiddleware,
 )
 from runtime_service.services.dearflow_agent.middleware.skills import (
     ExecutionSkillsMiddleware,
 )
-from runtime_service.services.dearflow_agent.modes import apply_reasoning, resolve_mode
 from runtime_service.services.dearflow_agent.prompts import SYSTEM_PROMPT
 from runtime_service.services.dearflow_agent.subagents.researcher import researcher
 from runtime_service.services.dearflow_agent.tools.arxiv_search import build_arxiv_tool
@@ -117,6 +111,10 @@ from runtime_service.services.dearflow_agent.tools.search import build_research_
 from runtime_service.services.dearflow_agent.tools.skills import build_skill_tools
 from runtime_service.services.dearflow_agent.tools.web_guidelines import (
     fetch_web_guidelines,
+)
+from runtime_service.services.dearflow_agent.working_memory import (
+    DearFlowAgentState,
+    DearFlowWorkingMemoryMiddleware,
 )
 from runtime_service.services.dearflow_agent.workspace.backend import (
     DearWorkspaceBackend,
@@ -441,6 +439,8 @@ async def _build_agent(config: RunnableConfig, startup: StartupDiagnostics) -> P
         *(t for t in skill_tools if t.name in SKILL_READ_TOOLS),
     ]
 
+    tool_cache_store = InMemoryToolCacheStore()
+
     def middleware(tool_names: Sequence[str], *, child=False, tail=()):
         metadata = {**startup.metadata, "scope": "subagent" if child else "primary"}
         env_run_tool = _get_env_limit("AGENT_TOOL_CALL_LIMIT_PER_RUN", -1)
@@ -495,20 +495,13 @@ async def _build_agent(config: RunnableConfig, startup: StartupDiagnostics) -> P
         )
         return [
             TokenBudgetMiddleware(root=not child, exit_behavior="end"),
-            *(
-                [
-                    ModelResilienceSummarizationMiddleware(
-                        auxiliary_model, backend, pii_config=pii_config
-                    )
-                ]
-                if bundle.policy.enabled and not offloading
-                else [
-                    PiiSummarizationMiddleware(
-                        auxiliary_model, backend, pii_config=pii_config
-                    )
-                ]
-                if pii_config.enabled and executing and not offloading
-                else []
+            *build_summarization_middlewares(
+                auxiliary_model=auxiliary_model,
+                backend=backend,
+                policy_enabled=bundle.policy.enabled,
+                offloading=bool(offloading),
+                pii_config=pii_config,
+                executing=executing,
             ),
             RuntimeConfigMiddleware(
                 defaults=defaults,
@@ -548,52 +541,42 @@ async def _build_agent(config: RunnableConfig, startup: StartupDiagnostics) -> P
                 if not child
                 else []
             ),
-            *(
-                [
-                    ModelResilienceMiddleware(
-                        bundle.policy,
-                        fallback_model,
-                        primary_model_id=resolved.model_id,
-                        context_recovery=True,
-                    )
-                ]
-                if bundle.policy.enabled
-                else []
-            ),
-            RuntimeModelRetryMiddleware(
-                metadata, delegated=child or bundle.policy.enabled
-            ),
-            ModelErrorMiddleware(
-                startup.metadata, scope="subagent" if child else "primary"
-            ),
-            ModelCallTimeoutMiddleware(
-                bundle.policy.attempt_timeout_seconds if bundle.policy.enabled else None
+            *build_model_resilience_middlewares(
+                policy=bundle.policy,
+                fallback_model=fallback_model,
+                primary_model_id=resolved.model_id if resolved else "",
+                retry_metadata=metadata,
+                error_metadata=startup.metadata,
+                delegated=child or bundle.policy.enabled,
+                context_recovery=True,
+                scope="subagent" if child else "primary",
             ),
             ToolErrorMiddleware(
                 on_error=partial(on_tool_error, readonly_roles={"general-purpose"})
             ),
+            ToolTimeoutMiddleware(),
             *(
                 []
                 if child
                 else [DelegatedTaskRetryMiddleware({"general-purpose"}, metadata)]
             ),
             *tail,
-            *(
-                [
-                    LoopDetectionMiddleware(
-                        tool_names,
-                        scope="subagent" if child else "primary",
-                        graph_key="dearflow_agent",
-                        metadata=metadata,
-                        observe_only=not loop_detection_enabled(),
-                    )
-                ]
-                if loop_detection_enabled() or loop_observation_enabled()
-                else []
+            *build_loop_detection_middlewares(
+                tool_names,
+                scope="subagent" if child else "primary",
+                graph_key="dearflow_agent",
+                metadata=metadata,
+            ),
+            ReadOnlyToolCacheMiddleware(
+                tenant_id=facts.principal.tenant_id if facts is not None else None,
+                project_id=facts.principal.project_id if facts is not None else None,
+                store=tool_cache_store,
+                graph_key="dearflow_agent",
             ),
             *([PiiRedactionMiddleware(pii_config)] if pii_config.enabled else []),
             *([ContextBudgetMiddleware(offloading[0])] if offloading else []),
             tool_output_pruning,
+            *([] if child else [StateSizeAlertMiddleware(graph_key="dearflow_agent")]),
         ]
 
     with startup.phase("factory.agent_compile"):
@@ -680,6 +663,7 @@ async def _build_agent(config: RunnableConfig, startup: StartupDiagnostics) -> P
                         ClarificationBatchGuard(),
                         document_middleware,
                         CurrentDateMiddleware(),
+                        DearFlowWorkingMemoryMiddleware(),
                         *(
                             [
                                 MemoryContextMiddleware(
@@ -692,7 +676,7 @@ async def _build_agent(config: RunnableConfig, startup: StartupDiagnostics) -> P
                     ],
                 ),
             ],
-            state_schema=ConversationOffloadingMiddleware.state_schema,
+            state_schema=DearFlowAgentState,
             context_schema=RuntimeContext,
             name="dearflow_agent",
         )

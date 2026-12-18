@@ -296,4 +296,119 @@ describe("PatrolSchedules components", () => {
     expect(wrapper.text()).toContain("run-patr");
     expect(wrapper.text()).not.toContain("run-manu");
   });
+
+  it("submits optional cost gate thresholds and formats cost alert messages", async () => {
+    const previewCron = vi.fn().mockResolvedValue({
+      cron_expr: "0 3 * * *",
+      timezone: "Asia/Shanghai",
+      next_runs: [],
+      next_runs_utc: [],
+    });
+    const modal = mount(PatrolScheduleModal, {
+      props: {
+        show: true,
+        projectId: "proj-1",
+        editingPatrol: {
+          id: "patrol-cost-1",
+          name: "成本护栏巡检",
+          suite_id: "suite-1",
+          version_id: null,
+          version_policy: "latest_published",
+          owner_project_id: "proj-1",
+          target_project_id: "proj-1",
+          target_graph_id: "dearflow_agent",
+          target_agent_id: "agent-1",
+          target_model_id: "model-1",
+          judge_model_id: null,
+          embedding_model_id: null,
+          case_keys: [],
+          split_filter: "all",
+          concurrency: 2,
+          repeat_k: 1,
+          skip_incompatible: true,
+          confirm_non_sandbox: true,
+          cron_expr: "0 3 * * *",
+          timezone: "Asia/Shanghai",
+          enabled: true,
+          concurrency_policy: "forbid",
+          gate_config: {
+            min_tsr: 0.7,
+            min_l1_pass_rate: 0.9,
+            max_loop_rate: 0.1,
+            max_p95_ttft_ms: null,
+            max_avg_agent_cost_usd: 0.08,
+            regression_drop_threshold: 0.05,
+            ttft_spike_ratio: 0.5,
+            max_cost_spike_ratio: 0.4,
+            consecutive_alert_threshold: 1,
+          },
+          notify_channels: [],
+          notify_on_recovery: true,
+          last_status: "degraded",
+          last_run_id: null,
+          last_message: "原因: cost_spike:$0.0200->$0.0500",
+          consecutive_failures: 0,
+          next_run_at: null,
+          last_run_at: null,
+          created_by: "u1",
+          created_at: null,
+          updated_at: null,
+        } satisfies PatrolScheduleItem,
+        suites: [
+          {
+            id: "suite-1",
+            name: "黄金回归集",
+            description: "",
+            suite_type: "golden",
+            owner_project_id: "proj-1",
+            source_project_id: null,
+            default_graph_id: "dearflow_agent",
+            created_by: "u1",
+            archived_at: null,
+            created_at: null,
+            updated_at: null,
+          } satisfies EvalSuiteItem,
+        ],
+        projectOptions: [{ label: "隔离靶场", value: "proj-1" }],
+        agentOptions: [{ label: "Dear Agent", value: "agent-1" }],
+        modelOptions: [{ label: "DeepSeek V4", value: "model-1" }],
+        defaultModelId: "model-1",
+        previewCron,
+      },
+      global: {
+        stubs: {
+          BaseDialog: {
+            template: "<div v-if='show'><slot /></div>",
+            props: ["show", "title", "width"],
+          },
+          BaseSelect: {
+            template: "<select :value='modelValue' />",
+            props: ["modelValue", "options", "disabled"],
+          },
+        },
+      },
+    });
+
+    await modal.setProps({ show: false });
+    await modal.setProps({ show: true });
+    await flushPromises();
+
+    const avgCostInput = modal.find("[data-testid='max-avg-agent-cost-input']");
+    const spikeInput = modal.find("[data-testid='max-cost-spike-ratio-input']");
+    expect((avgCostInput.element as HTMLInputElement).value).toBe("0.08");
+    expect((spikeInput.element as HTMLInputElement).value).toBe("40");
+
+    await avgCostInput.setValue("0.15");
+    await spikeInput.setValue("60");
+    const saveBtn = modal
+      .findAll("button")
+      .find((b) => b.text().includes("保存修改"));
+    await saveBtn?.trigger("click");
+
+    const saved = modal.emitted("save");
+    expect(saved?.[0]?.[0]?.gate_config).toMatchObject({
+      max_avg_agent_cost_usd: 0.15,
+      max_cost_spike_ratio: 0.6,
+    });
+  });
 });

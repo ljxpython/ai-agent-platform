@@ -14,6 +14,11 @@ from runtime_service.middlewares import (
     ModelErrorMiddleware,
     PiiRedactionMiddleware,
     SoftToolCallBudgetMiddleware,
+    StructuredOutputGuardMiddleware,
+)
+from runtime_service.services.eval_diagnosis.schemas import (
+    CaseAuditReportSchema,
+    build_case_audit_fallback,
 )
 from runtime_service.services.eval_diagnosis.tools import make_case_auditor_tools
 
@@ -64,6 +69,12 @@ def build_case_auditor_subagent(
             run_limit=4,
             warning_calls=1,
             scope="subagent",
+            graph_key="eval_diagnosis",
+        ),
+        StructuredOutputGuardMiddleware(
+            CaseAuditReportSchema,
+            max_repairs=2,
+            fallback_factory=build_case_audit_fallback,
             graph_key="eval_diagnosis",
         ),
     ]

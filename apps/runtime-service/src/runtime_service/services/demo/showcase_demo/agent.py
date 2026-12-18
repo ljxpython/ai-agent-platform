@@ -26,27 +26,21 @@ from runtime_service.middlewares import (
     LoopDetectionMiddleware,
     MaintenanceSafeToolCallsMiddleware,
     MessageQueueMiddleware,
-    ModelCallTimeoutMiddleware,
-    ModelErrorMiddleware,
-    ModelResilienceMiddleware,
-    ModelResilienceSummarizationMiddleware,
     PiiRedactionMiddleware,
-    PiiSummarizationMiddleware,
     PlanModeMiddleware,
     ResultFilesystemMiddleware,
     RuntimeConfigMiddleware,
     TimeoutWrapupMiddleware,
     TokenBudgetMiddleware,
+    build_model_resilience_middlewares,
+    build_summarization_middlewares,
     context_management_enabled,
     loop_detection_enabled,
     resolve_tool_output_limit,
     resolve_wrapup_after_seconds,
 )
 from runtime_service.middlewares.images import ImageToolsMiddleware
-from runtime_service.middlewares.retry import (
-    DelegatedTaskRetryMiddleware,
-    RuntimeModelRetryMiddleware,
-)
+from runtime_service.middlewares.retry import DelegatedTaskRetryMiddleware
 from runtime_service.observability import with_langfuse_tracing
 from runtime_service.observability.startup import StartupDiagnostics
 from runtime_service.runtime import (
@@ -307,20 +301,13 @@ async def _build_agent(config: RunnableConfig, startup: StartupDiagnostics) -> P
             else []
         )
         return [
-            *(
-                [
-                    ModelResilienceSummarizationMiddleware(
-                        auxiliary_model, backend, pii_config=pii_config
-                    )
-                ]
-                if bundle.policy.enabled and not offloading
-                else [
-                    PiiSummarizationMiddleware(
-                        auxiliary_model, backend, pii_config=pii_config
-                    )
-                ]
-                if pii_config.enabled and executing and not offloading
-                else []
+            *build_summarization_middlewares(
+                auxiliary_model=auxiliary_model,
+                backend=backend,
+                policy_enabled=bundle.policy.enabled,
+                offloading=bool(offloading),
+                pii_config=pii_config,
+                executing=executing,
             ),
             RuntimeConfigMiddleware(
                 defaults=defaults,
@@ -361,26 +348,15 @@ async def _build_agent(config: RunnableConfig, startup: StartupDiagnostics) -> P
                 if not child
                 else []
             ),
-            *(
-                [
-                    ModelResilienceMiddleware(
-                        bundle.policy,
-                        fallback_model,
-                        primary_model_id=resolved.model_id,
-                        context_recovery=True,
-                    )
-                ]
-                if bundle.policy.enabled
-                else []
-            ),
-            RuntimeModelRetryMiddleware(
-                metadata, delegated=readonly or bundle.policy.enabled
-            ),
-            ModelErrorMiddleware(
-                startup.metadata, scope="subagent" if child else "primary"
-            ),
-            ModelCallTimeoutMiddleware(
-                bundle.policy.attempt_timeout_seconds if bundle.policy.enabled else None
+            *build_model_resilience_middlewares(
+                policy=bundle.policy,
+                fallback_model=fallback_model,
+                primary_model_id=resolved.model_id if resolved else "",
+                retry_metadata=metadata,
+                error_metadata=startup.metadata,
+                delegated=readonly or bundle.policy.enabled,
+                context_recovery=True,
+                scope="subagent" if child else "primary",
             ),
             ToolErrorMiddleware(
                 on_error=partial(on_tool_error, readonly_roles={"research"})

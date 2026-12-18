@@ -157,6 +157,14 @@ const detailAnalytics = computed(() => {
   };
 });
 
+function formatPatrolMessage(raw: string | null | undefined): string {
+  if (!raw) return "暂无最新巡检执行回执";
+  return raw
+    .replace(/\bcost_spike:/g, "单题成本飙升:")
+    .replace(/\bavg_agent_cost_usd:/g, "单题均摊Agent成本超限:")
+    .replace(/\btotal_cost_usd:/g, "总成本超限:");
+}
+
 const gateBanner = computed(() => {
   const p = selectedPatrol.value;
   if (!p) return null;
@@ -173,12 +181,20 @@ const gateBanner = computed(() => {
     typeof cfg.regression_drop_threshold === "number"
       ? `${Math.round(cfg.regression_drop_threshold * 100)}%`
       : "5%";
+  const avgCostCap =
+    typeof cfg.max_avg_agent_cost_usd === "number"
+      ? `$${cfg.max_avg_agent_cost_usd}`
+      : "不限";
+  const costSpikePct =
+    typeof cfg.max_cost_spike_ratio === "number"
+      ? `${Math.round(cfg.max_cost_spike_ratio * 100)}%`
+      : "50%";
 
   return {
     label: statusLabel(p.last_status),
     tone: statusTone(p.last_status),
-    message: p.last_message || "暂无最新巡检执行回执",
-    thresholds: `TSR 最低门槛 ${minTsr} · L1 规则最低通过率 ${minL1} · 基线退化告警阈值 ${drop}`,
+    message: formatPatrolMessage(p.last_message),
+    thresholds: `TSR 最低门槛 ${minTsr} · L1 规则最低通过率 ${minL1} · 基线退化告警阈值 ${drop} · 单题 Agent 成本上限 ${avgCostCap} · 成本飙升阈值 ${costSpikePct}`,
   };
 });
 

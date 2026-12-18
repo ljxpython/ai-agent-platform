@@ -297,3 +297,21 @@
 - **错误：** 未在 Prompt 限制抽样规模，同时 `ExecutionBudgetMiddleware` 放宽到 `run_limit=32`，导致模型开启深度推理后按题逐个串行调用 Trace/日志/考题接口（单次跑出 15+ 轮 / 40 次工具调用），单轮 15~25 秒累积突破 300 秒 HTTP SSE 上限并被网关切断报 `Runtime execution failed`。
 - **正确：** 在 Prompt 明确“聚类后仅抽样 1~2 个典型失败用例并同轮并发拉取 Trace/日志、禁止逐题串行遍历”，同时按单轮思考耗时收紧 `ExecutionBudgetMiddleware(run_limit=12, warning_calls=3)` 与 `ToolCallLimitMiddleware(run_limit=24)` 保证软收敛交付。
 - **日期：** 2026-11-29；用户批准沉淀，证据见[双专家工业级改造验证](../projects/20261129-eval-experts-industrial-upgrade/verification.md)。
+
+---
+
+## [坑] `diagnostics.safe_fields` 使用 `type(v) in (int, float)` 误丢弃 `bool` 诊断开关
+
+- **场景：** 在 `observability/startup.py` 中新增结构化诊断审计日志 `runtime.startup.guardrail_audit`，通过 `log_diagnostic()` 输出含布尔开关和整型阈值的环境配置快照。
+- **错误：** `observability/diagnostics.py` 的 `safe_fields()` 虽已将开关字段加入白名单，但数值分支使用 `type(value) in (int, float)` 进行严格类型比对；Python 中 `type(True) is bool` 而非 `int`，导致所有 `bool` 字段被静默丢弃，启动日志只打出事件名和整型/字符串字段。
+- **正确：** 在 `safe_fields()` 中显式增加 `elif isinstance(value, bool): result[key] = value`（置于数字类型校验之前，且同样受白名单 key 约束）；所有新增诊断事件必须在真实启动进程日志中核对全部字段确实落盘。
+- **日期：** 2026-12-18；用户批准沉淀，证据见[企业级运行时组件治理专题 05](../projects/20261218-runtime-enterprise-component-hardening/05-final-acceptance-and-rollout.md)。
+
+---
+
+## [坑] `ToolMessage(content=dict)` 自动序列化与只读缓存命中 ID 复用
+
+- **场景：** 实现跨工具调用的 `ReadOnlyToolCacheMiddleware`，缓存只读工具返回的 `ToolMessage` 并在后续同参命中时直接构造响应返回给 LangGraph。
+- **错误：** 一方面直接复用缓存的 `ToolMessage` 会携带旧请求的 `tool_call_id` 导致 LangGraph 报消息配对错位；另一方面测试或调用方误以为 `ToolMessage(content={"k": 1})` 会保持 `dict` 类型，实际上 LangChain Pydantic 校验会将非多模态块列表的 `dict` 自动转成字符串。
+- **正确：** 缓存只存序列化内容、`artifact` 与 `additional_kwargs` 并设 `tool_cache_hit=True`，命中时通过 `copy.deepcopy` 构造全新 `ToolMessage` 并强制重写为当前 `tool_call_id`；需要校验多模态块深拷贝隔离时使用 `[{"type": "text", "text": "..."}]` 结构测试。
+- **日期：** 2026-12-18；用户批准沉淀，证据见[企业级运行时组件治理专题 04](../projects/20261218-runtime-enterprise-component-hardening/04-tool-cache-eval-gates-and-web-alignment.md)。
