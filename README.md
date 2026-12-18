@@ -105,6 +105,19 @@
 
 ---
 
+### 4. 高可用高并发 K8s 演进架构
+
+> 🔗 **交互式网页体验：** [👉 打开全屏交互式高并发架构图 (HTML)](docs/diagrams/arch-high-concurrency-k8s.html)（支持 4 层演进视图聚焦：K8s 扩缩容、限流熔断、监控告警、灰度回滚）
+
+![高可用高并发 K8s 演进架构图](docs/assets/arch-high-concurrency-k8s.png)
+
+- **分层扩缩与优雅下线**：接入层（Platform API）按 `active_sse_connections` 扩容、编排层（Runtime）按 `in_flight_runs` 与队列深度扩缩并配置 240s 优雅下线，沙箱池通过 `Taint / NodeAffinity` 物理隔离在独立节点。
+- **分布式限流与熔断**：引入 Redis 集群统一承载租户并发计数、上游模型 TPM/RPM 令牌桶、跨 Pod 全局熔断器及只读工具短 TTL 缓存；沙箱满载时通过背压机制（429）保护宿主机。
+- **灰度热切与状态兼容**：Prompt 与模型路由由控制面 1 秒热切换回滚，代码发布走金丝雀 Pod；PostgreSQL Checkpointer Schema 严格保持向后兼容，确保跨版本 HITL 审批无损恢复。
+- **延伸阅读**：[高并发部署理论篇](docs/knowledge/high-concurrency-agent-deployment-theory.md) · [当前项目实践篇](docs/knowledge/high-concurrency-agent-deployment-practice.md) · [演进决策备忘](docs/decisions/20261218-high-concurrency-k8s-deployment-architecture.md)
+
+---
+
 <a id="production-resilience"></a>
 
 ## 生产级工程韧性与安全防御
@@ -462,6 +475,9 @@ ai-agent-platform/
 - [LangGraph / LangChain](https://docs.langchain.com/langgraph)：提供了卓越的状态图编排核心与智能体运行时抽象。
 - [FastAPI](https://fastapi.tiangolo.com/)：高并发控制面与异步网关接口的可靠基石。
 - [FastMCP](https://gofastmcp.com/)：模型上下文协议（MCP）工程化落地的重要参考。
+- [Langfuse](https://langfuse.com/)：提供全链路 LLM 可观测性追踪、版本指纹采集与 Fail-Soft 遥测上报支持。
+- [MLflow](https://mlflow.org/)：提供 GenAI 全景 Tracing 链路追踪、反馈挂载与评测诊断证据底座。
+- [DeepEval](https://github.com/confident-ai/deepeval)：为离线与在线评估体系提供 L2 大模型裁判（LLM-as-a-Judge）核心评分能力支持。
 - [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api/tree/main)：提供了极具质感的前端后台工作台排布与交互美学启发。
 - [HKUDS/LightRAG](https://github.com/HKUDS/LightRAG)：知识检索与图结构 RAG 探索的重要参考。
 

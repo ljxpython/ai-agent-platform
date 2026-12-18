@@ -64,13 +64,15 @@
   1. 将 `LLMTestCaseParams` 迁移为 `SingleTurnParams`，消除 `DeprecationWarning`。
   2. 在 `pyproject.toml` 中收窄 `deepeval` 版本约束，或为其封装更薄的隔离边界。
 
-### 2.5 Gate 门禁缺少“成本预算红线”与“L2 均分下限”
+### 2.5 Gate 门禁缺少“成本异常飙升红线”与“L2 均分下限”
 
-- **现状**：`apps/eval-runner/src/eval_runner/engine/gates.py` 中的 `GateLimits`（定义于 `domain/contracts.py` L176-L180）目前校验 `min_l1_pass_rate`、`min_tsr`、`max_loop_rate`、`max_p95_ttft_ms` 以及 `SAFETY_METRICS`，但缺少成本与 L2 质量维度的硬门禁。
-- **影响**：若新版本 Prompt 或模型导致 Agent 绕远路（Token/费用暴涨数倍但最终结果勉强过关）或 L2 语义质量显著下滑，当前 Gate 无法拦截。
+- **现状**：
+  - `apps/eval-runner/src/eval_runner/engine/gates.py` 中的 `GateLimits`（定义于 `domain/contracts.py` L176-L180）目前校验 `min_l1_pass_rate`、`min_tsr`、`max_loop_rate`、`max_p95_ttft_ms` 以及 `SAFETY_METRICS`，缺少绝对成本与 L2 质量维度的硬门禁。
+  - `apps/eval-runner/src/eval_runner/engine/patrol.py` 已实现相对基线的 `regression_drop_threshold` 与 `ttft_spike_ratio`（`ttft_p95_spike`）检测，但尚未接入相对基线的成本飙升检测。
+- **影响**：若新版本 Prompt 或模型导致 Agent 绕远路（Token/费用相对基线暴涨数倍但最终结果勉强过关）或 L2 语义质量显著下滑，当前 Gate 与 Patrol 均无法拦截。
 - **优化方案**：
-  1. 在 `GateLimits` 中新增 `max_total_cost_usd`（或 `max_avg_cost_per_case_usd`）及可选的 `min_l2_score`。
-  2. 在 `evaluate_gate` 中补充对应校验逻辑并输出明确的失败原因标签（如 `cost_exceeded`、`l2_score_below_min`）。
+  1. **绝对成本与质量下限（`GateLimits` / `gates.py`）**：在 `GateLimits` 中新增 `max_total_cost_usd`（或 `max_avg_cost_per_case_usd`）及可选的 `min_l2_score`，并在 `evaluate_gate` 中输出 `cost_exceeded`、`l2_score_below_min`。
+  2. **相对基线成本异常飙升卡点（`gates.py` / `patrol.py`）**：新增 `max_cost_spike_ratio`（默认如 `0.50`，即单 Case 平均 `cost_usd` 或总成本相对 `baseline_summary` 涨幅超过 50% 时触发告警/拦截，输出 `cost_spike:{base}->{cur}`），对齐现有的 `ttft_spike_ratio` 机制，防止“靠疯狂多轮重试换通过率”。
 
 ### 2.6 长链路失败归因尚缺自动化结构化分析与偏离步定位
 
@@ -92,7 +94,7 @@
 
 | 阶段 | 包含任务 | 验收标准 |
 |---|---|---|
-| **Phase 1：轻量清理（Low Risk）** | 1. 清理 `rules.py` 死代码<br>2. 修复 `deepeval_adapter.py` `SingleTurnParams` 弃用告警并收窄依赖<br>3. 为 `gates.py` 补充成本预算与 L2 均分门禁 | `uv run pytest -q` 全绿且无 `deepeval` 弃用告警；新增 Gate 单测覆盖成本超限拦截 |
+| **Phase 1：轻量清理（Low Risk）** | 1. 清理 `rules.py` 死代码<br>2. 修复 `deepeval_adapter.py` `SingleTurnParams` 弃用告警并收窄依赖<br>3. 为 `gates.py` / `patrol.py` 补充绝对成本上限、相对基线成本飙升（`max_cost_spike_ratio`）与 L2 均分门禁 | `uv run pytest -q` 全绿且无 `deepeval` 弃用告警；新增 Gate 与 Patrol 单测覆盖成本绝对超限与相对基线飙升拦截 |
 | **Phase 2：核心解耦（Medium Risk）** | 1. 拆分 `worker.py` 为 `turn_executor` + `eval_repo` + 瘦身 `worker`<br>2. 拆分 `rules.py` 为模块化规则注册表 | 核心单测全绿；`worker.py` 行数降至 300 行以内；`turn_executor` 支持无 DB 独立测试 |
 | **Phase 3：吞吐升级（Perf）** | 1. 放开 `ConcurrentEvalRunner` 并发上限<br>2. `PlatformJudgeLLM` 接入 `AsyncOpenAI` 真异步退避 | 压测对比批量运行耗时显著下降，且 429 退避与 `JudgeBudget` 计数准确无并发竞争 |
 | **Phase 4：自动化长链路归因（Observability++）** | 1. 补充 `root_cause_category` 语义错误枚举<br>2. 接入 Post-Eval 自动结构化归因器并落库<br>3. 前端 Trace 时间线标红 `first_deviated_step_idx` | 失败 Case 跑完自动产出结构化根因标签与首个偏离步索引；Run 级聚类看板可统计细粒度错误分布，前端时间线直接高亮标红 |

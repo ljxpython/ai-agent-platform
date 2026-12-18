@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "AI Agent Platform 高并发 K8s 演进架构",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "k8s-scaling",
+        "label": "1. K8s 分层与扩缩容",
+        "focus": ["users", "ingress", "gateway", "runtime", "sandbox"],
+        "note": "网关、Runtime 与沙箱三层独立扩缩容，按活跃 SSE/队列深度而非 CPU 触发。"
+      },
+      {
+        "id": "rate-limit",
+        "label": "2. 限流熔断与背压",
+        "focus": ["gateway", "redis", "runtime", "llm", "sandbox"],
+        "note": "租户并发限制、Redis TPM/RPM 令牌桶与进程级熔断器协同防雪崩。"
+      },
+      {
+        "id": "observability",
+        "label": "3. 监控报警与 Trace",
+        "focus": ["gateway", "runtime", "observability", "tracing"],
+        "note": "抓取 /metrics（TTFT、loop_rate、event_loop_lag）并异步上报 Trace。"
+      },
+      {
+        "id": "canary-rollback",
+        "label": "4. 灰度发布与秒级回滚",
+        "focus": ["ingress", "config_center", "gateway", "runtime", "postgres"],
+        "note": "Prompt/模型路由热更新 1 秒回滚；Checkpoint Schema 严格保持向后兼容。"
+      }
+    ]
+  },
+  "components": [
+    { "id": "users", "type": "external", "label": "用户客户端", "sublabel": "platform-web SSE", "pos": [40, 290], "size": [140, 64] },
+    { "id": "ingress", "type": "cloud", "label": "K8s Ingress / Nginx", "sublabel": "SSE保活 · 灰度路由", "pos": [250, 290], "size": [160, 64] },
+    { "id": "gateway", "type": "backend", "label": "platform-api", "sublabel": "HPA: active_sse", "pos": [480, 290], "size": [160, 64], "tag": "并发限流 · 鉴权" },
+    { "id": "runtime", "type": "backend", "label": "runtime-service", "sublabel": "KEDA · 240s优雅下线", "pos": [730, 290], "size": [170, 64], "tag": "LangGraph · 熔断器" },
+    { "id": "llm", "type": "external", "label": "上游大模型集群", "sublabel": "Tier1 主 + Tier2 备选", "pos": [980, 290], "size": [160, 64] },
+
+    { "id": "config_center", "type": "security", "label": "配置与灰度中心", "sublabel": "Prompt/路由热切", "pos": [250, 110], "size": [160, 64], "tag": "1秒无重启回滚" },
+    { "id": "redis", "type": "database", "label": "Redis 集群", "sublabel": "TPM令牌桶 · 熔断 · 缓存", "pos": [595, 110], "size": [175, 64] },
+    { "id": "postgres", "type": "database", "label": "PostgreSQL", "sublabel": "Checkpointer · Inbox", "pos": [920, 110], "size": [165, 64], "tag": "Schema 向后兼容" },
+
+    { "id": "observability", "type": "cloud", "label": "Prometheus + Grafana", "sublabel": "/metrics · SLO告警", "pos": [480, 470], "size": [170, 64] },
+    { "id": "sandbox", "type": "security", "label": "sandbox_node 专用池", "sublabel": "NodeAffinity 隔离", "pos": [730, 470], "size": [170, 64], "tag": "mTLS · --network=none" },
+    { "id": "tracing", "type": "cloud", "label": "MLflow / Langfuse", "sublabel": "异步Trace · 在线Eval", "pos": [980, 470], "size": [160, 64] }
+  ],
+  "boundaries": [
+    { "kind": "region", "label": "Kubernetes Production Cluster", "wraps": ["ingress", "gateway", "runtime", "config_center", "redis", "postgres", "observability", "sandbox", "tracing"], "pad": 22 },
+    { "kind": "security-group", "label": "隔离沙箱节点池 (Taint/Affinity)", "wraps": ["sandbox"], "pad": 12 }
+  ],
+  "connections": [
+    { "id": "c-users-ingress", "from": "users", "to": "ingress", "label": "HTTPS / SSE", "variant": "emphasis" },
+    { "id": "c-ingress-gw", "from": "ingress", "to": "gateway", "label": "Last-Event-ID" },
+    { "id": "c-gw-rt", "from": "gateway", "to": "runtime", "label": "SDK / 流式透传", "variant": "emphasis" },
+    { "id": "c-rt-llm", "from": "runtime", "to": "llm", "label": "熔断 + Fallback", "variant": "emphasis" },
+
+    { "id": "c-cfg-gw", "from": "config_center", "to": "gateway", "label": "灰度切分规则", "variant": "dashed", "fromSide": "bottom", "toSide": "top" },
+    { "id": "c-gw-redis", "from": "gateway", "to": "redis", "label": "租户并发计数", "fromSide": "top", "toSide": "bottom" },
+    { "id": "c-rt-redis", "from": "runtime", "to": "redis", "label": "TPM桶 / 工具缓存", "fromSide": "top", "toSide": "bottom" },
+    { "id": "c-rt-pg", "from": "runtime", "to": "postgres", "label": "Checkpoint 持久化", "fromSide": "top", "toSide": "bottom" },
+
+    { "id": "c-rt-sandbox", "from": "runtime", "to": "sandbox", "label": "mTLS + 背压限流", "variant": "security", "fromSide": "bottom", "toSide": "top", "labelDy": 82 },
+    { "id": "c-gw-obs", "from": "gateway", "to": "observability", "label": "scrape /metrics", "variant": "dashed", "fromSide": "bottom", "toSide": "top", "labelDy": 24 },
+    { "id": "c-rt-obs", "from": "runtime", "to": "observability", "label": "event_loop_lag", "variant": "dashed", "fromSide": "bottom", "toSide": "top" },
+    { "id": "c-rt-trace", "from": "runtime", "to": "tracing", "label": "Fail-Soft 异步上报", "variant": "dashed", "fromSide": "bottom", "toSide": "top" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "1. K8s 水平扩展与优雅下线",
+      "items": [
+        "接入层/Runtime 按 active_sse 与队列深度扩缩容（不用 CPU）",
+        "sandbox_node 通过 NodeAffinity/Taint 独立节点池隔离",
+        "terminationGracePeriodSeconds=240s + preStop 保不断流"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "2. 限流熔断与监控告警",
+      "items": [
+        "Redis 控租户并发数 + 模型 TPM/RPM 预扣令牌桶",
+        "ModelCircuitBreaker 主模型异常零延迟切 Tier 2",
+        "Prometheus 盯防 ttft_p95、fallback_ratio、token_burn_rate"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "3. 灰度发布与秒级回滚",
+      "items": [
+        "Prompt 与模型路由进配置中心，支持按租户/比例 1 秒热回滚",
+        "代码变更走金丝雀 Pod，结合 Online Eval 自动判定",
+        "Postgres Checkpoint Schema 严格只增不删，保 HITL 恢复兼容"
+      ]
+    }
+  ]
+}
