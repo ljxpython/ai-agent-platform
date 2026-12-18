@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import router from "@/router";
 import BaseButton from "@/components/base/BaseButton.vue";
 import BaseInput from "@/components/base/BaseInput.vue";
 import BaseSelect from "@/components/base/BaseSelect.vue";
@@ -408,6 +409,19 @@ async function openMlflowTrace(rc: EvalRunCaseItem, projectId: string) {
     }
   } catch {
     popup?.close();
+  }
+}
+
+function openProjectChat(rc: EvalRunCaseItem, projectId: string) {
+  const threadId = (rc.thread_id || "").trim();
+  const pid = (projectId || "").trim();
+  if (!threadId || !pid) return;
+  const resolved = router.resolve({
+    name: "workspace-chat",
+    params: { projectId: pid, threadId },
+  });
+  if (resolved?.href) {
+    window.open(resolved.href, "_blank", "noopener");
   }
 }
 
@@ -921,6 +935,18 @@ function barPct(count: number) {
               @click="openMlflowTrace(rc, activeRun.target_project_id)"
             >
               MLflow Trace ↗
+            </BaseButton>
+            <BaseButton
+              v-if="
+                (rc.thread_id || '').trim() &&
+                (activeRun.target_project_id || '').trim()
+              "
+              size="sm"
+              variant="secondary"
+              title="在新标签页打开该项目下的原始对话页面，查看完整交互现场"
+              @click="openProjectChat(rc, activeRun.target_project_id)"
+            >
+              查看原对话 ↗
             </BaseButton>
             <BaseButton
               size="sm"

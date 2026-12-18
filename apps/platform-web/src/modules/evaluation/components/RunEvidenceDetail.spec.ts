@@ -111,4 +111,55 @@ describe("RunEvidenceDetail transcript & final_answer rendering", () => {
     expect(text).toContain("summarized final answer");
     wrapper.unmount();
   });
+
+  it("opens project chat in a new tab when thread_id and target_project_id exist", async () => {
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    const activeRun = {
+      ...makeActiveRun(),
+      target_project_id: "proj-arena-1",
+    };
+    const caseWithThread = {
+      ...makeRunCase({}),
+      id: "rc-chat-1",
+      thread_id: "th-arena-99",
+    };
+    const caseWithoutThread = {
+      ...makeRunCase({}),
+      id: "rc-chat-2",
+      case_key: "gaia-val-2",
+      thread_id: null,
+    };
+
+    const wrapper = mount(RunEvidenceDetail, {
+      props: {
+        activeRun,
+        runCases: [caseWithThread, caseWithoutThread],
+      },
+      global: {
+        stubs: {
+          BaseButton: { template: "<button><slot /></button>" },
+          BaseInput: { template: "<div />" },
+          BaseSelect: { template: "<div />" },
+          MetricCard: { template: "<div><slot /></div>" },
+          StatusPill: { template: "<span><slot /></span>" },
+          FixturePreviewList: { template: "<div />" },
+        },
+      },
+    });
+
+    const chatBtns = wrapper
+      .findAll("button")
+      .filter((b) => b.text().includes("查看原对话"));
+    expect(chatBtns).toHaveLength(1);
+
+    await chatBtns[0].trigger("click");
+    expect(openSpy).toHaveBeenCalledWith(
+      expect.stringContaining("/projects/proj-arena-1/chat/th-arena-99"),
+      "_blank",
+      "noopener",
+    );
+
+    openSpy.mockRestore();
+    wrapper.unmount();
+  });
 });

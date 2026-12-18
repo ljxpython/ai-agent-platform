@@ -18,7 +18,7 @@ Task23当前批准的双机迁移、单并发连续容量及合并后联合读�
 
 用户于2026-11-21批准沉淀OOM经验：Runtime内部CHAIN采集去重写入本仓经验库；有界取证、软内存阈值与Loki标签治理写入关联EvalFlow经验库，索引已更新。该知识提交仅文档；随后Task22的正式加载与生产验收单独留证。
 
-> **最后更新：** 2026-12-10（本地已完成 `dearflow_agent` 隐式长期记忆提取与范围收敛改造：`manage_memory` 显式边界约束、放行 `scope="project"`、`quote` 空白容错与丢弃日志、上轮 AI 摘要指代消解参考，`dearflow_agent` 记忆测试 38 passed；同时修复 `memory_extraction` 围栏 JSON 容错与前端 Cron Thread `task_spec.agent_key` 兼容并已部署 `sshmy1`）。
+> **最后更新：** 2026-12-18（打擂任务大厅单题卡片 `RunEvidenceDetail.vue` 新增「查看原对话 ↗」新标签页跳转至项目 `workspace-chat` 对话页，相关前端 25 项单测与 `vue-tsc`/`vite build` 通过，已部署至 `sshmy1` `/www/wwwroot/agent-platform`）。
 > **AI 读取规则：** 每次新会话开始前主动读此文件；改动完成后更新对应行。
 > **维护规则（渐进式快照）：**
 > - 「最近改动」只保留最新一条完整描述；新条目写入时将上一条折叠进「本月归并」
