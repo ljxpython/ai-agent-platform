@@ -593,7 +593,7 @@ function handleSave() {
               条，保护裁判上下文预算
             </div>
           </div>
-          <div class="w-64">
+          <div class="w-full sm:w-auto sm:min-w-[22rem] max-w-full">
             <BaseSelect v-model="activeBiasMetric" :options="l2MetricOptions" />
           </div>
         </div>
@@ -620,7 +620,7 @@ function handleSave() {
 
         <div class="flex flex-wrap items-center gap-2">
           <span class="font-medium shrink-0">打分理由语言覆写：</span>
-          <div class="w-56">
+          <div class="w-full sm:w-auto sm:min-w-[16rem] max-w-full">
             <BaseSelect
               :model-value="getMetricReasonLanguage(activeBiasMetric)"
               :options="reasonLangOptions"

@@ -7,6 +7,7 @@ import BaseSelect from "@/components/base/BaseSelect.vue";
 import MetricCard from "@/components/platform/MetricCard.vue";
 import StatusPill from "@/components/platform/StatusPill.vue";
 import { resolveRunStatusDisplay } from "@/modules/evaluation/utils/runStatus";
+import { getMetricZhName } from "@/modules/evaluation/utils/metricLabels";
 import FixturePreviewList from "@/modules/evaluation/components/FixturePreviewList.vue";
 import {
   buildMlflowTraceUrl,
@@ -728,12 +729,28 @@ function barPct(count: number) {
           :key="item.name"
           class="p-2.5 rounded-lg bg-white dark:bg-dark-800 border border-gray-200/80 dark:border-dark-700 space-y-1 text-xs"
         >
-          <div class="flex items-center justify-between gap-1">
-            <span class="font-mono font-semibold truncate" :title="item.name">
-              {{ item.name }}
-            </span>
+          <div class="flex items-start justify-between gap-1.5">
+            <div class="min-w-0">
+              <div
+                class="font-mono font-semibold text-gray-800 dark:text-dark-100 truncate"
+                :title="
+                  getMetricZhName(item.name)
+                    ? `${item.name} (${getMetricZhName(item.name)})`
+                    : item.name
+                "
+              >
+                {{ item.name }}
+              </div>
+              <div
+                v-if="getMetricZhName(item.name)"
+                class="text-[11px] text-gray-500 dark:text-dark-400 truncate"
+                :title="getMetricZhName(item.name) || undefined"
+              >
+                {{ getMetricZhName(item.name) }}
+              </div>
+            </div>
             <span
-              class="px-1.5 py-0.5 rounded text-[10px] font-mono border"
+              class="px-1.5 py-0.5 rounded text-[10px] font-mono border shrink-0"
               :class="
                 item.layer === 'L1'
                   ? 'bg-sky-50 border-sky-200 text-sky-700 dark:bg-sky-950/40 dark:border-sky-800 dark:text-sky-300'

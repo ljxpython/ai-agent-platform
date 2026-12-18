@@ -162,4 +162,43 @@ describe("RunEvidenceDetail transcript & final_answer rendering", () => {
     openSpy.mockRestore();
     wrapper.unmount();
   });
+
+  it("renders both Chinese label and English key in metrics_breakdown cards", () => {
+    const activeRun = {
+      ...makeActiveRun(),
+      summary_metrics: {
+        metrics_breakdown: {
+          protected_unchanged: { layer: "L1", avg_score: 1, pass_rate: 1 },
+          GEval: { layer: "L2", avg_score: 0.967, pass_rate: 1 },
+          custom_unknown_metric: { layer: "L2", avg_score: 0.8, pass_rate: 1 },
+        },
+      },
+    };
+    const wrapper = mount(RunEvidenceDetail, {
+      props: {
+        activeRun,
+        runCases: [],
+      },
+      global: {
+        stubs: {
+          BaseButton: { template: "<button><slot /></button>" },
+          BaseInput: { template: "<div />" },
+          BaseSelect: { template: "<div />" },
+          MetricCard: { template: "<div><slot /></div>" },
+          StatusPill: { template: "<span><slot /></span>" },
+          FixturePreviewList: { template: "<div />" },
+        },
+      },
+    });
+
+    const cards = wrapper.find('[data-testid="metrics-breakdown-cards"]');
+    expect(cards.exists()).toBe(true);
+    const text = cards.text();
+    expect(text).toContain("源夹具保护");
+    expect(text).toContain("protected_unchanged");
+    expect(text).toContain("综合语义评估");
+    expect(text).toContain("GEval");
+    expect(text).toContain("custom_unknown_metric");
+    wrapper.unmount();
+  });
 });
