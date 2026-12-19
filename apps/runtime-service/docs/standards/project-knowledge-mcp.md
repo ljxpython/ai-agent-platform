@@ -44,6 +44,9 @@ Runtime `RUNTIME_MCP_CONNECTIONS_JSON` 默认 `{}`：
 2. **N 度图谱探索工具 `mcp_query_knowledge_graph(entity_name, depth=1, max_nodes=30)`**：
    - 只读探索指定实体在知识图谱中的关联子图；
    - Runtime 拦截器 `knowledge_result_interceptor` 强制将 `depth` 限制在 `1..3`、`max_nodes` 限制在 `1..50`，并在返回前通过 `project_knowledge_graph_result()` 做白名单字段裁剪与 12 KiB 总体积上限保护。
+3. **文档列举与统计只读元工具（`mcp_list_project_knowledge_documents(limit=20)` / `mcp_get_project_knowledge_stats()`）**：
+   - **不要用语义正文检索（RAG）代替文档目录/数量统计**：询问“知识库共有多少份文档 / 有哪些文档”时应使用 `mcp_list_project_knowledge_documents` 或 `mcp_get_project_knowledge_stats`，二者均具备 `readOnlyHint: True` 与 `additionalProperties: False` 校验；
+   - `KNOWLEDGE_MCP_TOOLS` 与 `enterprise_office_assistant` 知识域已纳入这两个只读工具，Critic 校验同步放行其结构化 `documents`/`total_documents` 返回。
 
 HTTP返回单JSON文本和同值structuredContent，status为ok/no_hit，sources为source_id/document_id/chunk_id/title/kind/preview/truncated。最多8条、800字符/片段、12KiB；无宿主路径、raw_data、Key、下载URL、伪页码。`knowledge.py` 官方interceptor在Adapter转换前约束文本及artifact。F04更低预算由 `ResultFilesystemMiddleware` 缩减完整字段，同步artifact；极小预算无法容纳合法来源时安全失败，保留合法JSON。
 

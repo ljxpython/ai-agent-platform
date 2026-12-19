@@ -5,6 +5,42 @@
 
 ---
 
+## [坑] 用 RAG 语义检索充当知识库目录/统计接口导致“有多少文档”必然无结果误判
+
+- **场景：** 用户询问“知识库中有多少文档 / 有哪些文件”时，编排层路由到 LightRAG 知识域执行查询，并交由 Critic 校验是否命中知识依据。
+- **错误：** 只向业务域挂载了正文检索 `mcp_query_project_knowledge` 和图谱探索 `mcp_query_knowledge_graph`，未放行 LightRAG 已有的 `mcp_list_project_knowledge_documents` / `mcp_get_project_knowledge_stats`，且 Critic 的 `_kb_has_valid_evidence` 只识别 `sources`/`nodes` 非空，导致无法列举文件并把合法列表/统计结果误拦为 `kb_blocked`。
+- **正确：** 将内容检索、实体子图与目录列举/统计工具按职责同时纳入知识域白名单与目录说明，在 `Critic` 中同时认出 `documents` 与 `total_documents` 有效返回，并禁止将元信息类宽泛问句纳入 L0 语义检索快路。
+- **日期：** 2026-12-19，用户批准沉淀；证据见 [项目知识 MCP 规范](../../apps/runtime-service/docs/standards/project-knowledge-mcp.md)。
+
+---
+
+## [坑] `graphharbor worker` 独立进程不执行 `webapp.py` lifespan，首轮 Run 遭遇观测冷加载与实验查询拖慢
+
+- **场景：** 本地与生产拆分为 `runtime-api`（`graphharbor serve`）与 `runtime-worker`（`graphharbor worker`），开启 `TRACING_PROVIDER=both`（Langfuse + MLflow）且每次请求通过 `MLflowFailSoftCallback` 按项目切换 Experiment。
+- **错误：** 仅在 HTTP 入口 `webapp.py` 的 FastAPI `lifespan` 中预热观测 SDK，忽略队列 Worker 根本不会经过 `webapp.py`；且每次构建 Callback 都无条件调 `mlflow.set_experiment(f"project-{project_id}")` 向 Tracking Server 发起同步 HTTP 查询（每次 ~375ms），导致 Worker 重启后第 1 条用户请求启动耗时达 3.4~4s。
+- **正确：** 将耗时的 SDK/Tracer 导入预热放到 Worker 也会加载的图模块或专用初始化钩子，并在 `MLflowFailSoftCallback` 中按 `(tracking_uri, exp_name, _active_experiment_id)` 缓存当前激活实验避免同项目重复 HTTP 往返。
+- **日期：** 2026-12-19，用户批准沉淀；证据见 [专题 06](../projects/20261219-enterprise-office-assistant/06-static-graph-and-mcp-optimization.md)。
+
+---
+
+## [坑] L0 语义路由在未命中磁盘缓存时对精确问候语仍做全量向量批计算引发冷超时退化
+
+- **场景：** `enterprise_office_assistant` L0 路由器连接本地轻量 Embedding（如 Ollama `office-bge-m3`），但未显式配置 `OFFICE_L0_CACHE_DIR` 且未在向量计算前检查精确白名单。
+- **错误：** 用户发送 `"你好"` 等精确配置在 `DEFAULT_DIRECT_REPLY_UTTERANCES` 中的短句时，仍先把全部 42 条锚点打包发给本地 Embedding 模型冷推理（>3s 超时），不仅干等 3 秒退回 TF-IDF，而且因失败未能写入内存缓存导致下轮继续超时；此外 `L1_direct` 无条件覆盖为静态欢迎语 `_DIRECT_REPLY_TEXT` 会吞掉正常的上下文直接问答。
+- **正确：** 在 L0 `match()` 入口优先做 `direct_reply` 精确词表 0ms 短路；未配置 `OFFICE_L0_CACHE_DIR` 时自动使用系统临时目录持久化锚点向量，并为大批量锚点初始化使用放宽的独立超时；`L1_direct` 与 `L0 direct_reply` 语义分离（仅 L0 静态直答才直接输出固定迎宾语，L1 直答仍由模型按上下文正常回答）。
+- **日期：** 2026-12-19，用户批准沉淀；证据见 [专题 06](../projects/20261219-enterprise-office-assistant/06-static-graph-and-mcp-optimization.md)。
+
+---
+
+## [坑] 静态编译 `StateGraph` 不可将可变业务依赖写入 `RuntimeContext` 或继续依赖闭包幂等字典
+
+- **场景：** 将固定拓扑的多节点 `StateGraph` 从“每次 `get_agent` 重新 `compile()`”重构为模块级单次静态编译，以消除图重编开销并服务多租户请求。
+- **错误：** 将不可序列化的模型客户端、`DomainRegistry` 直接塞进 `config["configurable"]` 或 `RuntimeContext`（触犯 `context_hash` 签名校验且在 Checkpointer 序列化时报错），或继续在工厂闭包中保存 `executed_idempotency_keys` 导致多请求串线或中断恢复丢失幂等状态。
+- **正确：** 保持外层拓扑仅编译一次（`STATIC_OFFICE_GRAPH`），使用短随机 `_office_dep_key` 关联有界进程依赖表 `_RUN_DEPS` 并导出前剥离该内部 Key，同时将 `executed_idempotency_keys` 迁入 LangGraph `State` 随 Checkpointer 按轮次持久化。
+- **日期：** 2026-12-19，用户批准沉淀；证据见 [专题 06](../projects/20261219-enterprise-office-assistant/06-static-graph-and-mcp-optimization.md)。
+
+---
+
 ## [坑] 主图 `_finish_collection` 提前释放后台 `auxiliary` 租约引发连续请求 `503 unverifiable`
 
 - **场景：** 主对话或连续评测执行期间，主图结束后在后台异步运行 `auxiliary` 调用（如 `memory_extraction`，通过 `usage_only_config` 复用主图 `RuntimeUsageCallback` 与 `gateway_budget` 守卫）。

@@ -218,9 +218,7 @@ def test_phase1_e2e_q4_multi_domain_conflict_hitl_and_restart_idempotency(
         pro_model=pro_model,
         tool_context={"thread_id": "e2e-q4", "mock_db_dir": str(tmp_path)},
     )
-    compiled = graph.builder.compile(
-        checkpointer=InMemorySaver(), name="enterprise_office_assistant"
-    )
+    compiled = graph.copy(update={"checkpointer": InMemorySaver()})
     cfg = {"configurable": {"thread_id": "e2e-q4"}}
 
     paused = asyncio.run(
@@ -356,9 +354,7 @@ def test_phase1_e2e_ambiguous_name_triggers_clarification_and_resumes(
         pro_model=pro_model,
         tool_context={"thread_id": "e2e-ambig", "mock_db_dir": str(tmp_path)},
     )
-    compiled = graph.builder.compile(
-        checkpointer=InMemorySaver(), name="enterprise_office_assistant"
-    )
+    compiled = graph.copy(update={"checkpointer": InMemorySaver()})
     cfg = {"configurable": {"thread_id": "e2e-ambig"}}
 
     paused_clarify = asyncio.run(

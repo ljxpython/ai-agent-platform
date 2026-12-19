@@ -31,6 +31,11 @@ from runtime_service.runtime.contracts import (
     ModelResiliencePolicy,
     ResolvedRuntimeConfig,
 )
+from runtime_service.runtime.http_pool import (
+    get_shared_async_client,
+    is_httpx_client_patched,
+    maybe_shared_async_client,
+)
 
 
 def _reasoning_text(message: Mapping[str, object]) -> str:
@@ -185,6 +190,26 @@ class ChatOpenAIWithReasoning(ChatOpenAI):
             payload["messages"] = cleaned_messages
 
         return payload
+
+
+_ORIGINAL_HTTPX_ASYNC_CLIENT = httpx.AsyncClient
+_ORIGINAL_CHAT_DEEPSEEK = ChatDeepSeek
+_ORIGINAL_CHAT_OPENAI_WITH_REASONING = ChatOpenAIWithReasoning
+
+
+def _pooled_model_http_kwargs(
+    base_url: str | None,
+    *,
+    constructor: object,
+    expected_constructor: object,
+) -> dict[str, object]:
+    if (
+        constructor is not expected_constructor
+        or httpx.AsyncClient is not _ORIGINAL_HTTPX_ASYNC_CLIENT
+    ):
+        return {}
+    client = maybe_shared_async_client(base_url, trust_env=False)
+    return {"http_async_client": client} if client is not None else {}
 
 
 def _generation_kwargs(
@@ -391,13 +416,21 @@ def build_model(
         conn_base_url = connection.get("base_url") if connection is not None else None
 
         if provider in ("deepseek", "deepseek-proxy") or protocol == "deepseek":
+            resolved_base_url = conn_base_url or _required(
+                settings, "DEEPSEEK_PROXY_URL"
+            )
             return _with_context_capacity(
                 ChatDeepSeek(
                     model=model_name,
                     api_key=conn_api_key
                     or _required(settings, "DEEPSEEK_PROXY_API_KEY"),
-                    base_url=conn_base_url or _required(settings, "DEEPSEEK_PROXY_URL"),
+                    base_url=resolved_base_url,
                     stream_usage=True,
+                    **_pooled_model_http_kwargs(
+                        resolved_base_url,
+                        constructor=ChatDeepSeek,
+                        expected_constructor=_ORIGINAL_CHAT_DEEPSEEK,
+                    ),
                     **kwargs,
                 ),
                 connection,
@@ -407,14 +440,20 @@ def build_model(
             "openai-compatible",
             "openai_compatible",
         ):
+            resolved_base_url = conn_base_url or _required(settings, "GPT_PROXY_URL")
             return _with_context_capacity(
                 ChatOpenAIWithReasoning(
                     model=model_name,
                     api_key=conn_api_key
                     or settings.get("GPT_PROXY_API_KEY")
                     or "EMPTY",
-                    base_url=conn_base_url or _required(settings, "GPT_PROXY_URL"),
+                    base_url=resolved_base_url,
                     stream_usage=True,
+                    **_pooled_model_http_kwargs(
+                        resolved_base_url,
+                        constructor=ChatOpenAIWithReasoning,
+                        expected_constructor=_ORIGINAL_CHAT_OPENAI_WITH_REASONING,
+                    ),
                     **kwargs,
                 ),
                 connection,
@@ -455,6 +494,11 @@ def build_model(
                     api_key=conn_api_key or "EMPTY",
                     base_url=conn_base_url,
                     stream_usage=True,
+                    **_pooled_model_http_kwargs(
+                        conn_base_url,
+                        constructor=ChatOpenAIWithReasoning,
+                        expected_constructor=_ORIGINAL_CHAT_OPENAI_WITH_REASONING,
+                    ),
                     **kwargs,
                 ),
                 connection,
@@ -499,13 +543,19 @@ async def fetch_model_bundle(
             hashlib.sha256,
         ).hexdigest()
     try:
-        async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
-            response = await client.get(
-                endpoint,
-                headers=headers,
-            )
+        if (
+            httpx.AsyncClient is _ORIGINAL_HTTPX_ASYNC_CLIENT
+            and not is_httpx_client_patched()
+        ):
+            client = get_shared_async_client(endpoint, timeout=10.0, trust_env=False)
+            response = await client.get(endpoint, headers=headers)
             response.raise_for_status()
             payload = response.json()
+        else:
+            async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
+                response = await client.get(endpoint, headers=headers)
+                response.raise_for_status()
+                payload = response.json()
     except httpx.HTTPStatusError as exc:
         code = (
             "runtime.model.reference_denied"

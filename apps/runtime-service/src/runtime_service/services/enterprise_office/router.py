@@ -8,6 +8,7 @@ import logging
 import math
 import os
 import re
+import tempfile
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -18,6 +19,7 @@ import httpx
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 
 from runtime_service.middlewares.structured_output_guard import SchemaAdapter
+from runtime_service.runtime.http_pool import maybe_shared_async_client
 from runtime_service.services.enterprise_office.domain_registry import DomainRegistry
 from runtime_service.services.enterprise_office.schemas import (
     ExecutionPlan,
@@ -169,14 +171,28 @@ def build_openai_embedder_from_env() -> tuple[EmbedFn | None, str]:
         headers = {"Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.post(
+        req_timeout = max(timeout, 12.0) if len(texts) > 8 else timeout
+        pooled = maybe_shared_async_client(
+            endpoint, trust_env=True, timeout=req_timeout
+        )
+        if pooled is not None:
+            resp = await pooled.post(
                 endpoint,
                 headers=headers,
                 json={"model": model, "input": texts},
+                timeout=req_timeout,
             )
             resp.raise_for_status()
             payload = resp.json()
+        else:
+            async with httpx.AsyncClient(timeout=req_timeout) as client:
+                resp = await client.post(
+                    endpoint,
+                    headers=headers,
+                    json={"model": model, "input": texts},
+                )
+                resp.raise_for_status()
+                payload = resp.json()
         items = sorted(payload["data"], key=lambda item: item["index"])
         return [list(item["embedding"]) for item in items]
 
@@ -212,7 +228,14 @@ class SemanticRouter:
             self._cache_dir: Path | None = cache_dir
         else:
             env_dir = (os.getenv("OFFICE_L0_CACHE_DIR") or "").strip()
-            self._cache_dir = Path(env_dir) if env_dir else None
+            if env_dir:
+                self._cache_dir = Path(env_dir)
+            elif cache_key:
+                self._cache_dir = (
+                    Path(tempfile.gettempdir()) / "ai_agent_platform_l0_cache"
+                )
+            else:
+                self._cache_dir = None
         self._anchor_matrix: list[list[float]] | None = None
         self._tfidf = _BigramTfidfIndex(self.labels, self.utterances)
 
@@ -279,6 +302,15 @@ class SemanticRouter:
         if not cleaned or len(cleaned) > self.max_query_len or not self.utterances:
             return L0Match(label=None, score=0.0, backend="skipped")
 
+        compact = "".join(cleaned.lower().split())
+        if self._tfidf.exact_map.get(compact) == "direct_reply":
+            return L0Match(
+                label="direct_reply",
+                score=1.0,
+                backend="exact" if self._embed_fn is not None else "tfidf_bigram",
+                degraded=False,
+            )
+
         if self._embed_fn is not None:
             try:
                 matrix = await self._ensure_anchors()
@@ -307,7 +339,7 @@ class SemanticRouter:
                     )
             except Exception as exc:
                 logger.warning(
-                    "L0 embedding backend failed; degrading to lexical Bigram TF-IDF: %s",
+                    "L0 embedding backend failed; degrading to lexical Bigram TF-IDF: %r",
                     exc,
                 )
                 label, score = self._tfidf.match(cleaned)
@@ -392,7 +424,7 @@ async def invoke_structured_with_repair(
 _L1_SYSTEM_PROMPT = """你是企业智能办公助手的 L1 轻量分诊器。请严格输出一个 JSON 对象，评估用户请求复杂度并改写检索表达：
 
 规则：
-1. 若用户只是纯寒暄/致谢，设 direct_reply_allowed=true, is_multi_intent=false, needs_deep_reasoning=false。
+1. 若用户只是纯寒暄/致谢、询问对话历史回顾或无需调用办公工具的通用对话，设 direct_reply_allowed=true, is_multi_intent=false, needs_deep_reasoning=false。
 2. 仅当请求能在【单个只读工具】内【一次直接完成】（例如直接按已提供的关键词查公司制度、查项目列表、查收件箱），才允许走 L1 单域直达（is_multi_intent=false, needs_deep_reasoning=false），并填写 target_domain、tool_name、args、semantic_query、keywords。
 3. 只要满足以下任一条件，必须设 is_multi_intent=true 或 needs_deep_reasoning=true 以升级到 L2 规划器：
    - 涉及多个部门/域或多人（例如同时查“李明和张伟”）；

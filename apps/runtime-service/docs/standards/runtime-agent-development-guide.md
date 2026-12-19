@@ -1,7 +1,7 @@
 # Agent 设计与开发指南
 
 > 适用范围：在本仓库 runtime-service 中新增或扩展 Agent。本文说明现有架构的使用方法，不新增权限或协议。
-> 核对日期：2026-11-08。依据：当前 Graph 配置、组合根与测试源码；不代表本轮重新执行了运行验收。
+> 核对日期：2026-12-19。依据：当前 Graph 配置、组合根、`enterprise_office` 静态编译范式与测试源码；不代表本轮重新执行了全部运行验收。
 > 配套：[开发规则](runtime-service-development-standard.md) · [案例与资料导航](runtime-service-reading-guide.md) · [运行与验证](runtime-service-onboarding-and-verification.md)。
 
 ## 1. 开发前先定义什么
@@ -21,16 +21,39 @@
 
 例：只读“知识问答助手”先定义查询来源、项目权限、引用与无结果行为；不因为名称叫 Agent 就增加 shell、Workspace 写入、子 Agent 或专属 HTTP 服务。
 
-## 2. 选择哪一种 Agent
+## 2. 选择哪一种 Agent 与构图模式（静态图 vs Rebuild）
+
+> **前置减法：先确认是否真要上 Agent**（详见 [企业级 Agent 架构设计第一性原理](../../../../docs/knowledge/enterprise-agent-architecture-first-principles-theory.md#3-架构克制什么时候死都别用-agent)）：
+>
+> | 任务特征 | 首选架构 | 禁止做法 |
+> |---|---|---|
+> | 规则明确、分支可枚举（鉴权、状态机、格式转换） | **纯确定性代码**（`if/else` / API） | 写 Prompt 让模型猜结果 |
+> | 流程固定、仅部分环节需语义抽取或结构化决策 | **静态 `StateGraph` + 单步受控模型调用**（参考 `enterprise_office_assistant`） | 上自由循环 ReAct Agent 或每次请求 Rebuild |
+> | 探索路径不可穷举、须看中间结果动态决策 | **单主控受控 Agent**（`create_agent` / `create_deep_agent`） | 无预算/防循环边界的 `while True` |
+> | 多领域复杂任务且可拆独立子问题 | **主从编排 / DAG 并发**（`Orchestrator-Worker`） | 多个 Agent 平级自由群聊互发消息 |
+
+### 2.1 按交互形态选 Agent
 
 | 需求 | 起点 | 优先参考 |
 |---|---|---|
-| 模型按问题调用少量业务工具 | `create_agent` | reference_agent 当前源码与测试 |
-| 明确步骤、条件分支、审批/恢复点 | Typed `StateGraph`，需要推理的节点再调用 Agent | workflow_demo |
-| 文件工作、按需 Skills、委派或复杂长任务 | `create_deep_agent`，显式选择 Backend、工具与角色 | deep_agent_demo 理解机制，Showcase 学平台装配 |
+| 模型按问题调用少量业务工具 | `create_agent` | `reference_agent`、`platform_assistant` |
+| 明确步骤、条件分支、审批/恢复点、高频客服/办公分诊 | Typed `StateGraph`（**静态单次编译**），仅推理节点调用模型 | `enterprise_office_assistant`（标准样板）、`workflow_demo` |
+| 文件工作、按需 Skills、Docker 沙箱、动态 MCP 工具集、长任务委派 | `create_deep_agent`（**按 Run 动态装配 Rebuild**） | `showcase_demo`、`dearflow_agent` |
 | 为现有图增加一种业务动作 | 先扩展该 Service 的工具与装配 | 原图组合根及对应测试 |
 
 不要仅为“以后可能复杂”采用 Deep Agent 或多 Agent；也不要用 Prompt 模拟必须可靠执行的业务流程。官方概念见[资料导航](runtime-service-reading-guide.md#官方资料怎么查)。
+
+### 2.2 按负载与定制性选构图模式：高频静态图 vs 动态 Rebuild
+
+平台全部图均通过 `get_agent(config)` 暴露统一鉴权与观测入口，但**内部构图必须按场景区分**：
+
+| 场景特征 | 推荐构图模式 | 参考实现 | 硬性前提与边界 |
+|---|---|---|---|
+| **高频短响应、拓扑固定、工具/域名稳定**（企业客服、标准工单、多域协同分诊、固定审批流） | **薄壳入口 `get_agent` + 内核静态单次编译（Compile Once）** | `enterprise_office/workflow.py` + `runtime/static_deps.py`（`STATIC_OFFICE_GRAPH` + `StaticRunDepsStore`） | **严禁去掉 `get_agent` 入口鉴权**（不可裸暴露纯无鉴权 LangGraph）；图结构只在模块导入时 `.compile()` 一次；HTTP/LLM 底层连接自动复用 `runtime/http_pool.py`；外部重资源（如远端 MCP）在执行节点按需懒加载 + 短 TTL 契约缓存，不在启动期全量阻塞 |
+| **开放自主型任务、拓扑/工具 Schema/沙箱/Skills 随用户与会话实时变化** | **按 Run 动态装配（Rebuild）** | `dearflow_agent`、`showcase_demo` | 通过 `facts.scope.operation == "run-create"` 门禁确保非执行探测零外部 I/O；不缓存带着某用户专属凭据、沙箱挂载或连接实例的图 |
+
+> **为什么企业客服/确定性协同场景不要每轮 Rebuild？**
+> 在高频场景下，每次重新 `StateGraph.compile()`、同步握手远端 MCP、现建底层 HTTP/模型客户端以及按轮触发观测 SDK 同步查询，会把数百毫秒到数秒全浪费在初始化上。将**拓扑骨架、HTTP 传输连接池（`runtime/http_pool.py` 按 loop+origin 安全复用、禁用 Cookie 且不存密钥）、L0 锚点向量、模型/工具契约元数据**分别按明确边界复用，同时保留**每次请求的鉴权、Context 验签、`auth_token` 注入与 State 持久化**，才能兼具极速响应与多租户安全隔离。进一步架构克制四条生产红线见 [第一性原理：工程实现克制](../../../../docs/knowledge/enterprise-agent-architecture-first-principles-theory.md#32-工程实现克制四条生产红线)。
 
 ## 3. 当前模块架构
 
@@ -92,16 +115,24 @@ tests/services/<service_name>/
 
 ## 5. 组合根必须理解的生命周期
 
-先读 [reference_agent/agent.py](../../src/runtime_service/services/reference_agent/agent.py) 的 `get_agent()` / `_build_agent()`，再读所选高级案例对应位置。
+先读 [reference_agent/agent.py](../../src/runtime_service/services/reference_agent/agent.py)（普通静态/池化参考）与 [enterprise_office/workflow.py](../../src/runtime_service/services/enterprise_office/workflow.py)（静态单次编译 `StateGraph` 标准参考），再按需要读 `dearflow_agent` / `showcase_demo`。
 
-1. **区分探测与执行。** schema/state/checkpoint 读取不应获取真实模型连接、启动 MCP/容器或创建线程资源。探测图必须能描述 schema，但不能借探测身份执行任务。
+1. **区分探测与执行（`probe_only` / `operation != "run-create"`）。** 缺少 `langgraph_auth_user` 时返回不携带任何运行依赖的静态/探测图，节点入口必须在尝试执行时立即 `raise RuntimeAuthError("runtime.graph.probe_only")`；`threads.read` / `assistants.read` 等非执行请求不得拉取远程 MCP 或初始化 Embedding。
 2. **取得可信运行事实。** 使用现有身份/Context 解析与校验；不能从模型输入、客户端任意 configurable 或 Prompt 创建权限。
-3. **解析模型与服务默认值。** `AgentDefaults` 定义服务默认；受信策略与 Context 经 resolver 约束后再构建模型。正式平台模型通过受管引用获取连接；不要复制教学用 key 或另开一套模型配置路径。
-4. **按实际角色装配能力。** 工具实例、声明名称、执行授权、Plan 白名单、子角色能力保持一致；声明工具存在不等于授予用户权限。
-5. **接入运行约束。** 依所选当前组合根保留 RuntimeConfig、预算、错误/重试、取消和隐私等必要行为；不同图的列表并不完全相同。
+3. **静态图怎么传递请求级依赖（标准范式）。**
+   - 保持 `STATIC_GRAPH = graph.compile(...)` 在模块级只编译一次；
+   - **严禁把模型实例、工具客户端、锁等不可序列化对象塞进 `RuntimeContext` 或持久化进 Checkpointer**：`RuntimeContext` 受 `context_hash` 签名保护且只承载纯参数；
+   - **正确做法（多租户平台标准）**：在 `get_agent(config)` 完成全部零信任鉴权、预算检查与 `fetch_model_bundle`（提前 fail-closed），将请求级活体依赖（`registry`、`router`、受管模型、`cache_store`、`tool_context`、`access_policy`）封装后交给公共 `runtime/static_deps.py:StaticRunDepsStore`（有界 LRU + TTL + `RLock`），仅通过 `store.bind(STATIC_GRAPH, deps)` 把短随机字符串 Key 挂到 `graph.copy(...)` 上，并在导出对外 `configurable` 前剥离该内部 Key；
+   - **什么时候可以不用 `StaticRunDepsStore`？** 仅当系统是单租户且全局模型/工具从启动环境变量固定不变时，才能直接在模块级绑定全局实例，或将所有按需池化解析延后到节点内部；多租户平台仍以“`get_agent` 组合根 + `StaticRunDepsStore`”为准；
+   - 幂等键、对话进度与中断上下文等**业务运行状态必须放进 `State`（随 Checkpointer 按 `thread_id` 持久化）**，严禁保存在工厂闭包局部变量里。
+4. **高频场景启动与观测防抖规则。**
+   - L0 快速路由优先执行精确词表 `0ms` 短路，向量锚点启用进程内缓存 + 磁盘持久化（大批量初始化放宽超时），严禁与 L1 上下文直答（`L1_direct`）混用固定欢迎语；
+   - 外部远端 MCP 工具在固定拓扑图内优先采用“执行节点按需懒加载 + 带作用域校验与自愈驱逐的短 TTL 元数据缓存”，绝不缓存 `auth_token` 鉴权结果；
+   - 注意 `graphharbor worker` 独立队列进程不执行 `webapp.py` lifespan：观测客户端（如 MLflow/Langfuse）避免每次构建 Callback 时对已知 `project_id` 重复执行同步网络 `set_experiment()`，按环境单开对应 `TRACING_PROVIDER` 避免无谓双开开销。
+5. **按实际角色装配能力。** 工具实例、声明名称、执行授权、Plan 白名单、子角色能力保持一致；声明工具存在不等于授予用户权限。知识域同时区分“语义正文检索（RAG）”与“目录列举/统计（list/stats）”工具。
 6. **返回图并接统一追踪。** 私有运行信息保持私有，真实身份元数据从受信事实获取；不把凭据写回图状态。
 
-不要把“拓扑稳定”理解为可以缓存带着某个用户模型连接、授权或 Workspace 的 graph。当前 reference_agent 也会按运行事实构图；是否复用必须依据资源绑定和测试，不能照抄早期“所有静态图只编译一次”的描述。
+不要把“静态图单次编译”理解为可以跨用户缓存带着某租户模型凭据或授权状态的执行快照：**静态复用的是图拓扑与只读结构元数据，身份鉴权、凭据绑定与策略校验仍必须每轮执行。**
 
 Workflow 教学例的 `workflow.py:build_graph()` 目前仍显式使用 `InMemorySaver()`，内层 `checkpointer=True`；这是需要识别的案例限制，不是生产持久化的推荐方式。新生产 Workflow 不应照搬这个本地 saver；必须核对底座生命周期并验证跨进程恢复，不能因图已注册就宣称持久化已通过。
 
@@ -155,10 +186,10 @@ Middleware 的顺序影响 before/after/wrap 行为。先定位现有装配测�
 
 ## 8. 按什么顺序看案例
 
-1. 普通 Agent：reference_agent 当前 `agent.py` → 私有工具 → 对应 Service 测试。
-2. 业务流程固定：workflow_demo 的 schemas/workflow/agent → 审批与 resume 测试。
-3. 需要文件/Skills/委派：先看 deep_agent_demo 或 backend_demo 的机制，再看 Showcase 的实际资源与权限装配。
-4. 需要更复杂生产能力：按问题查 DearFlow 组合根、工具及测试，不整包复制记忆/媒体/调研能力。
+1. 普通工具 Agent：`reference_agent` 当前 `agent.py` → 私有工具 → 对应 Service 测试。
+2. 高频客服 / 固定拓扑协同：`enterprise_office` 的 `workflow.py`（`STATIC_OFFICE_GRAPH` + `StaticRunDepsStore`）→ `router.py` → `agent.py` → `tests/services/enterprise_office/`；最小同步机制入门另可先看 `workflow_demo`。
+3. 需要文件/Skills/委派：先看 `deep_agent_demo` 或 `backend_demo` 的机制，再看 `showcase_demo` 的实际资源与权限装配。
+4. 需要更复杂动态全能力：`dearflow_agent` 组合根、工具及测试（不整包复制记忆/媒体/调研能力）。
 
 完整路径与限制见[案例选择表](runtime-service-reading-guide.md#案例选择表)。特别注意：小 Demo 的 fake/进程内资源只证明机制；案例 README 中的旧版本、旧 Context 字段和旧部署描述不作为新 Agent 的契约。
 

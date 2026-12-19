@@ -237,9 +237,7 @@ def test_phase2_8_domain_full_workflow_diff_metrics_critic_hitl_edit_and_verify(
         ),
         tool_context={"thread_id": "phase2-8dom", "mock_db_dir": str(tmp_path)},
     )
-    compiled = graph.builder.compile(
-        checkpointer=InMemorySaver(), name="enterprise_office_assistant"
-    )
+    compiled = graph.copy(update={"checkpointer": InMemorySaver()})
     cfg = {"configurable": {"thread_id": "phase2-8dom"}}
 
     paused = asyncio.run(

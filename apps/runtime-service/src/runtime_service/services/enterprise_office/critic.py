@@ -23,6 +23,10 @@ from runtime_service.services.enterprise_office.schemas import (
     CriticReport,
     ExecutionPlan,
 )
+from runtime_service.tools.knowledge import (
+    KNOWLEDGE_LIST_DOCS_TOOL,
+    KNOWLEDGE_STATS_TOOL,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +61,12 @@ def _kb_has_valid_evidence(
             if isinstance(sources, list) and len(sources) > 0:
                 return True, None
             if isinstance(nodes, list) and len(nodes) > 0:
+                return True, None
+            if task.tool_name in {KNOWLEDGE_LIST_DOCS_TOOL, KNOWLEDGE_STATS_TOOL}:
+                return True, None
+            if isinstance(out.get("documents"), list) or isinstance(
+                out.get("total_documents"), int
+            ):
                 return True, None
         elif status == "unbound":
             saw_unbound = True

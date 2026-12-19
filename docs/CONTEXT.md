@@ -18,7 +18,7 @@ Task23当前批准的双机迁移、单并发连续容量及合并后联合读�
 
 用户于2026-11-21批准沉淀OOM经验：Runtime内部CHAIN采集去重写入本仓经验库；有界取证、软内存阈值与Loki标签治理写入关联EvalFlow经验库，索引已更新。该知识提交仅文档；随后Task22的正式加载与生产验收单独留证。
 
-> **最后更新：** 2026-12-19（`20261219-enterprise-office-assistant` **专题 01–05 本地跨服务联调验收完成（done · 本机范围，未部署生产）**：在 `platform-web` / `platform-api` / `runtime-service` 落地正式生产图 `enterprise_office_assistant`（L0 Ollama `office-bge-m3` 可降级路由 + L1 Flash + L2 Pro DAG + Critic 冲突/空证据拦截至上层 + 原生 HITL/澄清 + 8 垂直域 + 线程隔离 Mock SQLite），同步推进外部 `LightRAG` 网关 5 项加固（`747a607`）及 6 份复杂制度图谱入库（`rev_7` / 294 实体 / 336 关系）；真机浏览器完成 5 大剧本联调，post-edit `runtime-service` `80 passed`、`platform-web` `useChatSession.spec.ts` `54 passed` + `vite build` 通过，`platform-api` 定向 `15 passed, 1 failed`（本地 `.env` 环境变量污染）。）
+> **最后更新：** 2026-12-19（已完成 `runtime-service` 底座升级：新增多租户安全隔离异步 HTTP 连接池 `runtime/http_pool.py` 接入 `fetch_model_bundle` / `build_model`（覆盖全平台 8 个生产图）与 L0 Embedder，抽出公共静态图运行期依赖表 `runtime/static_deps.py:StaticRunDepsStore` 并迁移 `enterprise_office/workflow.py` 复用，同步补充第一性原理 4 条工程克制红线与 `runtime-service/docs/standards/`；紧接在 `20261219-enterprise-office-assistant` 专题 01–06 本地全栈 `done`（未部署生产）之后。）
 > **AI 读取规则：** 每次新会话开始前主动读此文件；改动完成后更新对应行。
 > **维护规则（渐进式快照）：**
 > - 「最近改动」只保留最新一条完整描述；新条目写入时将上一条折叠进「本月归并」
@@ -134,7 +134,7 @@ EvalFlow全链路专项在本仓仅追加通知同origin判定、旧评测工作
 
 ## 最近改动
 
-2026-12-19 | **企业智能办公助手（`enterprise_office_assistant`）全栈落地与本地 Final 验收（done · 未部署生产）**：在 `runtime-service`、`platform-api` 与 `platform-web` 完成多 Agent 协同样板图（L0 Ollama `office-bge-m3` 可降级路由 + L1 Flash + L2 Pro DAG + Critic 三级防护 + 原生 HITL/澄清 + 8 垂直办公域 + 线程隔离 Mock SQLite），放行 `mcp_query_knowledge_graph` 并清理旧 `:8000/mcp` 默认兜底隐患；同步加固外部 `LightRAG` MCP 网关（`747a607`）并完成 6 份示范制度入库建图（`rev_7`）。真机浏览器完成 5 大核心剧本验证（含 `synthesize` 载荷优先序修复与 `search_emails` 默认全文件夹修复）；post-edit `runtime-service` `80 passed`、`platform-web` `useChatSession.spec.ts` `54 passed` + `vite build` 通过，`platform-api` 定向 `15 passed, 1 failed`（本地 `.env` 污染），详情见[项目入口](projects/20261219-enterprise-office-assistant/README.md)与[Final 记录](projects/20261219-enterprise-office-assistant/05-final-acceptance-and-rollout.md)。
+2026-12-19 | **企业智能办公助手（`enterprise_office_assistant`）全栈落地、静态图与 MCP 性能治理（done · 未部署生产）**：在 `runtime-service`、`platform-api` 与 `platform-web` 完成多 Agent 协同样板图与三端 5 大剧本浏览器闭环（基线已推 `8b1f814c`）；随后补齐 L0 锚点进程缓存、真实 Trajectory 耗时埋点、内核 `StateGraph` 单次静态编译（`STATIC_OFFICE_GRAPH` + 状态化幂等键）、`enterprise_office` MCP 按需懒加载与 `tools/mcp.py` 120s 作用域元数据自愈缓存，专题 06 关联回归 `151 passed` + `12 passed (1 deselected)`，详情见[项目入口](projects/20261219-enterprise-office-assistant/README.md)与[专题 06](projects/20261219-enterprise-office-assistant/06-static-graph-and-mcp-optimization.md)。
 
 ## 近期评测基础
 

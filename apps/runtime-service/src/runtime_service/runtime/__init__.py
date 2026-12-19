@@ -23,6 +23,11 @@ from runtime_service.runtime.contracts import (
     RuntimePolicy,
     RuntimePrincipal,
 )
+from runtime_service.runtime.http_pool import (
+    close_shared_async_clients,
+    get_shared_async_client,
+    maybe_shared_async_client,
+)
 from runtime_service.runtime.modeling import (
     build_fallback_model,
     build_model,
@@ -55,6 +60,7 @@ from runtime_service.runtime.sandbox_profiles import (
     SandboxGraphProfile,
     sandbox_graph_profile,
 )
+from runtime_service.runtime.static_deps import StaticRunDepsStore
 
 __all__ = [
     "AgentDefaults",
@@ -93,7 +99,11 @@ __all__ = [
     "MODES",
     "ModeName",
     "SandboxGraphProfile",
+    "StaticRunDepsStore",
     "apply_reasoning",
+    "close_shared_async_clients",
+    "get_shared_async_client",
+    "maybe_shared_async_client",
     "resolve_mode",
     "sandbox_graph_profile",
 ]

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -47,13 +47,14 @@ def _filter_denied(spec: DomainSpec, denied: Collection[str]) -> DomainSpec:
 def build_office_domain_registry(
     *,
     mcp_tools: Sequence[Any] | None = None,
+    mcp_loader: Callable[[], Awaitable[Sequence[Any]]] | None = None,
     denied_tool_names: Collection[str] = (),
 ) -> DomainRegistry:
     """Assemble the active vertical office domains into a unified DomainRegistry."""
     denied = set(denied_tool_names)
     specs = [
         build_hr_admin_domain_spec(),
-        build_knowledge_domain_spec(mcp_tools),
+        build_knowledge_domain_spec(mcp_tools, mcp_loader=mcp_loader),
         build_meeting_domain_spec(),
         build_project_domain_spec(),
         build_approval_domain_spec(),

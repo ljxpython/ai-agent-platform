@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import uuid4
@@ -16,16 +17,18 @@ from langchain_core.messages import (
     SystemMessage,
     ToolMessage,
 )
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
+from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import interrupt
 
-from runtime_service.errors import RuntimeAuthError
 from runtime_service.middlewares.tool_cache import InMemoryToolCacheStore
 from runtime_service.middlewares.working_memory import (
     is_real_human_message,
     message_text,
 )
 from runtime_service.runtime.contracts import RuntimeContext
+from runtime_service.runtime.static_deps import StaticRunDepsStore
 from runtime_service.services.enterprise_office.critic import audit_dag_results
 from runtime_service.services.enterprise_office.dag_executor import (
     DagExecutionOutput,
@@ -332,467 +335,475 @@ def _preserve_ai_message(
     )
 
 
-def build_office_graph(
-    *,
-    registry: DomainRegistry | None = None,
-    semantic_router: SemanticRouter | None = None,
-    flash_model: Any = None,
-    pro_model: Any = None,
-    synthesize_agent: Any = None,
-    cache_store: InMemoryToolCacheStore | None = None,
-    tool_context: Mapping[str, Any] | None = None,
-    access_policy: str = "review",
-    probe_only: bool = False,
-):
-    """Build compiled enterprise office StateGraph (without custom checkpointer for GraphHarbor)."""
-    active_registry = registry or DomainRegistry()
-    active_router = semantic_router or SemanticRouter(build_l0_routes(active_registry))
-    active_cache = cache_store or InMemoryToolCacheStore()
-    base_ctx = dict(tool_context or {})
-    executed_idempotency_keys: dict[str, dict[str, Any]] = {}
+DEP_CONFIG_KEY = "_office_dep_key"
 
-    def unavailable_node(state: EnterpriseOfficeState) -> dict[str, Any]:
-        raise RuntimeAuthError("runtime.graph.probe_only")
 
-    async def prepare(state: EnterpriseOfficeState) -> dict[str, Any]:
-        messages = list(state.get("messages") or [])
-        query = _extract_latest_user_query(messages)
-        return {
-            "user_query": query,
-            "route_trace": {"clarify_count": 0},
-            "execution_plan": None,
-            "dag_results": {},
-            "pending_writes": [],
-            "critic_report": None,
-            "clarification_answer": None,
-            "hitl_outcomes": [],
-            "direct_reply_text": None,
-            "run_started_at": datetime.now(UTC).isoformat(),
-            "run_started_epoch": time.time(),
-        }
+@dataclass(slots=True)
+class OfficeRunDeps:
+    """Per-run injected dependencies for the statically compiled office StateGraph."""
 
-    async def l0_route(state: EnterpriseOfficeState) -> dict[str, Any]:
-        query = state.get("user_query") or ""
-        trace = dict(state.get("route_trace") or {})
-        match = await active_router.match(query)
-        trace["l0"] = {
-            "label": match.label,
-            "score": round(match.score, 4),
-            "backend": match.backend,
-            "degraded": match.degraded,
-        }
-        if match.label == "direct_reply":
-            trace["tier"] = "L0"
-            return {"route_trace": trace, "direct_reply_text": _DIRECT_REPLY_TEXT}
+    registry: DomainRegistry
+    semantic_router: SemanticRouter
+    flash_model: Any
+    pro_model: Any
+    synthesize_agent: Any
+    cache_store: InMemoryToolCacheStore
+    base_ctx: dict[str, Any] = field(default_factory=dict)
+    access_policy: str = "review"
 
-        if match.label in ALL_OFFICE_DOMAINS:
-            spec = active_registry.get_domain(match.label)  # type: ignore[arg-type]
-            if spec is not None and spec.default_l0_tool:
-                tool_spec = active_registry.get_tool(spec.default_l0_tool)
-                if tool_spec is not None and tool_spec.action_kind == "read":
-                    args: dict[str, Any] = {}
-                    if match.label == "knowledge":
-                        args = {"query": query, "mode": "naive", "top_k": 8}
-                    plan = ExecutionPlan(
-                        tasks=[
-                            TaskNode(
-                                task_id="t1",
-                                domain=spec.domain,
-                                tool_name=tool_spec.name,
-                                action_kind="read",
-                                args=args,
-                                semantic_query=query,
-                                keywords=[],
-                                depends_on=[],
-                                rationale="L0 semantic fast-path",
-                            )
-                        ],
-                        require_kb_grounding=spec.domain == "knowledge",
-                        summary_goal=query[:200],
-                    )
-                    trace["tier"] = "L0"
-                    return {
-                        "route_trace": trace,
-                        "execution_plan": plan.model_dump(mode="json"),
-                    }
+
+_OFFICE_DEPS_STORE: StaticRunDepsStore[OfficeRunDeps] = StaticRunDepsStore(
+    config_key=DEP_CONFIG_KEY
+)
+
+
+def _resolve_run_deps(config: RunnableConfig | None) -> OfficeRunDeps:
+    return _OFFICE_DEPS_STORE.resolve(config)
+
+
+async def _prepare(
+    state: EnterpriseOfficeState, config: RunnableConfig
+) -> dict[str, Any]:
+    _resolve_run_deps(config)
+    messages = list(state.get("messages") or [])
+    query = _extract_latest_user_query(messages)
+    return {
+        "user_query": query,
+        "route_trace": {"clarify_count": 0},
+        "execution_plan": None,
+        "dag_results": {},
+        "pending_writes": [],
+        "critic_report": None,
+        "clarification_answer": None,
+        "hitl_outcomes": [],
+        "executed_idempotency_keys": {},
+        "direct_reply_text": None,
+        "run_started_at": datetime.now(UTC).isoformat(),
+        "run_started_epoch": time.time(),
+    }
+
+
+async def _l0_route(
+    state: EnterpriseOfficeState, config: RunnableConfig
+) -> dict[str, Any]:
+    deps = _resolve_run_deps(config)
+    query = state.get("user_query") or ""
+    trace = dict(state.get("route_trace") or {})
+    match = await deps.semantic_router.match(query)
+    trace["l0"] = {
+        "label": match.label,
+        "score": round(match.score, 4),
+        "backend": match.backend,
+        "degraded": match.degraded,
+    }
+    if match.label == "direct_reply":
+        trace["tier"] = "L0"
+        return {"route_trace": trace, "direct_reply_text": _DIRECT_REPLY_TEXT}
+
+    if match.label in ALL_OFFICE_DOMAINS:
+        spec = deps.registry.get_domain(match.label)  # type: ignore[arg-type]
+        if spec is not None and spec.default_l0_tool:
+            tool_spec = deps.registry.get_tool(spec.default_l0_tool)
+            if tool_spec is not None and tool_spec.action_kind == "read":
+                args: dict[str, Any] = {}
+                if match.label == "knowledge":
+                    args = {"query": query, "mode": "naive", "top_k": 8}
+                plan = ExecutionPlan(
+                    tasks=[
+                        TaskNode(
+                            task_id="t1",
+                            domain=spec.domain,
+                            tool_name=tool_spec.name,
+                            action_kind="read",
+                            args=args,
+                            semantic_query=query,
+                            keywords=[],
+                            depends_on=[],
+                            rationale="L0 semantic fast-path",
+                        )
+                    ],
+                    require_kb_grounding=spec.domain == "knowledge",
+                    summary_goal=query[:200],
+                )
+                trace["tier"] = "L0"
+                return {
+                    "route_trace": trace,
+                    "execution_plan": plan.model_dump(mode="json"),
+                }
+    return {"route_trace": trace}
+
+
+def _after_l0(
+    state: EnterpriseOfficeState,
+) -> Literal["synthesize", "dag_execute", "l1_classify"]:
+    if state.get("direct_reply_text"):
+        return "synthesize"
+    if state.get("execution_plan"):
+        return "dag_execute"
+    return "l1_classify"
+
+
+async def _l1_classify(
+    state: EnterpriseOfficeState, config: RunnableConfig
+) -> dict[str, Any]:
+    deps = _resolve_run_deps(config)
+    query = state.get("user_query") or ""
+    trace = dict(state.get("route_trace") or {})
+    messages = list(state.get("messages") or [])
+    decision = await classify_l1(deps.flash_model, query, messages, deps.registry)
+    trace["l1"] = decision.model_dump(mode="json")
+
+    if decision.direct_reply_allowed and not decision.is_multi_intent:
+        trace["tier"] = "L1_direct"
         return {"route_trace": trace}
 
-    def after_l0(
-        state: EnterpriseOfficeState,
-    ) -> Literal["synthesize", "dag_execute", "l1_classify"]:
-        if state.get("direct_reply_text"):
-            return "synthesize"
-        if state.get("execution_plan"):
-            return "dag_execute"
-        return "l1_classify"
-
-    async def l1_classify(state: EnterpriseOfficeState) -> dict[str, Any]:
-        query = state.get("user_query") or ""
-        trace = dict(state.get("route_trace") or {})
-        messages = list(state.get("messages") or [])
-        decision = await classify_l1(flash_model, query, messages, active_registry)
-        trace["l1"] = decision.model_dump(mode="json")
-
-        if decision.direct_reply_allowed and not decision.is_multi_intent:
-            trace["tier"] = "L1_direct"
-            return {"route_trace": trace, "direct_reply_text": _DIRECT_REPLY_TEXT}
-
-        if not should_escalate_to_l2(decision, active_registry):
-            plan = build_single_task_plan(decision, query)
-            trace["tier"] = "L1"
-            return {
-                "route_trace": trace,
-                "execution_plan": plan.model_dump(mode="json"),
-            }
-        return {"route_trace": trace}
-
-    def after_l1(
-        state: EnterpriseOfficeState,
-    ) -> Literal["synthesize", "dag_execute", "l2_plan"]:
-        if state.get("direct_reply_text"):
-            return "synthesize"
-        if state.get("execution_plan"):
-            return "dag_execute"
-        return "l2_plan"
-
-    async def l2_plan(state: EnterpriseOfficeState) -> dict[str, Any]:
-        query = state.get("user_query") or ""
-        trace = dict(state.get("route_trace") or {})
-        trace["tier"] = "L2"
-        messages = list(state.get("messages") or [])
-        plan = await plan_l2_dag(pro_model, query, messages, active_registry)
+    if not should_escalate_to_l2(decision, deps.registry):
+        plan = build_single_task_plan(decision, query)
+        trace["tier"] = "L1"
         return {
             "route_trace": trace,
             "execution_plan": plan.model_dump(mode="json"),
         }
+    return {"route_trace": trace}
 
-    async def dag_execute(state: EnterpriseOfficeState) -> dict[str, Any]:
-        raw_plan = state.get("execution_plan")
-        plan = ExecutionPlan.model_validate(raw_plan)
-        output = await execute_dag(
-            plan,
-            active_registry,
-            context=base_ctx,
-            cache_store=active_cache,
-        )
-        projected = _project_tool_messages(output.executed_calls, id_prefix="dag")
-        update: dict[str, Any] = {
-            "dag_results": output.results,
-            "pending_writes": [
-                w.model_dump(mode="json") for w in output.pending_writes
-            ],
-            "route_trace": {
-                **(state.get("route_trace") or {}),
-                "dag_waves": output.waves,
-            },
-        }
-        if projected:
-            update["messages"] = projected
-        return update
 
-    async def critic_audit(state: EnterpriseOfficeState) -> dict[str, Any]:
-        plan = ExecutionPlan.model_validate(state.get("execution_plan"))
-        pending_writes = [
-            PendingWriteAction.model_validate(w)
-            for w in (state.get("pending_writes") or [])
-        ]
-        dag_output = DagExecutionOutput(
-            results=dict(state.get("dag_results") or {}),
-            pending_writes=pending_writes,
-            waves=list((state.get("route_trace") or {}).get("dag_waves") or []),
-        )
-        report = await audit_dag_results(
-            plan,
-            dag_output,
-            active_registry,
-            pro_model=pro_model,
-        )
-        return {"critic_report": report.model_dump(mode="json")}
-
-    def after_critic(
-        state: EnterpriseOfficeState,
-    ) -> Literal["clarify", "hitl_gate", "synthesize"]:
-        report = state.get("critic_report") or {}
-        status = report.get("status")
-        if status == "kb_blocked":
-            return "synthesize"
-        trace = state.get("route_trace") or {}
-        if (
-            status == "needs_clarification"
-            and int(trace.get("clarify_count") or 0) < _MAX_CLARIFY_ROUNDS
-        ):
-            return "clarify"
-        if state.get("pending_writes"):
-            return "hitl_gate"
+def _after_l1(
+    state: EnterpriseOfficeState,
+) -> Literal["synthesize", "dag_execute", "l2_plan"]:
+    if (
+        state.get("direct_reply_text")
+        or (state.get("route_trace") or {}).get("tier") == "L1_direct"
+    ):
         return "synthesize"
+    if state.get("execution_plan"):
+        return "dag_execute"
+    return "l2_plan"
 
-    async def clarify(state: EnterpriseOfficeState) -> dict[str, Any]:
-        report = state.get("critic_report") or {}
-        clar = report.get("clarification") or {}
-        question = clar.get("question") or "请补充必要的操作参数后再继续。"
-        options = list(clar.get("options") or [])
-        target_field = str(clar.get("target_field") or "")
-        hint_suffix = (
-            "（请点击【修改参数 (Edit)】，在 selected_answer 字段中填写或复制上述候选值之一后提交）"
-            if options
-            else "（请点击【修改参数 (Edit)】，在 selected_answer 字段中补充缺失内容后提交）"
-        )
-        full_question = f"{question}{hint_suffix}"
-        decision = interrupt(
-            {
-                "kind": "office_clarification",
-                "message": full_question,
-                "options": options,
-                "target_field": target_field,
-                "action_requests": [
-                    {
-                        "name": "office_clarification",
-                        "args": {
-                            "question": full_question,
-                            "options": options,
-                            "selected_answer": "",
-                            "target_field": target_field,
-                        },
-                    }
-                ],
-                "review_configs": [
-                    {
-                        "action_name": "office_clarification",
-                        "allowed_decisions": ["approve", "edit", "reject"],
-                    }
-                ],
-            }
-        )
-        rejected, clarified_text = _parse_clarification_reply(decision)
-        resumed_at = datetime.now(UTC).isoformat()
-        resumed_epoch = time.time()
-        trace = dict(state.get("route_trace") or {})
-        trace["clarify_count"] = int(trace.get("clarify_count") or 0) + 1
-        if rejected or not clarified_text:
-            return {
-                "route_trace": trace,
-                "pending_writes": [],
-                "direct_reply_text": "已取消信息补充，本次未执行任何写入操作。",
-                "run_started_at": resumed_at,
-                "run_started_epoch": resumed_epoch,
-            }
+
+async def _l2_plan(
+    state: EnterpriseOfficeState, config: RunnableConfig
+) -> dict[str, Any]:
+    deps = _resolve_run_deps(config)
+    query = state.get("user_query") or ""
+    trace = dict(state.get("route_trace") or {})
+    trace["tier"] = "L2"
+    messages = list(state.get("messages") or [])
+    plan = await plan_l2_dag(deps.pro_model, query, messages, deps.registry)
+    return {
+        "route_trace": trace,
+        "execution_plan": plan.model_dump(mode="json"),
+    }
+
+
+async def _dag_execute(
+    state: EnterpriseOfficeState, config: RunnableConfig
+) -> dict[str, Any]:
+    deps = _resolve_run_deps(config)
+    raw_plan = state.get("execution_plan")
+    plan = ExecutionPlan.model_validate(raw_plan)
+    output = await execute_dag(
+        plan,
+        deps.registry,
+        context=deps.base_ctx,
+        cache_store=deps.cache_store,
+    )
+    projected = _project_tool_messages(output.executed_calls, id_prefix="dag")
+    update: dict[str, Any] = {
+        "dag_results": output.results,
+        "pending_writes": [w.model_dump(mode="json") for w in output.pending_writes],
+        "route_trace": {
+            **(state.get("route_trace") or {}),
+            "dag_waves": output.waves,
+        },
+    }
+    if projected:
+        update["messages"] = projected
+    return update
+
+
+async def _critic_audit(
+    state: EnterpriseOfficeState, config: RunnableConfig
+) -> dict[str, Any]:
+    deps = _resolve_run_deps(config)
+    plan = ExecutionPlan.model_validate(state.get("execution_plan"))
+    pending_writes = [
+        PendingWriteAction.model_validate(w)
+        for w in (state.get("pending_writes") or [])
+    ]
+    dag_output = DagExecutionOutput(
+        results=dict(state.get("dag_results") or {}),
+        pending_writes=pending_writes,
+        waves=list((state.get("route_trace") or {}).get("dag_waves") or []),
+    )
+    report = await audit_dag_results(
+        plan,
+        dag_output,
+        deps.registry,
+        pro_model=deps.pro_model,
+    )
+    return {"critic_report": report.model_dump(mode="json")}
+
+
+def _after_critic(
+    state: EnterpriseOfficeState,
+) -> Literal["clarify", "hitl_gate", "synthesize"]:
+    report = state.get("critic_report") or {}
+    status = report.get("status")
+    if status == "kb_blocked":
+        return "synthesize"
+    trace = state.get("route_trace") or {}
+    if (
+        status == "needs_clarification"
+        and int(trace.get("clarify_count") or 0) < _MAX_CLARIFY_ROUNDS
+    ):
+        return "clarify"
+    if state.get("pending_writes"):
+        return "hitl_gate"
+    return "synthesize"
+
+
+async def _clarify(
+    state: EnterpriseOfficeState, config: RunnableConfig
+) -> dict[str, Any]:
+    _resolve_run_deps(config)
+    report = state.get("critic_report") or {}
+    clar = report.get("clarification") or {}
+    question = clar.get("question") or "请补充必要的操作参数后再继续。"
+    options = list(clar.get("options") or [])
+    target_field = str(clar.get("target_field") or "")
+    hint_suffix = (
+        "（请点击【修改参数 (Edit)】，在 selected_answer 字段中填写或复制上述候选值之一后提交）"
+        if options
+        else "（请点击【修改参数 (Edit)】，在 selected_answer 字段中补充缺失内容后提交）"
+    )
+    full_question = f"{question}{hint_suffix}"
+    decision = interrupt(
+        {
+            "kind": "office_clarification",
+            "message": full_question,
+            "options": options,
+            "target_field": target_field,
+            "action_requests": [
+                {
+                    "name": "office_clarification",
+                    "args": {
+                        "question": full_question,
+                        "options": options,
+                        "selected_answer": "",
+                        "target_field": target_field,
+                    },
+                }
+            ],
+            "review_configs": [
+                {
+                    "action_name": "office_clarification",
+                    "allowed_decisions": ["approve", "edit", "reject"],
+                }
+            ],
+        }
+    )
+    rejected, clarified_text = _parse_clarification_reply(decision)
+    resumed_at = datetime.now(UTC).isoformat()
+    resumed_epoch = time.time()
+    trace = dict(state.get("route_trace") or {})
+    trace["clarify_count"] = int(trace.get("clarify_count") or 0) + 1
+    if rejected or not clarified_text:
         return {
             "route_trace": trace,
-            "clarification_answer": clarified_text,
+            "pending_writes": [],
+            "direct_reply_text": "已取消信息补充，本次未执行任何写入操作。",
             "run_started_at": resumed_at,
             "run_started_epoch": resumed_epoch,
-            "messages": [
-                HumanMessage(
-                    content=f"[用户补充澄清 ({target_field or 'details'})]: {clarified_text}"
-                )
+        }
+    return {
+        "route_trace": trace,
+        "clarification_answer": clarified_text,
+        "run_started_at": resumed_at,
+        "run_started_epoch": resumed_epoch,
+        "messages": [
+            HumanMessage(
+                content=f"[用户补充澄清 ({target_field or 'details'})]: {clarified_text}"
+            )
+        ],
+    }
+
+
+def _after_clarify(
+    state: EnterpriseOfficeState,
+) -> Literal["synthesize", "l2_plan"]:
+    if state.get("direct_reply_text"):
+        return "synthesize"
+    return "l2_plan"
+
+
+async def _hitl_gate(
+    state: EnterpriseOfficeState, config: RunnableConfig
+) -> dict[str, Any]:
+    deps = _resolve_run_deps(config)
+    writes = [
+        PendingWriteAction.model_validate(w)
+        for w in (state.get("pending_writes") or [])
+    ]
+    if not writes:
+        return {"hitl_outcomes": []}
+
+    report = state.get("critic_report") or {}
+    conflicts = report.get("conflicts") or []
+    conflict_note = (
+        f"\n⚠️ Critic 检测到跨系统冲突：{json.dumps(conflicts, ensure_ascii=False)}"
+        if conflicts
+        else ""
+    )
+
+    resumed_at: str | None = None
+    resumed_epoch: float | None = None
+    if deps.access_policy == "full_access":
+        decisions = [("approve", None) for _ in writes]
+    else:
+        payload = {
+            "kind": "office_write_approval",
+            "message": (
+                f"以下 {len(writes)} 项办公写操作等待您的审批确认，批准后将真实更新业务数据："
+                f"{conflict_note}"
+            ),
+            "action_requests": [{"name": w.tool_name, "args": w.args} for w in writes],
+            "review_configs": [
+                {
+                    "action_name": w.tool_name,
+                    "allowed_decisions": ["approve", "edit", "reject"],
+                }
+                for w in writes
             ],
         }
+        raw_decision = interrupt(payload)
+        decisions = _parse_hitl_decisions(raw_decision, len(writes))
+        resumed_at = datetime.now(UTC).isoformat()
+        resumed_epoch = time.time()
 
-    def after_clarify(
-        state: EnterpriseOfficeState,
-    ) -> Literal["synthesize", "l2_plan"]:
-        if state.get("direct_reply_text"):
-            return "synthesize"
-        return "l2_plan"
-
-    async def hitl_gate(state: EnterpriseOfficeState) -> dict[str, Any]:
-        writes = [
-            PendingWriteAction.model_validate(w)
-            for w in (state.get("pending_writes") or [])
-        ]
-        if not writes:
-            return {"hitl_outcomes": []}
-
-        report = state.get("critic_report") or {}
-        conflicts = report.get("conflicts") or []
-        conflict_note = (
-            f"\n⚠️ Critic 检测到跨系统冲突：{json.dumps(conflicts, ensure_ascii=False)}"
-            if conflicts
-            else ""
-        )
-
-        resumed_at: str | None = None
-        resumed_epoch: float | None = None
-        if access_policy == "full_access":
-            decisions = [("approve", None) for _ in writes]
-        else:
-            payload = {
-                "kind": "office_write_approval",
-                "message": (
-                    f"以下 {len(writes)} 项办公写操作等待您的审批确认，批准后将真实更新业务数据："
-                    f"{conflict_note}"
-                ),
-                "action_requests": [
-                    {"name": w.tool_name, "args": w.args} for w in writes
-                ],
-                "review_configs": [
-                    {
-                        "action_name": w.tool_name,
-                        "allowed_decisions": ["approve", "edit", "reject"],
-                    }
-                    for w in writes
-                ],
-            }
-            raw_decision = interrupt(payload)
-            decisions = _parse_hitl_decisions(raw_decision, len(writes))
-            resumed_at = datetime.now(UTC).isoformat()
-            resumed_epoch = time.time()
-
-        outcomes: list[dict[str, Any]] = []
-        executed_write_calls: list[dict[str, Any]] = []
-        for write, (dtype, edited_args) in zip(writes, decisions, strict=False):
-            if dtype not in {"approve", "edit"}:
-                outcomes.append(
-                    {
-                        "task_id": write.task_id,
-                        "tool_name": write.tool_name,
-                        "decision": "reject" if dtype == "reject" else "invalid",
-                        "status": "cancelled",
-                    }
-                )
-                continue
-
-            final_args = (
-                dict(edited_args)
-                if (dtype == "edit" and edited_args is not None)
-                else dict(write.args)
-            )
-            if write.idempotency_key in executed_idempotency_keys:
-                cached_result = executed_idempotency_keys[write.idempotency_key]
-                outcomes.append(
-                    {
-                        "task_id": write.task_id,
-                        "tool_name": write.tool_name,
-                        "decision": dtype,
-                        "status": "already_executed",
-                        "result": cached_result,
-                    }
-                )
-                continue
-
-            spec = active_registry.get_tool(write.tool_name)
-            if spec is None or spec.action_kind != "write":
-                outcomes.append(
-                    {
-                        "task_id": write.task_id,
-                        "tool_name": write.tool_name,
-                        "decision": dtype,
-                        "status": "error",
-                        "error": f"invalid_write_tool:{write.tool_name}",
-                    }
-                )
-                continue
-
-            exec_ctx = {
-                **base_ctx,
-                "idempotency_key": write.idempotency_key,
-            }
-            tool_started_at = datetime.now(UTC).isoformat()
-            t0 = time.perf_counter()
-            res = await spec.handler(final_args, exec_ctx)
-            tool_duration_ms = max(1, round((time.perf_counter() - t0) * 1000))
-            executed_idempotency_keys[write.idempotency_key] = dict(res)
-            executed_write_calls.append(
+    executed_keys = dict(state.get("executed_idempotency_keys") or {})
+    outcomes: list[dict[str, Any]] = []
+    executed_write_calls: list[dict[str, Any]] = []
+    for write, (dtype, edited_args) in zip(writes, decisions, strict=False):
+        if dtype not in {"approve", "edit"}:
+            outcomes.append(
                 {
                     "task_id": write.task_id,
                     "tool_name": write.tool_name,
-                    "args": final_args,
-                    "output": res,
-                    "started_at": tool_started_at,
-                    "duration_ms": tool_duration_ms,
+                    "decision": "reject" if dtype == "reject" else "invalid",
+                    "status": "cancelled",
                 }
             )
+            continue
+
+        final_args = (
+            dict(edited_args)
+            if (dtype == "edit" and edited_args is not None)
+            else dict(write.args)
+        )
+        if write.idempotency_key in executed_keys:
+            cached_result = executed_keys[write.idempotency_key]
             outcomes.append(
                 {
                     "task_id": write.task_id,
                     "tool_name": write.tool_name,
                     "decision": dtype,
-                    "status": res.get("status", "ok"),
-                    "result": res,
+                    "status": "already_executed",
+                    "result": cached_result,
                 }
             )
-        projected_writes = _project_tool_messages(
-            executed_write_calls, id_prefix="hitl"
+            continue
+
+        spec = deps.registry.get_tool(write.tool_name)
+        if spec is None or spec.action_kind != "write":
+            outcomes.append(
+                {
+                    "task_id": write.task_id,
+                    "tool_name": write.tool_name,
+                    "decision": dtype,
+                    "status": "error",
+                    "error": f"invalid_write_tool:{write.tool_name}",
+                }
+            )
+            continue
+
+        exec_ctx = {
+            **deps.base_ctx,
+            "idempotency_key": write.idempotency_key,
+        }
+        tool_started_at = datetime.now(UTC).isoformat()
+        t0 = time.perf_counter()
+        res = await spec.handler(final_args, exec_ctx)
+        tool_duration_ms = max(1, round((time.perf_counter() - t0) * 1000))
+        executed_keys[write.idempotency_key] = dict(res)
+        executed_write_calls.append(
+            {
+                "task_id": write.task_id,
+                "tool_name": write.tool_name,
+                "args": final_args,
+                "output": res,
+                "started_at": tool_started_at,
+                "duration_ms": tool_duration_ms,
+            }
         )
-        update: dict[str, Any] = {"hitl_outcomes": outcomes}
-        if resumed_at is not None and resumed_epoch is not None:
-            update["run_started_at"] = resumed_at
-            update["run_started_epoch"] = resumed_epoch
-        if projected_writes:
-            update["messages"] = projected_writes
-        return update
-
-    async def synthesize(state: EnterpriseOfficeState) -> dict[str, Any]:
-        started_at, elapsed_ms = _active_elapsed_ms(state)
-        trace = state.get("route_trace")
-        direct_text = state.get("direct_reply_text")
-        if direct_text:
-            return {
-                "messages": [
-                    _preserve_ai_message(
-                        AIMessage(content=direct_text),
-                        route_trace=trace,
-                        started_at=started_at,
-                        duration_ms=elapsed_ms,
-                    )
-                ]
+        outcomes.append(
+            {
+                "task_id": write.task_id,
+                "tool_name": write.tool_name,
+                "decision": dtype,
+                "status": res.get("status", "ok"),
+                "result": res,
             }
-
-        report = state.get("critic_report") or {}
-        if report.get("status") == "kb_blocked":
-            reason = (
-                report.get("kb_block_reason")
-                or "知识库中未检索到有效制度依据，建议联系人工核实。"
-            )
-            non_kb_facts = {
-                tid: out
-                for tid, out in (state.get("dag_results") or {}).items()
-                if out.get("domain") != "knowledge" and out.get("status") == "ok"
-            }
-            extra = (
-                f"\n\n已查询到的业务数据参考（非制度依据）：\n```json\n{json.dumps(non_kb_facts, ensure_ascii=False, indent=2)[:2000]}\n```"
-                if non_kb_facts
-                else ""
-            )
-            return {
-                "messages": [
-                    _preserve_ai_message(
-                        AIMessage(content=f"{reason}{extra}"),
-                        route_trace=trace,
-                        started_at=started_at,
-                        duration_ms=elapsed_ms,
-                    )
-                ]
-            }
-
-        query = state.get("user_query") or ""
-        evidence_text = _build_synthesis_evidence(state, report)
-        prompt_text = (
-            f"用户原始需求：{query}\n\n协同执行证据与校验结果：\n{evidence_text}"
         )
-        if synthesize_agent is not None:
-            result = await synthesize_agent.ainvoke(
-                {"messages": [HumanMessage(content=prompt_text)]}
-            )
-            ai_msg = result["messages"][-1]
-            _, final_ms = _active_elapsed_ms(state)
-            return {
-                "messages": [
-                    _preserve_ai_message(
-                        ai_msg,
-                        route_trace=trace,
-                        started_at=started_at,
-                        duration_ms=final_ms,
-                    )
-                ]
-            }
+    projected_writes = _project_tool_messages(executed_write_calls, id_prefix="hitl")
+    update: dict[str, Any] = {
+        "hitl_outcomes": outcomes,
+        "executed_idempotency_keys": executed_keys,
+    }
+    if resumed_at is not None and resumed_epoch is not None:
+        update["run_started_at"] = resumed_at
+        update["run_started_epoch"] = resumed_epoch
+    if projected_writes:
+        update["messages"] = projected_writes
+    return update
 
-        response = await pro_model.ainvoke(
-            [
-                SystemMessage(content=_SYNTHESIS_SYSTEM_PROMPT),
-                HumanMessage(content=prompt_text),
+
+async def _synthesize(
+    state: EnterpriseOfficeState, config: RunnableConfig
+) -> dict[str, Any]:
+    deps = _resolve_run_deps(config)
+    started_at, elapsed_ms = _active_elapsed_ms(state)
+    trace = state.get("route_trace")
+    direct_text = state.get("direct_reply_text")
+    if direct_text:
+        return {
+            "messages": [
+                _preserve_ai_message(
+                    AIMessage(content=direct_text),
+                    route_trace=trace,
+                    started_at=started_at,
+                    duration_ms=elapsed_ms,
+                )
             ]
-        )
+        }
+
+    if (trace or {}).get("tier") == "L1_direct":
+        history_msgs: list[BaseMessage] = [
+            SystemMessage(
+                content=(
+                    "你是企业智能办公助手（Enterprise Office Assistant）。"
+                    "当前回合未调用外部业务工具，请严格根据历史对话消息中真实存在的上下文，简洁、准确地用简体中文直接回答用户问题。"
+                    "若问题涉及尚未检索的企业规章制度或实时业务数据，请如实说明未检索并引导查询，绝不编造。"
+                )
+            )
+        ]
+        for msg in list(state.get("messages") or [])[-16:]:
+            if isinstance(msg, (HumanMessage, AIMessage)):
+                text = message_text(msg).strip()
+                if text:
+                    cls = HumanMessage if isinstance(msg, HumanMessage) else AIMessage
+                    history_msgs.append(cls(content=text))
+        reply_model = deps.flash_model or deps.pro_model
+        response = await reply_model.ainvoke(history_msgs)
         _, final_ms = _active_elapsed_ms(state)
         return {
             "messages": [
@@ -805,25 +816,93 @@ def build_office_graph(
             ]
         }
 
+    report = state.get("critic_report") or {}
+    if report.get("status") == "kb_blocked":
+        reason = (
+            report.get("kb_block_reason")
+            or "知识库中未检索到有效制度依据，建议联系人工核实。"
+        )
+        non_kb_facts = {
+            tid: out
+            for tid, out in (state.get("dag_results") or {}).items()
+            if out.get("domain") != "knowledge" and out.get("status") == "ok"
+        }
+        extra = (
+            f"\n\n已查询到的业务数据参考（非制度依据）：\n```json\n{json.dumps(non_kb_facts, ensure_ascii=False, indent=2)[:2000]}\n```"
+            if non_kb_facts
+            else ""
+        )
+        return {
+            "messages": [
+                _preserve_ai_message(
+                    AIMessage(content=f"{reason}{extra}"),
+                    route_trace=trace,
+                    started_at=started_at,
+                    duration_ms=elapsed_ms,
+                )
+            ]
+        }
+
+    query = state.get("user_query") or ""
+    evidence_text = _build_synthesis_evidence(state, report)
+    prompt_text = f"用户原始需求：{query}\n\n协同执行证据与校验结果：\n{evidence_text}"
+    if deps.synthesize_agent is not None:
+        result = await deps.synthesize_agent.ainvoke(
+            {"messages": [HumanMessage(content=prompt_text)]}
+        )
+        ai_msg = result["messages"][-1]
+        _, final_ms = _active_elapsed_ms(state)
+        return {
+            "messages": [
+                _preserve_ai_message(
+                    ai_msg,
+                    route_trace=trace,
+                    started_at=started_at,
+                    duration_ms=final_ms,
+                )
+            ]
+        }
+
+    response = await deps.pro_model.ainvoke(
+        [
+            SystemMessage(content=_SYNTHESIS_SYSTEM_PROMPT),
+            HumanMessage(content=prompt_text),
+        ]
+    )
+    _, final_ms = _active_elapsed_ms(state)
+    return {
+        "messages": [
+            _preserve_ai_message(
+                response,
+                route_trace=trace,
+                started_at=started_at,
+                duration_ms=final_ms,
+            )
+        ]
+    }
+
+
+def _compile_static_office_graph() -> CompiledStateGraph:
+    """Compile the fixed 9-node enterprise_office StateGraph topology once per process."""
     graph = StateGraph(EnterpriseOfficeState, context_schema=RuntimeContext)
     for name, fn in (
-        ("prepare", prepare),
-        ("l0_route", l0_route),
-        ("l1_classify", l1_classify),
-        ("l2_plan", l2_plan),
-        ("dag_execute", dag_execute),
-        ("critic_audit", critic_audit),
-        ("clarify", clarify),
-        ("hitl_gate", hitl_gate),
-        ("synthesize", synthesize),
+        ("prepare", _prepare),
+        ("l0_route", _l0_route),
+        ("l1_classify", _l1_classify),
+        ("l2_plan", _l2_plan),
+        ("dag_execute", _dag_execute),
+        ("critic_audit", _critic_audit),
+        ("clarify", _clarify),
+        ("hitl_gate", _hitl_gate),
+        ("synthesize", _synthesize),
     ):
-        graph.add_node(name, unavailable_node if probe_only else fn)
+        graph.add_node(name, fn)
 
     graph.add_edge(START, "prepare")
     graph.add_edge("prepare", "l0_route")
     graph.add_conditional_edges(
         "l0_route",
-        after_l0,
+        _after_l0,
         {
             "synthesize": "synthesize",
             "dag_execute": "dag_execute",
@@ -832,7 +911,7 @@ def build_office_graph(
     )
     graph.add_conditional_edges(
         "l1_classify",
-        after_l1,
+        _after_l1,
         {
             "synthesize": "synthesize",
             "dag_execute": "dag_execute",
@@ -843,7 +922,7 @@ def build_office_graph(
     graph.add_edge("dag_execute", "critic_audit")
     graph.add_conditional_edges(
         "critic_audit",
-        after_critic,
+        _after_critic,
         {
             "clarify": "clarify",
             "hitl_gate": "hitl_gate",
@@ -852,7 +931,7 @@ def build_office_graph(
     )
     graph.add_conditional_edges(
         "clarify",
-        after_clarify,
+        _after_clarify,
         {
             "synthesize": "synthesize",
             "l2_plan": "l2_plan",
@@ -861,3 +940,39 @@ def build_office_graph(
     graph.add_edge("hitl_gate", "synthesize")
     graph.add_edge("synthesize", END)
     return graph.compile(name="enterprise_office_assistant")
+
+
+STATIC_OFFICE_GRAPH: CompiledStateGraph = _compile_static_office_graph()
+
+
+def build_office_graph(
+    *,
+    registry: DomainRegistry | None = None,
+    semantic_router: SemanticRouter | None = None,
+    flash_model: Any = None,
+    pro_model: Any = None,
+    synthesize_agent: Any = None,
+    cache_store: InMemoryToolCacheStore | None = None,
+    tool_context: Mapping[str, Any] | None = None,
+    access_policy: str = "review",
+    probe_only: bool = False,
+) -> CompiledStateGraph:
+    """Bind per-run dependencies onto the statically compiled enterprise office StateGraph."""
+    if probe_only:
+        return STATIC_OFFICE_GRAPH
+    active_registry = registry or DomainRegistry()
+    active_router = semantic_router or SemanticRouter(build_l0_routes(active_registry))
+    active_cache = cache_store or InMemoryToolCacheStore()
+    return _OFFICE_DEPS_STORE.bind(
+        STATIC_OFFICE_GRAPH,
+        OfficeRunDeps(
+            registry=active_registry,
+            semantic_router=active_router,
+            flash_model=flash_model,
+            pro_model=pro_model,
+            synthesize_agent=synthesize_agent,
+            cache_store=active_cache,
+            base_ctx=dict(tool_context or {}),
+            access_policy=access_policy,
+        ),
+    )

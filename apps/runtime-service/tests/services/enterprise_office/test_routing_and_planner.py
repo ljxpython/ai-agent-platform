@@ -392,7 +392,9 @@ def test_l2_normalizes_llm_aliases_and_blocks_missing_required_read_args() -> No
     assert any("missing required arg 'query'" in e for e in errs)
 
 
-def test_l0_process_cache_reuses_anchors_and_matches_identity_greetings() -> None:
+def test_l0_process_cache_reuses_anchors_and_matches_identity_greetings(
+    tmp_path,
+) -> None:
     from runtime_service.services.enterprise_office.router import _PROCESS_ANCHOR_CACHE
 
     _PROCESS_ANCHOR_CACHE.clear()
@@ -415,15 +417,25 @@ def test_l0_process_cache_reuses_anchors_and_matches_identity_greetings() -> Non
                 vecs.append([0.0, 0.0, 1.0])
         return vecs
 
-    r1 = SemanticRouter(routes, embed_fn=fake_embed, cache_key="proc-cache-test")
-    hit1 = asyncio.run(r1.match("你叫什么名字"))
+    r1 = SemanticRouter(
+        routes, embed_fn=fake_embed, cache_key="proc-cache-test", cache_dir=tmp_path
+    )
+    # Exact utterance matches in 0ms without invoking embedding backend
+    exact_hit = asyncio.run(r1.match("你好"))
+    assert exact_hit.label == "direct_reply" and exact_hit.backend == "exact"
+    assert batch_calls == 0
+
+    # Non-exact semantic paraphrase hits embedding backend and caches anchors in process
+    hit1 = asyncio.run(r1.match("你叫什么名字呢"))
     assert hit1.label == "direct_reply"
     assert hit1.score >= 0.99
     assert batch_calls == 1
 
     # Second router instance with same cache_key must hit in-process cache (no anchor embed call)
-    r2 = SemanticRouter(routes, embed_fn=fake_embed, cache_key="proc-cache-test")
-    hit2 = asyncio.run(r2.match("你是谁"))
+    r2 = SemanticRouter(
+        routes, embed_fn=fake_embed, cache_key="proc-cache-test", cache_dir=tmp_path
+    )
+    hit2 = asyncio.run(r2.match("请问你是谁"))
     assert hit2.label == "direct_reply"
     assert batch_calls == 1
 
@@ -474,3 +486,127 @@ def test_workflow_emits_real_timing_metadata_for_direct_reply_and_dag_tools() ->
     assert isinstance(tool_msgs[0].response_metadata.get("duration_ms"), int)
     assert tool_msgs[0].response_metadata["duration_ms"] >= 1
     assert isinstance(tool_msgs[0].additional_kwargs.get("startedAt"), str)
+
+
+def test_l1_direct_uses_conversation_context_instead_of_static_greeting() -> None:
+    from runtime_service.services.enterprise_office.workflow import build_office_graph
+
+    seen_prompts: list[list[Any]] = []
+
+    class _RecordingFlashModel:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def ainvoke(self, messages, **_kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return AIMessage(
+                    content=json.dumps(
+                        {
+                            "is_multi_intent": False,
+                            "needs_deep_reasoning": False,
+                            "target_domain": None,
+                            "tool_name": None,
+                            "args": {},
+                            "semantic_query": "统计用户提问数量",
+                            "keywords": ["问题数量"],
+                            "require_kb_grounding": False,
+                            "direct_reply_allowed": True,
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            seen_prompts.append(list(messages))
+            return AIMessage(content="加上当前这句，你一共问了 2 个问题。")
+
+    registry = _sample_registry()
+    graph = build_office_graph(
+        registry=registry,
+        semantic_router=SemanticRouter(build_l0_routes(registry), embed_fn=None),
+        flash_model=_RecordingFlashModel(),
+        pro_model=_SequenceChatModel(["SHOULD_NOT_CALL_PRO"]),
+    )
+    out = asyncio.run(
+        graph.ainvoke(
+            {
+                "messages": [
+                    HumanMessage(content="查一下员工守则"),
+                    AIMessage(content="已为你检索员工守则。"),
+                    HumanMessage(content="我一共问了你几个问题？"),
+                ]
+            }
+        )
+    )
+    final_msg = out["messages"][-1]
+    assert final_msg.content == "加上当前这句，你一共问了 2 个问题。"
+    assert (final_msg.additional_kwargs.get("office_route_trace") or {}).get(
+        "tier"
+    ) == "L1_direct"
+    assert len(seen_prompts) == 1
+    history_texts = [getattr(m, "content", "") for m in seen_prompts[0]]
+    assert any("查一下员工守则" in t for t in history_texts)
+    assert any("我一共问了你几个问题？" in t for t in history_texts)
+
+
+def test_knowledge_list_and_stats_tools_pass_critic_kb_guard() -> None:
+    from langchain_core.tools import tool
+
+    from runtime_service.services.enterprise_office.critic import audit_dag_results
+    from runtime_service.services.enterprise_office.dag_executor import execute_dag
+    from runtime_service.services.enterprise_office.domains import (
+        build_office_domain_registry,
+    )
+    from runtime_service.tools.knowledge import (
+        KNOWLEDGE_LIST_DOCS_TOOL,
+        KNOWLEDGE_STATS_TOOL,
+    )
+
+    @tool(KNOWLEDGE_LIST_DOCS_TOOL)
+    async def mock_list(limit: int = 50) -> dict:
+        """List docs."""
+        return {
+            "status": "ok",
+            "total": 6,
+            "documents": [
+                {"document_id": "kd_1", "filename": "01_总则.md", "status": "ready"}
+            ],
+        }
+
+    @tool(KNOWLEDGE_STATS_TOOL)
+    async def mock_stats() -> dict:
+        """Stats."""
+        return {
+            "status": "ok",
+            "tenant_id": "secret-tenant",
+            "project_id": "secret-proj",
+            "total_documents": 6,
+            "total_entities": 294,
+        }
+
+    reg = build_office_domain_registry(mcp_tools=[mock_list, mock_stats])
+    plan = ExecutionPlan(
+        tasks=[
+            TaskNode(
+                task_id="t1",
+                domain="knowledge",
+                tool_name=KNOWLEDGE_LIST_DOCS_TOOL,
+                action_kind="read",
+                args={"limit": 50},
+            ),
+            TaskNode(
+                task_id="t2",
+                domain="knowledge",
+                tool_name=KNOWLEDGE_STATS_TOOL,
+                action_kind="read",
+                args={},
+            ),
+        ],
+        require_kb_grounding=True,
+        summary_goal="查询知识库文档数量与清单",
+    )
+    dag_out = asyncio.run(execute_dag(plan, reg))
+    assert dag_out.results["t1"]["total"] == 6
+    assert dag_out.results["t2"]["total_documents"] == 6
+    assert "tenant_id" not in dag_out.results["t2"]
+    report = asyncio.run(audit_dag_results(plan, dag_out, reg))
+    assert report.status == "ok"

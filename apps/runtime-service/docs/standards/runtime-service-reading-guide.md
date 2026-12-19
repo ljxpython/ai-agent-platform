@@ -1,7 +1,7 @@
 # Agent 开发案例与资料导航
 
 > 目的：让开发者知道先读什么、参考哪种案例、查哪个官方 API。
-> 2026-11-08 已核对下面的本地入口和主要案例源码。案例测试未在本轮重跑，链接存在不等于运行通过。
+> 2026-12-19 已核对下面的本地入口和主要案例源码（含 `enterprise_office_assistant` 样板）。案例测试以所属交付记录为准，链接存在不等于本轮全部重跑通过。
 
 ## 必读路径
 
@@ -22,13 +22,14 @@
 |---|---|---|---|
 | 普通工具 Agent | [reference_agent/agent.py](../../src/runtime_service/services/reference_agent/agent.py)、[tools.py](../../src/runtime_service/services/reference_agent/tools.py) | [reference 测试](../../tests/services/reference_agent/)、[schema 探测](../../tests/services/test_schema_introspection.py) | 受信身份、Context、模型解析、显式装配和只读工具；不要复制测试身份、演示模型 ID 或按早期说明缓存带运行身份的图 |
 | 固定流程/审批恢复 | [workflow_demo](../../src/runtime_service/services/demo/workflow_demo/)：先 schemas/workflow，再 agent | [Workflow 测试](../../tests/services/workflow_demo/test_agent.py) | State、节点、条件分支、最新消息、interrupt/resume 和已完成步骤不重复；本地内存恢复不等于真实 Worker 重启恢复 |
+| 高频客服/固定拓扑/多域协同（静态图样板） | [enterprise_office/workflow.py](../../src/runtime_service/services/enterprise_office/workflow.py)、[agent.py](../../src/runtime_service/services/enterprise_office/agent.py)、[router.py](../../src/runtime_service/services/enterprise_office/router.py) | [enterprise_office 测试](../../tests/services/enterprise_office/) | 模块级静态单次编译、`StaticRunDepsStore` 注入、`http_pool` 复用、L0/L1/L2 路由、按需 MCP 懒加载、Critic 校验与 `State` 幂等键；8 个模拟办公域工具只作场景样板，新业务按实际工具替换 |
 | Deep Agent 的最小机制 | [deep_agent_demo/agent.py](../../src/runtime_service/services/demo/deep_agent_demo/agent.py) | [R4 机制测试](../../tests/services/test_r4_capability_demos.py) | StateBackend、只读 Skill、受限 summarizer；fake 模型与测试配置不作为正式平台接入代码 |
 | MCP 单项机制 | [mcp_demo/loader.py](../../src/runtime_service/services/demo/mcp_demo/loader.py)、[agent.py](../../src/runtime_service/services/demo/mcp_demo/agent.py) | [R4 机制测试](../../tests/services/test_r4_capability_demos.py) | 本地 stdio 与受信 HTTP 绑定、工具允许列表/冲突；正式业务复用公共 loader，fake Server 不证明远端可用 |
 | Backend 单项机制 | [backend_demo/agent.py](../../src/runtime_service/services/demo/backend_demo/agent.py) | [R4 机制测试](../../tests/services/test_r4_capability_demos.py) | 本地 StateBackend 与非本地受信 Workspace 绑定两条路径；资源分支存在不等于真实 Worker/沙箱验收 |
 | 文件/工具/审批/子 Agent 的组合 | [Showcase agent.py](../../src/runtime_service/services/demo/showcase_demo/agent.py)、[backend.py](../../src/runtime_service/services/demo/showcase_demo/backend.py)、[subagents.py](../../src/runtime_service/services/demo/showcase_demo/subagents.py) | [Showcase 测试](../../tests/services/showcase_demo/) | 线程资源、角色权限、审批、真实工具与探测；按能力读取，不复制整个销售报表业务或全部工具 |
 | 复杂业务能力的现有接线 | [DearFlow agent.py](../../src/runtime_service/services/dearflow_agent/agent.py)、[服务目录](../../src/runtime_service/services/dearflow_agent/) | [DearFlow 测试](../../tests/services/dearflow_agent/) | 调研、技能、记忆等能力如何接入当前公共层；它是完整业务实现，不是所有新 Agent 的最小模板 |
 
-**案例限制：** reference 按运行事实构图；Workflow 保留本地 InMemorySaver；Deep/MCP/Backend 是机制案例，必须显式注入测试身份/模型，且未完整接入正式四图的全部公共能力。注册与本地测试不代表生产验收。具体入口和限制已在各案例 README 中说明。
+**案例限制：** reference 按运行事实构图；Workflow 保留本地 InMemorySaver；`enterprise_office` 的 8 域本地工具表属办公助手样板，新业务需替换真实后端工具与审批边界；Deep/MCP/Backend 是机制案例，必须显式注入测试身份/模型，且未完整接入正式四图的全部公共能力。注册与本地测试不代表生产验收。具体入口和限制已在各案例 README 中说明。
 
 当前注册层见 [graphs/](../../src/runtime_service/graphs/)；Showcase/DearFlow 的入口还包含调度/后台完成包装，不能把旧“只重导出”描述理解为所有图的当前实现。
 

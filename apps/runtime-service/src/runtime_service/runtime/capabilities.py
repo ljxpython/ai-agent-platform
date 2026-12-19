@@ -27,7 +27,12 @@ from runtime_service.services.eval_diagnosis.capabilities import (
 from runtime_service.services.platform_assistant.capabilities import (
     TOOL_NAMES as PLATFORM_ASSISTANT_TOOLS,
 )
-from runtime_service.tools.knowledge import KNOWLEDGE_GRAPH_TOOL, KNOWLEDGE_TOOL
+from runtime_service.tools.knowledge import (
+    KNOWLEDGE_GRAPH_TOOL,
+    KNOWLEDGE_LIST_DOCS_TOOL,
+    KNOWLEDGE_STATS_TOOL,
+    KNOWLEDGE_TOOL,
+)
 from runtime_service.workspace.artifact_refs import ARTIFACT_MIMES
 
 REFERENCE_TOOLS = ("read_reference", *PLAN_TOOL_NAMES)
@@ -126,7 +131,13 @@ def graph_tools(graph_id: str) -> tuple[str, ...]:
             *(
                 n
                 for n in configured_mcp_names()
-                if n in {KNOWLEDGE_TOOL, KNOWLEDGE_GRAPH_TOOL}
+                if n
+                in {
+                    KNOWLEDGE_TOOL,
+                    KNOWLEDGE_GRAPH_TOOL,
+                    KNOWLEDGE_LIST_DOCS_TOOL,
+                    KNOWLEDGE_STATS_TOOL,
+                }
             ),
         ),
     }[graph_id]

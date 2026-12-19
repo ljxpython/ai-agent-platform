@@ -58,17 +58,30 @@ from runtime_service.services.enterprise_office.router import (
     build_l0_routes,
     build_openai_embedder_from_env,
 )
-from runtime_service.services.enterprise_office.workflow import build_office_graph
+from runtime_service.services.enterprise_office.workflow import (
+    DEP_CONFIG_KEY,
+    build_office_graph,
+)
 from runtime_service.services.enterprise_office.working_memory import (
     OfficeAgentState,
     OfficeWorkingMemoryMiddleware,
 )
-from runtime_service.tools.knowledge import KNOWLEDGE_GRAPH_TOOL, KNOWLEDGE_TOOL
+from runtime_service.tools.knowledge import (
+    KNOWLEDGE_GRAPH_TOOL,
+    KNOWLEDGE_LIST_DOCS_TOOL,
+    KNOWLEDGE_STATS_TOOL,
+    KNOWLEDGE_TOOL,
+)
 from runtime_service.tools.mcp import load_mcp_tools
 
 GRAPH_ID = "enterprise_office_assistant"
 REQUIRED_MCP_SERVERS = ("knowledge",)
-READ_ONLY_KNOWLEDGE_TOOLS = (KNOWLEDGE_TOOL, KNOWLEDGE_GRAPH_TOOL)
+READ_ONLY_KNOWLEDGE_TOOLS = (
+    KNOWLEDGE_TOOL,
+    KNOWLEDGE_GRAPH_TOOL,
+    KNOWLEDGE_LIST_DOCS_TOOL,
+    KNOWLEDGE_STATS_TOOL,
+)
 
 DEFAULTS = AgentDefaults(
     model_id="deepseek:DeepSeek-V4-Flash",
@@ -137,18 +150,21 @@ async def get_agent(config: RunnableConfig) -> Pregel:
             if n in READ_ONLY_KNOWLEDGE_TOOLS
             and n not in facts.policy.denied_tool_names
         )
-        mcp_tools = []
-        if is_run_create and requested_mcp:
-            mcp_tools = await load_mcp_tools(
+
+        async def _lazy_load_mcp():
+            if not (is_run_create and requested_mcp):
+                return []
+            return await load_mcp_tools(
                 config,
                 facts.principal,
                 requested_mcp,
                 LOCAL_TOOL_NAMES,
                 target_servers=REQUIRED_MCP_SERVERS,
+                metadata_cache_ttl=120.0,
             )
 
         registry: DomainRegistry = build_office_domain_registry(
-            mcp_tools=mcp_tools,
+            mcp_loader=_lazy_load_mcp if (is_run_create and requested_mcp) else None,
             denied_tool_names=facts.policy.denied_tool_names,
         )
 
@@ -189,7 +205,7 @@ async def get_agent(config: RunnableConfig) -> Pregel:
             ),
             TimeoutWrapupMiddleware(budget, graph_key=GRAPH_ID),
             *build_loop_detection_middlewares(
-                [t.name for t in mcp_tools],
+                list(requested_mcp) if is_run_create else [],
                 observed_tools=observed_tools,
                 scope="primary",
                 graph_key=GRAPH_ID,
@@ -254,7 +270,9 @@ async def get_agent(config: RunnableConfig) -> Pregel:
 
         bound = dict(config)
         bound["configurable"] = {
-            key: value for key, value in configurable.items() if key != RUN_BUDGET_KEY
+            key: value
+            for key, value in configurable.items()
+            if key not in {RUN_BUDGET_KEY, DEP_CONFIG_KEY}
         }
         return with_langfuse_tracing(
             compiled,

@@ -191,6 +191,7 @@ class EnterpriseOfficeState(TypedDict):
     critic_report: NotRequired[dict[str, Any] | None]
     clarification_answer: NotRequired[str | None]
     hitl_outcomes: NotRequired[list[dict[str, Any]]]
+    executed_idempotency_keys: NotRequired[dict[str, dict[str, Any]]]
     direct_reply_text: NotRequired[str | None]
     run_started_at: NotRequired[str | None]
     run_started_epoch: NotRequired[float | None]

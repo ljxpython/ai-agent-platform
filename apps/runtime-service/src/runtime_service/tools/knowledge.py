@@ -11,11 +11,15 @@ from runtime_service.runtime.mcp_config import knowledge_sources_version
 
 KNOWLEDGE_TOOL = "mcp_query_project_knowledge"
 KNOWLEDGE_GRAPH_TOOL = "mcp_query_knowledge_graph"
+KNOWLEDGE_LIST_DOCS_TOOL = "mcp_list_project_knowledge_documents"
+KNOWLEDGE_DOCUMENT_STATUS_TOOL = "mcp_get_project_knowledge_document_status"
+KNOWLEDGE_STATS_TOOL = "mcp_get_project_knowledge_stats"
 KNOWLEDGE_MCP_TOOLS = (
     KNOWLEDGE_TOOL,
     KNOWLEDGE_GRAPH_TOOL,
-    "mcp_list_project_knowledge_documents",
-    "mcp_get_project_knowledge_document_status",
+    KNOWLEDGE_LIST_DOCS_TOOL,
+    KNOWLEDGE_DOCUMENT_STATUS_TOOL,
+    KNOWLEDGE_STATS_TOOL,
     "mcp_submit_project_knowledge_document",
     "mcp_get_project_knowledge_ingest_job",
 )

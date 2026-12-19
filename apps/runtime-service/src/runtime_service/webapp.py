@@ -75,6 +75,9 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     if sandbox_target() == "remote":
         NodeConnection.load()
     initialize_langfuse()
+    from runtime_service.observability.mlflow_tracer import initialize_mlflow
+
+    initialize_mlflow()
     try:
         async with (
             acl_client_lifespan(),
@@ -93,6 +96,9 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         from runtime_service.workspace.node_client import close_clients
 
         await asyncio.to_thread(close_clients)
+        from runtime_service.runtime.http_pool import close_shared_async_clients
+
+        await close_shared_async_clients()
         close_langfuse(timeout_seconds=5.0)
 
 

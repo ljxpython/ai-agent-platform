@@ -52,6 +52,7 @@ _REDUNDANT_TAG_FIELDS = frozenset(
 _ASYNC_FLUSH_JOIN_TIMEOUT_SECONDS = 1.5
 _mlflow_initialized = False
 _mlflow_lock = threading.Lock()
+_active_project_experiment: tuple[str, str, str | None] | None = None
 _diagnostic_lock = threading.Lock()
 _active_root_spans: OrderedDict[str, Any] = OrderedDict()
 _pending_span_events: OrderedDict[str, list[tuple[str, dict[str, Any]]]] = OrderedDict()
@@ -109,6 +110,13 @@ def initialize_mlflow(*, env: Mapping[str, str] | None = None) -> bool:
                     "runtime_mlflow_set_experiment_failed",
                     extra={"experiment_name": experiment_name, "error": str(exp_err)},
                 )
+            # 预热 LangChain tracer 模块，避免首条用户请求在启动阶段阻塞数秒导入 MLflow
+            try:
+                from mlflow.langchain.langchain_tracer import (
+                    MlflowLangchainTracer,  # noqa: F401
+                )
+            except Exception:
+                pass
             _mlflow_initialized = True
             logger.info(
                 "runtime_mlflow_tracing_initialized",
@@ -300,18 +308,37 @@ class MLflowFailSoftCallback(BaseCallbackHandler):
         self.run_inline = True
 
         try:
+            global _active_project_experiment
             import mlflow
+            import mlflow.tracking.fluent as _mlflow_fluent
 
             project_id = str(self._metadata.get("project_id") or "").strip()
             if project_id:
                 exp_name = f"project-{project_id}"
-                try:
-                    mlflow.set_experiment(exp_name)
-                except Exception as exp_err:
-                    logger.warning(
-                        "runtime_mlflow_set_project_experiment_failed",
-                        extra={"experiment": exp_name, "error": str(exp_err)},
-                    )
+                tracking_uri = str(mlflow.get_tracking_uri() or "")
+                current_active_id = getattr(
+                    _mlflow_fluent, "_active_experiment_id", None
+                )
+                cached = _active_project_experiment
+                if not (
+                    cached is not None
+                    and cached[0] == tracking_uri
+                    and cached[1] == exp_name
+                    and (cached[2] is None or cached[2] == current_active_id)
+                ):
+                    try:
+                        exp = mlflow.set_experiment(exp_name)
+                        exp_id = getattr(exp, "experiment_id", None)
+                        _active_project_experiment = (
+                            tracking_uri,
+                            exp_name,
+                            exp_id if isinstance(exp_id, str) else None,
+                        )
+                    except Exception as exp_err:
+                        logger.warning(
+                            "runtime_mlflow_set_project_experiment_failed",
+                            extra={"experiment": exp_name, "error": str(exp_err)},
+                        )
 
             from mlflow.langchain.langchain_tracer import MlflowLangchainTracer
 

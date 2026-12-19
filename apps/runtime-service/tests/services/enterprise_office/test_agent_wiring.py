@@ -37,7 +37,12 @@ from runtime_service.services.enterprise_office.working_memory import (
     OfficeWorkingMemoryMiddleware,
 )
 from runtime_service.tools import mcp
-from runtime_service.tools.knowledge import KNOWLEDGE_GRAPH_TOOL, KNOWLEDGE_TOOL
+from runtime_service.tools.knowledge import (
+    KNOWLEDGE_GRAPH_TOOL,
+    KNOWLEDGE_LIST_DOCS_TOOL,
+    KNOWLEDGE_STATS_TOOL,
+    KNOWLEDGE_TOOL,
+)
 
 
 def _signed_config(monkeypatch, *, project_id: str = "proj-office", context=None):
@@ -154,6 +159,8 @@ def test_authorized_wiring_mounts_knowledge_mcp_and_read_only_cache(
                     "allowed_tools": [
                         KNOWLEDGE_TOOL,
                         KNOWLEDGE_GRAPH_TOOL,
+                        KNOWLEDGE_LIST_DOCS_TOOL,
+                        KNOWLEDGE_STATS_TOOL,
                         "mcp_submit_project_knowledge_document",
                     ],
                 }
@@ -195,7 +202,53 @@ def test_authorized_wiring_mounts_knowledge_mcp_and_read_only_cache(
     }
     mock_graph.metadata = {"readOnlyHint": True}
 
-    client = SimpleNamespace(get_tools=AsyncMock(return_value=[mock_kb, mock_graph]))
+    @tool(KNOWLEDGE_LIST_DOCS_TOOL)
+    async def mock_list_docs(limit: int = 20) -> dict:
+        """Mock LightRAG document list."""
+        return {
+            "status": "ok",
+            "total": 2,
+            "documents": [
+                {"document_id": "kd_1", "filename": "01_制度.md", "status": "ready"},
+                {
+                    "document_id": "kd_2",
+                    "filename": "02_变更规范.md",
+                    "status": "ready",
+                },
+            ],
+        }
+
+    mock_list_docs.args_schema = {
+        "type": "object",
+        "properties": {"limit": {"type": "integer"}},
+    }
+    mock_list_docs.metadata = {"readOnlyHint": True}
+
+    @tool(KNOWLEDGE_STATS_TOOL)
+    async def mock_stats() -> dict:
+        """Mock LightRAG stats."""
+        return {
+            "status": "ok",
+            "tenant_id": "__default",
+            "project_id": "proj-office",
+            "project_name": "测试项目",
+            "active_version": "rev_7",
+            "total_documents": 6,
+            "total_entities": 294,
+            "total_relations": 336,
+            "total_chunks": 36,
+            "storage_bytes": 102400,
+        }
+
+    mock_stats.args_schema = {"type": "object", "properties": {}}
+    mock_stats.metadata = {"readOnlyHint": True}
+
+    mcp.clear_mcp_metadata_cache()
+    client = SimpleNamespace(
+        get_tools=AsyncMock(
+            return_value=[mock_kb, mock_graph, mock_list_docs, mock_stats]
+        )
+    )
     monkeypatch.setattr(mcp, "MultiServerMCPClient", lambda *a, **kw: client)
 
     fake_model = BindableFakeMessagesChatModel(responses=[AIMessage(content="ok")])
@@ -246,11 +299,43 @@ def test_authorized_wiring_mounts_knowledge_mcp_and_read_only_cache(
     }
     compiled = asyncio.run(enterprise_office_assistant.get_agent(cfg_with_binding))
     assert isinstance(compiled, Pregel)
+    # Optimization A: startup wiring does not block on remote MCP handshake
+    assert client.get_tools.await_count == 0
     registry = captured["registry"]
     assert registry.has_tool("knowledge", KNOWLEDGE_TOOL)
     assert registry.has_tool("knowledge", KNOWLEDGE_GRAPH_TOOL)
+    assert registry.has_tool("knowledge", KNOWLEDGE_LIST_DOCS_TOOL)
+    assert registry.has_tool("knowledge", KNOWLEDGE_STATS_TOOL)
     assert not registry.has_tool("knowledge", "mcp_submit_project_knowledge_document")
     assert captured["tools"] == []
+
+    # Static StateGraph compile verification: compiled graph shares pre-built PregelNode instances
+    from runtime_service.services.enterprise_office.workflow import STATIC_OFFICE_GRAPH
+
+    assert compiled.builder is STATIC_OFFICE_GRAPH.builder
+    assert compiled.nodes["prepare"] is STATIC_OFFICE_GRAPH.nodes["prepare"]
+
+    # Lazy resolution triggers exactly once when knowledge tool actually runs
+    kb_res = asyncio.run(
+        registry.get_tool(KNOWLEDGE_TOOL).handler({"query": "报销"}, {})
+    )
+    assert kb_res["status"] == "no_hit"
+    assert client.get_tools.await_count == 1
+    graph_res = asyncio.run(
+        registry.get_tool(KNOWLEDGE_GRAPH_TOOL).handler(
+            {"entity_name": "PRJ-Q4-PAY"}, {}
+        )
+    )
+    assert graph_res["status"] == "no_hit"
+    docs_res = asyncio.run(
+        registry.get_tool(KNOWLEDGE_LIST_DOCS_TOOL).handler({"limit": 50}, {})
+    )
+    assert docs_res["status"] == "ok" and docs_res["total"] == 2
+    assert len(docs_res["documents"]) == 2
+    stats_res = asyncio.run(registry.get_tool(KNOWLEDGE_STATS_TOOL).handler({}, {}))
+    assert stats_res["status"] == "ok" and stats_res["total_documents"] == 6
+    assert "tenant_id" not in stats_res and "project_id" not in stats_res
+    assert client.get_tools.await_count == 1
 
     cache_mws = [
         m for m in captured["middleware"] if isinstance(m, ReadOnlyToolCacheMiddleware)
@@ -258,5 +343,6 @@ def test_authorized_wiring_mounts_knowledge_mcp_and_read_only_cache(
     assert len(cache_mws) == 1
     cached = cache_mws[0].allowed_tools
     assert KNOWLEDGE_TOOL in cached and KNOWLEDGE_GRAPH_TOOL in cached
+    assert KNOWLEDGE_LIST_DOCS_TOOL in cached and KNOWLEDGE_STATS_TOOL in cached
     assert set(OFFICE_READ_TOOLS) <= set(cached)
     assert not (set(OFFICE_WRITE_TOOLS) & set(cached))

@@ -4,7 +4,9 @@
 
 ## [Unreleased]
 
-- 新增正式生产样板智能体「企业智能办公助手」（`enterprise_office_assistant`，本地全栈与浏览器联调已验证，未部署生产）：支持在工作台选用该智能体承接单域直查与跨部门复杂办公协同任务，内置重名候选澄清卡、空制度依据防幻觉拦截、跨系统进度/会议口径冲突告警及原生逐项人工审批/改参机制，并全面对接平台项目知识图谱检索（`mcp_query_project_knowledge` / `mcp_query_knowledge_graph`）与运行中排队消息。
+- 优化 Runtime 全平台模型与配置请求的跨机连接开销（本地验证完成，未部署生产）：新增多租户安全隔离的全局异步 HTTP 连接池（`runtime/http_pool.py`），按事件循环与目标 Origin 安全复用 Keep-Alive 连接并物理禁用跨请求 Cookie 与共享密钥头，自动覆盖 `fetch_model_bundle`、全部 8 个正式图的 LLM 推理客户端构建及办公助手 L0 语义嵌入请求；同步沉淀静态编译 `StateGraph` 通用运行期依赖注册表（`StaticRunDepsStore`）与开发规范更新。
+
+- 新增正式生产样板智能体「企业智能办公助手」（`enterprise_office_assistant`，本地全栈与浏览器联调已验证，未部署生产）：支持在工作台选用该智能体承接单域直查与跨部门复杂办公协同任务，内置重名候选澄清卡、空制度依据防幻觉拦截、跨系统进度/会议口径冲突告警及原生逐项人工审批/改参机制，并全面对接平台项目知识图谱检索（`mcp_query_project_knowledge` / `mcp_query_knowledge_graph`）与运行中排队消息；同步完成 L0 锚点进程级缓存、Trajectory 真实执行耗时埋点、内核 `StateGraph` 单次静态编译、按需 MCP 懒加载与作用域短 TTL MCP 契约缓存优化。
 
 - 完成企业级 Agent 运行时护栏、工具缓存与定时巡检成本门禁升级（本地与远端沙箱联调已验证，待发布）：`runtime-service` 补齐自定义工具与换参连续报错循环检测、工具分级超时保护（180s/300s）、进程内模型熔断器、主助手长会话工作记忆、结构化输出自愈（`case_auditor`）、512 KB 状态体积预警及 60s 租户隔离只读工具缓存；`eval-runner`、`platform-api` 与定时巡检配置弹窗（`PatrolScheduleModal`）新增单题均摊 Agent 成本上限与相对成本飙升退化告警。
 

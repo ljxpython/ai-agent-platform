@@ -45,6 +45,7 @@
 | [03-mock-store-and-core-domains.md](03-mock-store-and-core-domains.md) | 线程隔离 Mock SQLite 引擎 + 6 份复杂企业制度套件 + 6 大核心联动域（`hr_admin` / `knowledge`(LightRAG MCP) / `meeting` / `project` / `approval` / `email`） | 已完成（done · 4/4） | Phase 1 核心，依赖专题 01/02；已通过 `72 passed` 定向回归 |
 | [04-domain-extension-document-and-data.md](04-domain-extension-document-and-data.md) | Phase 2 横向扩展剩余 2 域（`document` / `data`），验证零改调度内核的扩展性 | 已完成（done · 2/2） | 依赖专题 03 闭环；已通过 `77 passed` 全 8 域协同回归 |
 | [05-final-acceptance-and-rollout.md](05-final-acceptance-and-rollout.md) | Phase 3 `LightRAG` 侧修复清单对照、本地轻量 Embedding 部署、6 份制度上传与三服务真机联调 Final 验收 | 已完成（done · 本地全栈范围，1/1） | 依赖专题 01–04 全部完成及 LightRAG 网关发版 |
+| [06-static-graph-and-mcp-optimization.md](06-static-graph-and-mcp-optimization.md) | 内核 `StateGraph` 单次静态编译、幂等键状态化、优化 A（MCP 懒加载）与优化 B（`tools/mcp.py` 短 TTL 契约缓存） | 已完成（done · 本地范围，5/5） | 承接基线 `8b1f814c`，聚焦 `runtime-service` 启动与握手延迟治理 |
 | [manual-acceptance.md](manual-acceptance.md) | 本次全部开发资产清单、7 组真实对话验收 Case、操作步骤与逐项预期勾选表 | 验收手册（供人工逐条验收） | 汇总专题 01–05，可直接对照浏览器端实测 |
 
 > 注：早期单篇模板草稿 [plan.md](plan.md)、[tasks.md](tasks.md)、[verification.md](verification.md) 已标注废弃并迁移至上述 `01`–`05` 专题，后续不再维护两套进度。

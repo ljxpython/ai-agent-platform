@@ -13,7 +13,7 @@
 
 | 层级 | 路径 | 放什么 | 谁负责维护 |
 |---|---|---|---|
-| **公共运行时契约层** | `src/runtime_service/runtime/` | 请求上下文、Auth、Model 解析、`modes.py`、`capabilities.py`、`sandbox_profiles.py`、`run_budget.py`、`pii.py` | Runtime 底座 |
+| **公共运行时契约层** | `src/runtime_service/runtime/` | 请求上下文、Auth、Model 解析、`http_pool.py`、`static_deps.py`、`modes.py`、`capabilities.py`、`sandbox_profiles.py`、`run_budget.py`、`pii.py` | Runtime 底座 |
 | **公共中间件层** | `src/runtime_service/middlewares/` | 跨 2 个及以上图复用的横切护栏、缓存、上下文压缩与 `presets.py` 装配切片 | Runtime 底座 |
 | **公共工具/工作区/观测** | `src/runtime_service/{tools,workspace,sandbox_node,observability}/` | 只读公共工具、沙箱执行端、启动审计与体积/用量观测 | Runtime 底座 |
 | **业务服务私有层** | `src/runtime_service/services/<agent_name>/` | 单图专用的 `agent.py`、Prompts、Schemas、私有 Tools、私有中间件（如 `dearflow_agent/working_memory.py`） | 各 Agent 负责人 |
@@ -181,6 +181,8 @@ middleware = [
 | `runtime/modes.py` | 统一定义 `MODES`（`flash`、`standard`、`pro`、`ultra`）、`resolve_mode()` 与 `apply_reasoning()`（当前针对 `deepseek-v4` 家族显式控制 `thinking`/`reasoning_effort`，未知模型家族安全透传默认参数） |
 | `runtime/capabilities.py` | 聚合声明各注册图工具目录 `graph_tools()`/`tool_catalog()` 与对外能力声明 `graph_capabilities()`；新图接入时必须在此对齐声明 |
 | `runtime/sandbox_profiles.py` | 声明各图的沙箱镜像、保护标志与技能包路径 `SandboxGraphProfile` 与 `sandbox_graph_profile(graph_id)`，供 `workspace/` 与 `sandbox_node/` 统一读取，不再硬编码 `"dearflow_agent"` |
+| `runtime/http_pool.py` | **多租户安全隔离的全局异步 HTTP 连接池**：按 `(event_loop, scheme, netloc, trust_env, verify)` 弱引用分桶复用（`keepalive_expiry=45s`），内置 `_StatelessCookies` 物理禁用跨请求 Cookie、不存任何全局 `Authorization` 头；`fetch_model_bundle`、`build_model`（`ChatOpenAIWithReasoning` / `ChatDeepSeek` 覆盖全部正式图）及 L0 Embedder 已自动接入，并在 `webapp.py` shutdown 时清理当前 loop 连接 |
+| `runtime/static_deps.py` | **静态图运行期依赖注入表 `StaticRunDepsStore`**：线程安全 + 有界 LRU（512）+ TTL（3600s），供模块级单次编译的 `StateGraph` 通过短随机 Key 递送不可序列化的模型/工具注册表等活体对象，缺失或过期时 fail-closed 抛 `RuntimeAuthError("runtime.graph.probe_only")` |
 
 ### 4.2 服务启动安全基线审计：`startup.py`
 

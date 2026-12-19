@@ -390,3 +390,115 @@ def test_knowledge_graph_tool_clamps_args_bounds_payload_and_requires_gateway(
     }
     with pytest.raises(RuntimeResolutionError):
         asyncio.run(mcp.load_mcp_tools(cfg, principal, (KNOWLEDGE_GRAPH_TOOL,), ()))
+
+
+def test_mcp_metadata_cache_isolates_scope_uses_fresh_jwt_and_self_evicts(
+    monkeypatch,
+):
+    from langchain_core.tools import tool
+
+    mcp.clear_mcp_metadata_cache()
+    monkeypatch.setenv("RUNTIME_MCP_CONNECTIONS_JSON", "{}")
+    monkeypatch.setenv("RUNTIME_KNOWLEDGE_MCP_GATEWAY_URL", "http://127.0.0.1:8001")
+
+    @tool(KNOWLEDGE_TOOL, response_format="content_and_artifact")
+    async def stub_kb(query: str, top_k: int = 8, mode: str = "mix") -> tuple:
+        """Query KB."""
+        return '{"status":"ok","sources":[]}', {
+            "structured_content": {"status": "ok", "sources": []}
+        }
+
+    stub_kb.args_schema = {
+        "type": "object",
+        "required": ["query"],
+        "properties": {
+            "query": {"type": "string"},
+            "top_k": {"type": "integer"},
+            "mode": {"type": "string"},
+        },
+    }
+    stub_kb.metadata = {"readOnlyHint": True}
+
+    discovery_calls = 0
+
+    class _FakeClient:
+        def __init__(self, connections, **_kwargs) -> None:
+            self.connections = connections
+
+        async def get_tools(self, *, server_name=None):
+            nonlocal discovery_calls
+            discovery_calls += 1
+            return [stub_kb]
+
+    monkeypatch.setattr(mcp, "MultiServerMCPClient", _FakeClient)
+
+    def _cfg_for(proj: str, token: str):
+        p = RuntimePrincipal("u", "t", proj, "developer", ("runtime.tool.read",))
+        meta = thread_resource_metadata(
+            kind="mcp",
+            provider="mcp_http",
+            resource_id=f"knowledge_{proj}",
+            principal=p,
+            thread_id="thread-1",
+        )
+        meta["runtime_resource_bindings"]["mcp"]["auth_token"] = token
+        return p, {
+            "configurable": {"thread_id": "thread-1"},
+            "metadata": {"__graphharbor_thread_metadata": meta},
+        }
+
+    p_a, cfg_a1 = _cfg_for("proj_a", "jwt-token-1")
+    tools_a1 = asyncio.run(
+        mcp.load_mcp_tools(cfg_a1, p_a, (KNOWLEDGE_TOOL,), (), metadata_cache_ttl=120.0)
+    )
+    assert len(tools_a1) == 1 and discovery_calls == 1
+
+    # Same tenant/project + different fresh JWT -> cache hit, 0 extra discovery calls
+    _, cfg_a2 = _cfg_for("proj_a", "jwt-token-2")
+    captured_headers: list[dict[str, str]] = []
+    from mcp.types import Tool as _MCPTool
+
+    def _spy_convert(session, mcp_tool, *, connection=None, **kwargs):
+        captured_headers.append(dict((connection or {}).get("headers") or {}))
+        return stub_kb
+
+    monkeypatch.setattr(mcp, "convert_mcp_tool_to_langchain_tool", _spy_convert)
+    tools_a2 = asyncio.run(
+        mcp.load_mcp_tools(cfg_a2, p_a, (KNOWLEDGE_TOOL,), (), metadata_cache_ttl=120.0)
+    )
+    assert len(tools_a2) == 1 and discovery_calls == 1
+    assert captured_headers[-1]["Authorization"] == "Bearer jwt-token-2"
+
+    # Different project_id -> must miss cache and re-discover
+    p_b, cfg_b = _cfg_for("proj_b", "jwt-token-b")
+    tools_b = asyncio.run(
+        mcp.load_mcp_tools(cfg_b, p_b, (KNOWLEDGE_TOOL,), (), metadata_cache_ttl=120.0)
+    )
+    assert len(tools_b) == 1 and discovery_calls == 2
+
+    # Self-healing evictor clears stale entry on transport/unknown-tool error
+    evictor = mcp._make_cache_evictor(
+        (
+            "knowledge",
+            "http://127.0.0.1:8001/mcp",
+            "t",
+            "proj_b",
+            (KNOWLEDGE_TOOL,),
+            1,
+            False,
+        )
+    )
+    assert len(mcp._MCP_METADATA_CACHE) == 2
+    with pytest.raises(RuntimeError):
+        asyncio.run(
+            evictor(
+                MCPToolCallRequest(
+                    name=KNOWLEDGE_TOOL, args={}, server_name="knowledge"
+                ),
+                AsyncMock(side_effect=RuntimeError("boom")),
+            )
+        )
+    assert len(mcp._MCP_METADATA_CACHE) == 1
+
+    mcp.clear_mcp_metadata_cache()
+    assert _MCPTool is not None
