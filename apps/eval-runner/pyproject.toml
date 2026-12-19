@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "eval-runner"
-version = "0.1.0"
+version = "0.7.0"
 description = "Concurrent evaluation runner, SSE TTFT probe, L1/DeepEval scorer, and CI gate CLI for ai-agent-platform."
 requires-python = ">=3.13"
 dependencies = [

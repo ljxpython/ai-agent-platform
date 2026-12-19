@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-19
+
+### Changed
+
+- 重构中英文 README（`README.md` / `README.en.md`），简化系统模块命名、补充四步二次开发指南与环境版本对齐（Python 3.13+ / Node 20.17+），并统一四个子应用包元数据与版本至 `0.7.0`。
+
+### Added
+
 - 增强企业级智能体运行时双形态容灾与开发规范（本地验证完成，未部署生产）：新增 `runtime/model_caller.py:ResilientModelCaller` 与中间件共享滑窗熔断、有界重试、Fallback 及 PII 出站脱敏；`enterprise_office_assistant` 全节点切入统一容灾保护并落地主图实体工作记忆、长会话无磁盘滚动摘要与 KV Cache 静态前缀注入；全面升级 `apps/runtime-service/docs/standards/` 涵盖选型决策、Harness 双形态装配、5 层缓存边界与三档代码目录范式。
 
 - 优化 Runtime 全平台模型与配置请求的跨机连接开销（本地验证完成，未部署生产）：新增多租户安全隔离的全局异步 HTTP 连接池（`runtime/http_pool.py`），按事件循环与目标 Origin 安全复用 Keep-Alive 连接并物理禁用跨请求 Cookie 与共享密钥头，自动覆盖 `fetch_model_bundle`、全部 8 个正式图的 LLM 推理客户端构建及办公助手 L0 语义嵌入请求；同步沉淀静态编译 `StateGraph` 通用运行期依赖注册表（`StaticRunDepsStore`）与开发规范更新。

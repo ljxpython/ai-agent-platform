@@ -1,7 +1,7 @@
 [project]
-name = "langgraph-open-teach"
-version = "0.1.2"
-description = "Add your description here"
+name = "runtime-service"
+version = "0.7.0"
+description = "LangGraph agent runtime service for ai-agent-platform."
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [

@@ -9,7 +9,7 @@
   <img src="https://img.shields.io/badge/GraphHarbor-State%20Persistence-F59E0B" alt="GraphHarbor" />
   <img src="https://img.shields.io/badge/FastAPI-Platform%20API-009688" alt="FastAPI" />
   <img src="https://img.shields.io/badge/Vue-3%20Console-42B883" alt="Vue 3 Console" />
-  <img src="https://img.shields.io/badge/EvalRunner-Independent%20Evaluation-8B5CF6" alt="EvalRunner" />
+  <img src="https://img.shields.io/badge/EvalRunner-Eval%20Studio-8B5CF6" alt="EvalRunner" />
   <img src="https://img.shields.io/badge/MCP-Tool%20Extension-7C3AED" alt="MCP Tool Extension" />
   <img src="https://img.shields.io/badge/Skills-Agent%20Skills-0F766E" alt="Skills" />
   <img src="https://img.shields.io/badge/Memory-Memory%20Loop-2563EB" alt="Memory" />
@@ -24,6 +24,7 @@
   <a href="#system-overview">System Overview</a> ·
   <a href="#demo-video">🎬 Demo Video</a> ·
   <a href="#architecture-diagrams">Architecture Diagrams</a> ·
+  <a href="#production-resilience">Engineering Resilience</a> ·
   <a href="#agent-ecosystem">Built-in Agents</a> ·
   <a href="#secondary-development">Secondary Development</a> ·
   <a href="#quick-start">Quick Start</a> ·
@@ -36,37 +37,37 @@
 
 ## What Problem Does This Project Solve?
 
-Many agent projects stop at the "toy demo" stage: platform governance, runtime execution, persistent storage, and frontend interactions are tightly coupled into a single monolith. When moving to production, teams immediately face authorization gaps, state loss, model lock-in, and fragile extensions.
+Many agent projects stall at the demo stage: auth, business logic, model calls, state storage, and frontend code are all mixed together. Once in real production, teams hit missing permissions, context window blowups on long tasks, infinite tool loops, lost state, and runaway API bills.
 
-This project delivers an **enterprise-ready engineering foundation built for secondary development**:
+This project provides a **foundation you can fork and adapt to build a private enterprise AI Agent platform**. Rather than adding abstractions for their own sake, the architecture answers those production issues directly (see [Knowledge Base](docs/knowledge/README.md) for the full design notes):
 
-- **Decoupled Platform Governance & Agent Runtime**: The platform layer manages authentication, multi-tenant/project isolation, audit trails, and model catalog routing; the runtime layer focuses purely on graph orchestration, tool execution, and state persistence.
-- **Mainstream Open-Source Ecosystem**: Built natively on `LangGraph / LangChain`, deeply incorporating design principles from `open-swe`, `deepagents`, and `deer-flow`.
-- **Standardized Secondary Development Scaffold**: Explicit extension points (custom Agent graphs, custom Tools, MCP services, Skills) allow teams to clone this repo as a production scaffold and assemble custom business agents in minutes.
+- **Keep probabilistic models inside deterministic guardrails**: Not every workflow needs a multi-agent loop. Simple flows use fixed graphs; complex tasks use state-machine loops. Hard limits—budgets, tool call caps, loop detection, and human approval for write actions—are enforced in code, not left to prompts.
+- **Separate platform governance from agent execution**: `platform-api` handles auth, multi-tenant isolation, model catalogs, billing, and audits. `runtime-service` handles graph orchestration, tool execution, and state persistence. They communicate over short-lived (60s) Delegation JWTs without sharing credentials.
+- **Build resilience into the runtime**: Oversized tool outputs spill to disk, repeated tool errors trip circuit breakers, exhausted budgets trigger a soft wrap-up instead of a crash, and code execution stays inside isolated sandboxes.
+- **Use mainstream open-source building blocks**: Built on `LangGraph / LangChain` with patterns adapted from `open-swe`, `deepagents`, and `deer-flow`. Clear extension points (graphs, tools, MCP servers, skills) let teams plug in domain logic quickly.
 
 <a id="system-overview"></a>
 
 ## System Overview
 
-The platform is structured across six core pillars:
+The system is split into six core modules:
 
-| Service / System | Directory | Responsibilities | Core Stack |
+| Module | Directory | Responsibilities | Core Stack |
 |---|---|---|---|
-| **Platform API** | `apps/platform-api` | **Control Plane**: Auth, RBAC, project isolation, audit logs, model catalog, PII sanitizer, AI Gateway Budgets & circuit breaker, Token read models, 60s delegation proxy | FastAPI + SQLAlchemy + PostgreSQL |
-| **Platform Web** | `apps/platform-web` | **Console UI**: Workspace overview, fluid agent chat stream, sandbox workspace, Canvas graph studio, diagnostic drawer, AI Gateway dashboard & Budgets, independent evaluation center | Vue 3 + Vite + Tailwind CSS + Pinia + ECharts |
-| **Runtime Service** | `apps/runtime-service` | **Agent Runtime**: LangGraph graph registry, tool & MCP binding, session dispatch, six resilience middlewares, dual eval experts (copilot & diagnosis), KV cache prefix hardening, SSE keep-alive stream | Python 3.11+ + LangGraph + GraphHarbor + Redis |
-| **Eval Runner** | `apps/eval-runner` | **Evaluation Execution Engine**: DeepEval platform gateway judge, multi-turn simulation, white-box runtime & tool signal evidence pipeline, timezone-aware Cron patrol, regression gates | Python 3.11+ + DeepEval + Cron + FastAPI |
-| **Native Knowledge Studio** | Cross-service native | **Native Knowledge Studio**: Multimodal doc parsing, Canvas 2.0 force-directed graph, zero-tunnel Scoped HMAC auth, read-only search MCP | LightRAG + Canvas 2.0 + PostgreSQL |
-| **Unified Observability** | `deploy/observability` + Fullstack | **Observability Center**: W3C traceparent distributed tracing, native MLflow tracing, Loki TSDB log drill-down, Prometheus + Grafana Kiosk dashboards | MLflow + Langfuse + Loki + Prometheus + Grafana + ECharts |
-| **Independent Evaluation Studio** | Fullstack native | **Native Independent Evaluation Studio**: Three-tier suite panorama, testcase table & run arena, multi-agent battle (dearflow/showcase/reference/workflow), white-box timeline, Head-to-Head PK, L2 anti-bias (Position Swap), L3 few-shot review loop, session-to-case v3 | eval-runner + Platform API + Platform Web + ECharts |
+| **Control Plane (`Platform API`)** | `apps/platform-api` | Auth, dual-tier RBAC, project isolation, audit logs, model catalog, PII redaction, AI Gateway budgets, and 60s delegation proxy | FastAPI + SQLAlchemy + PostgreSQL |
+| **Console UI (`Platform Web`)** | `apps/platform-web` | Workspace overview, streaming chat, sandbox file/terminal UI, knowledge graph, diagnostics drawer, gateway dashboard, and eval UI | Vue 3 + Vite + Tailwind CSS + Pinia + ECharts |
+| **Execution Engine (`Runtime Service`)** | `apps/runtime-service` | LangGraph graph registry, tool & MCP binding, resilience middlewares, checkpoint recovery, and SSE keep-alive streaming | Python 3.13+ + LangGraph + GraphHarbor + Redis |
+| **Eval Center (`Eval Studio & Runner`)** | `apps/eval-runner` + Fullstack | Test suite management, multi-graph concurrent runs, Head-to-Head PK, rule & LLM judges (DeepEval), scheduled patrols, and session-to-case export | Python 3.13+ + DeepEval + Cron + Platform API/Web |
+| **Knowledge Base (`Knowledge Studio`)** | Cross-service | Document parsing, Canvas force-directed knowledge graph, zero-tunnel Scoped HMAC auth, and read-only search MCP | LightRAG + Canvas 2.0 + PostgreSQL |
+| **Observability (`Observability`)** | `deploy/observability` + Fullstack | W3C `traceparent` propagation, MLflow / Langfuse tracing, Loki log drill-down, and Prometheus + Grafana dashboards | MLflow + Langfuse + Loki + Prometheus + Grafana |
 
 ---
 
 <a id="demo-video"></a>
 
-## 🎬 End-to-End Walkthrough & Capabilities Demo Video (1080P · Bilingual Audio)
+## 🎬 Walkthrough & Demo Video (1080P · Bilingual)
 
-To demonstrate the platform's production capability, architectural depth, and interactive frontend experience, we produced a 1080P 60FPS walkthrough video available in both **English** and **Chinese**. The video showcases **long-horizon task execution (DeepEval architecture survey), real-time Markdown report rendering, isolated cloud sandbox workspace (file tree, interactive terminal session, streaming zip download), 20+ enterprise Agent Skills, task artifact archive with SHA256 checksums, Graph Studio 2.0 knowledge graph, and Token cost governance**:
+This 03:26 walkthrough shows long-horizon task execution (DeepEval architecture survey), Markdown report rendering, the isolated sandbox workspace (file tree, interactive terminal, zip download), built-in Skills, Knowledge Studio, and Token cost tracking:
 
 <p align="center">
   <a href="https://youtu.be/alkXoXM7b5Y" target="_blank" rel="noopener noreferrer">
@@ -113,6 +114,43 @@ To demonstrate the platform's production capability, architectural depth, and in
 
 ---
 
+### 4. High-Availability K8s Architecture
+
+> 🔗 **Interactive View:** [👉 Open Fullscreen K8s Architecture Diagram (HTML)](docs/diagrams/arch-high-concurrency-k8s.html)
+
+![High-Availability K8s Architecture](docs/assets/arch-high-concurrency-k8s.png)
+
+- **Layered Scaling & Graceful Drain**: `Platform API` scales on `active_sse_connections`; `Runtime` scales on `in_flight_runs` and queue depth with a 240s graceful shutdown; sandboxes run on dedicated nodes via `Taint / NodeAffinity`.
+- **Distributed Rate Limiting**: Redis tracks per-tenant concurrency, upstream TPM/RPM token buckets, cross-pod circuit breakers, and short-TTL read-only tool caches; full sandboxes shed load with HTTP 429.
+- **Further Reading**: [High-Concurrency Theory](docs/knowledge/high-concurrency-agent-deployment-theory.md) · [Project Practice](docs/knowledge/high-concurrency-agent-deployment-practice.md) · [Architecture Decision](docs/decisions/20261218-high-concurrency-k8s-deployment-architecture.md)
+
+---
+
+<a id="production-resilience"></a>
+
+## Engineering Resilience & Guardrails
+
+Long-running tasks, code analysis, and deep research often fail from context overflow, infinite loops, runaway costs, or dropped streams. The platform handles these at the runtime and gateway layers (full details in [Knowledge Base](docs/knowledge/README.md)):
+
+### 1. Context & Memory Protection
+- **Spill-to-Disk & Head/Tail Truncation**: Large tool outputs (such as repo-wide searches) are written to disk with only a summary and file path kept in context. File reads and shell outputs keep the first and last 50 lines by default.
+- **Ephemeral Tool Output Pruning**: Older raw tool outputs are folded in long conversations while keeping `tool_call_id` pairings intact, reducing token growth.
+- **KV Cache Prefix Stability**: Static instructions stay in `SystemMessage`. Mutable working memory and turn context are injected right before the latest user message so the prompt prefix stays frozen during tool loops.
+
+### 2. Budgets, Loop Brakes & Cost Control
+- **Execution & Loop Limits**: Caps apply to tool calls per run, token budgets, and web search depth (routine research is capped at 3–5 searches and 2–4 full reads). Repeated failures on the same tool trigger `LoopDetection`. When token budget runs out, `exit_behavior="end"` asks the model to summarize progress instead of failing mid-run.
+- **AI Gateway Financial Budgets**: Supports daily/weekly/monthly USD budgets at global or project scope, checked before model calls. Exceeded budgets return `429` in both chat endpoints and SSE streams.
+- **Thinking Mode Control**: Internal control nodes (routing, planning, structured validation) lock `flash` / `standard` with thinking disabled and JSON output enforced; `pro` / `ultra` thinking is reserved for user-facing reasoning.
+
+### 3. Tool Fault Tolerance & Sandbox Isolation
+- **MCP Timeout & Degradation**: External MCP servers load with a 10s timeout and exception isolation—one unreachable server degrades without blocking agent startup.
+- **HITL Approval & Idempotency**: Write operations stage into `pending_writes` and pause at `interrupt()` for human approval, then commit using an `idempotency_key` to prevent duplicate writes on retry.
+- **Sandbox & Streaming Zip**: Code and file operations stay inside local or Docker sandboxes. Artifact downloads stream directly via `ZIP_STORED` without buffering full archives in memory, avoiding memory spikes on large workspace exports.
+
+### 4. Long-Session Persistence & Async Jobs
+- **Incremental Checkpoints**: Uses GraphHarbor (`post50/015`) reverse JSON Patch storage with bounded rollback windows, reducing state storage growth in long multi-turn sessions.
+- **Non-Blocking Long Tasks**: Heavy operations such as session-to-eval conversion run via FastAPI `BackgroundTasks` (`202 Accepted`) and push completion cards to the notification center. Frontend replay and Stop handling reconcile intermediate states and restore cancelled drafts cleanly.
+
 <a id="agent-ecosystem"></a>
 
 ## Built-in Agent Ecosystem
@@ -121,29 +159,36 @@ To demonstrate the platform's production capability, architectural depth, and in
 - **Location**: `apps/runtime-service/src/runtime_service/services/demo/showcase_demo/`
 - **Capabilities**: Tool calling, HITL approval interrupts, subagents, sandbox workspace, and dynamic MCP.
 
-### 2. Production-Grade Reference: `DeerFlow Agent`
-- **Design Inspiration**: Incorporates paradigms from `bytedance/deer-flow`, `langchain-ai/deepagents`, and `langchain-ai/open-swe`.
-- **Enterprise Features**:
-  - 🧠 **Dynamic Multi-Mode Flow**: Research, Coding, Planning, and Subagent delegation.
-  - 💾 **Memory Engine**: Short-term session state plus cross-session long-term memory pipeline.
-  - 🛡️ **Secure Sandbox Workspace**: Dual local/Docker sandbox, live file tree, code preview, and .zip artifact download.
-  - 💻 **Interactive PTY Terminal**: Real xterm terminal sessions, command auditing, and permission guards.
-  - 🧰 **Production Skill Matrix**: Comprehensive tool suite for code analysis, search, and operations.
+### 2. Reference Agent: `DeerFlow Agent`
+- **Design Reference**: Adapts patterns from `bytedance/deer-flow`, `langchain-ai/deepagents`, and `langchain-ai/open-swe`.
+- **Key Capabilities**:
+  - **Multi-Mode Execution**: Supports Research, Coding, Planning, and subagent delegation.
+  - **Memory Pipeline**: Extracts long-term memories asynchronously in the background, paired with hybrid tokenization, IDF, and MMR retrieval.
+  - **Sandbox & PTY Terminal**: Local or Docker sandbox with a live file tree, code preview, streaming zip download, and an audited xterm terminal.
 
-### 3. Built-in Diagnostic & Governance Agent: `Platform Assistant`
+### 3. Built-in Operations Assistant: `Platform Assistant`
 - **Location**: `apps/platform-web/src/modules/platform-assistant/` & `apps/platform-api/src/platform_api/services/assistant/`
 - **Key Capabilities**:
-  - 🔍 **Cross-Project Troubleshooting**: Built on a clean `create_agent` architecture for managed read-only SQL diagnostics, error log extraction, cross-service W3C trace correlation, thread-level run lookups with sanitized activity summaries, and incident aggregation (`inspect_run_incident`).
-  - 📚 **Contextual Documentation Retrieval**: Instant semantic retrieval of platform runbooks and guides directly mapped to the user's current UI context.
-  - 🎨 **Clean Architecture & Reasoning Fold**: Global floating drawer, stepless resize (`BaseDrawer` 580px ⇄ 960px), one-click widescreen, real-time error context pill, shared `ReasoningCollapse` thinking process fold, and dynamic multi-channel model switcher.
-  - 🔒 **Zero Sandbox & KV Cache Prefix Hardening**: Hardened security boundaries with project ACL reverse-lookup and PII sanitization; prompt assembly aligned for zero cache eviction.
+  - **Cross-Service Troubleshooting**: Built on a single `create_agent` loop for read-only SQL diagnostics, log queries, W3C trace lookups, thread run summaries (`inspect_run_incident`), and MLflow diagnostics.
+  - **Contextual Guides**: Retrieves platform usage docs matched to the user's current page.
+  - **Drawer UI & Security**: Floating drawer (`580px ⇄ 960px` resizable), auto-attached error context pills, binary approval cards, and `ReasoningCollapse`. Runs without a sandbox under project ACL checks and PII redaction.
 
-### 4. Industrial Evaluation Expert Dual Agents: `Eval Copilot` & `Eval Diagnosis`
+### 4. Evaluation Dual Agents: `Eval Copilot` & `Eval Diagnosis`
 - **Location**: `apps/runtime-service/src/runtime_service/services/eval/`
-- **Roles & Capabilities**:
-  - ✍️ **AI Authoring Expert (`eval_copilot`)**: Connected to session sanitization snapshot bridges to extract single-turn, counterfactual, and multi-turn dynamic simulation Case v3 testcases directly from live conversation history; dynamic tool schema validation and structured approval cards.
-  - 🩺 **AI Diagnosis Analyst (`eval_diagnosis`)**: Deterministic trace sanitization engine (PII stripping, waterfall span breakdown, dead-loop detection), cross-microservice log retrieval, MLflow trace parallel fetch, failure clustering, and Head-to-Head PK regression analysis with actionable advice cards.
-  - ⚡ **Deep Thinking & Resilience**: Pro thinking mode, Chinese-first concise conclusions, single-model retries, 4-tier context recovery, and KV Cache prefix stability.
+- **Roles**:
+  - **Authoring (`eval_copilot`)**: Extracts single-turn, counterfactual, and multi-turn Case v3 testcases from sanitized production chat snapshots, with schema validation and human review before saving.
+  - **Diagnosis (`eval_diagnosis`)**: Cleans traces (PII stripping, span waterfalls, loop detection), pulls cross-service logs and MLflow traces, and explains Head-to-Head PK regressions.
+
+### 5. Enterprise Office Reference: `Enterprise Office Assistant` (`enterprise_office_assistant`)
+- **Location**: `apps/runtime-service/src/runtime_service/services/enterprise_office/`
+- **Key Design**:
+  - **Static Graph & Connection Pool**: Compiles a `Typed StateGraph` once via `StaticRunDepsStore` and shares `runtime/http_pool.py` across runs to avoid per-turn graph rebuilding.
+  - **L0 / L1 / L2 Hybrid Routing**: L0 rules and local vectors short-circuit simple queries; L1 triage and L2 DAG planning stay on `Flash` (no thinking + `json_object`); thinking mode only turns on for final user responses when configured.
+  - **8 Domains + Knowledge Check + HITL**: Covers meetings, email, docs, approvals, data, projects, HR/admin, and knowledge. Policy tasks require LightRAG evidence (`kb_blocked` if missing); writes pause at `interrupt()` and commit with an `idempotency_key`.
+
+> 🔗 **Interactive View:** [👉 Open Enterprise Office Architecture Diagram (HTML)](docs/diagrams/arch-enterprise-office.html)
+
+![Enterprise Office Multi-Agent Architecture](docs/assets/arch-enterprise-office.png)
 
 ---
 
@@ -151,19 +196,49 @@ To demonstrate the platform's production capability, architectural depth, and in
 
 ## Secondary Development Guide
 
-| Extension Need | Target Path | Description |
+Follow these four steps to plug in a new business agent (full details in [Agent Development Guide](apps/runtime-service/docs/standards/runtime-agent-development-guide.md)):
+
+### 1. Pick the Right Graph Pattern
+- **Single-domain Q&A / tool assistant**: Use `create_agent` (single loop) with `agent.py`, `tools.py`, and `prompts.py` (see `platform_assistant`).
+- **Fixed workflow / multi-domain business assistant**: Use a statically compiled `Typed StateGraph` + `StaticRunDepsStore` with `workflow.py`, `router.py`, and `domains/` (see `enterprise_office`).
+- **Long-horizon research / sandbox coding**: Use `create_deep_agent` with planning and subagents (see `dearflow_agent`).
+
+### 2. Wire Up Context & Memory
+- Keep `SystemMessage` static to preserve LLM KV Cache hits. Inject per-turn working memory, entity context, and rolling summaries right before the latest user message via `inject_turn_context`.
+- Long-term memory runs asynchronously in the background; private docs connect via Knowledge Studio's read-only MCP with project-level access checks.
+- Never store user tokens or tenant state in cross-request caches (`http_pool.py` or `StaticRunDepsStore`).
+
+### 3. Add Tool Fault Tolerance & Guardrails
+- Separate read-only `@tool` functions from write operations. Gate writes with HITL `interrupt()` and commit with an `idempotency_key`.
+- Reuse built-in guardrails instead of writing your own: attach budget, loop-detection, and tool-timeout middlewares from `middlewares/presets.py` for loop agents, or call [ResilientModelCaller](apps/runtime-service/src/runtime_service/runtime/model_caller.py) in custom `StateGraph` nodes (includes circuit breaker, retries/fallbacks, PII redaction, and timeouts).
+- Control thinking costs via [modes.py](apps/runtime-service/src/runtime_service/runtime/modes.py) (see [Components & Middlewares Guide](apps/runtime-service/docs/standards/runtime-components-and-middlewares.md)).
+
+### 4. Connect Observability & Evaluation
+- Once registered under `graphs/` and `runtime/capabilities.py`, requests automatically carry W3C `trace_id` across Loki logs, MLflow/Langfuse traces, Token billing, and Eval Studio multi-graph runs.
+
+### Extension Quick Reference
+
+| Extension Need | Target Path | Notes |
 |---|---|---|
-| **Add Custom Agent Graph** | `apps/runtime-service/src/runtime_service/graphs/` | Define `StateGraph` nodes and edges using LangGraph |
-| **Add Custom Tools** | `apps/runtime-service/src/runtime_service/tools/` | Write pure Python functions with `@tool` |
-| **Connect MCP Servers** | Runtime Configuration | Standard MCP client support to mount external FastMCP or official tools |
-| **Extend Control Plane APIs** | `apps/platform-api/src/platform_api/` | Follow `apps/platform-api/docs/handbook/` |
-| **Extend Console UI** | `apps/platform-web/src/modules/` | Follow `control-plane-page-standard.md` |
+| **New Business Agent** | `apps/runtime-service/src/runtime_service/services/` & `graphs/` | Register in `graphs/` and `runtime/capabilities.py`; prefer `StaticRunDepsStore` for static graphs |
+| **Guardrails & Shared Runtime** | `apps/runtime-service/src/runtime_service/middlewares/` & `runtime/` | Reuse `presets.py`, `ResilientModelCaller`, `http_pool.py`, `working_memory.py`, `modes.py` |
+| **Custom Tools** | `apps/runtime-service/src/runtime_service/tools/` or `domains/` | Mark read vs. write boundaries; protect writes with HITL + idempotency keys |
+| **External / Knowledge MCP** | Runtime config & `tools/mcp.py` | Supports HTTP/SSE/Stdio MCP; prefer lazy loading |
+| **Control Plane APIs** | `apps/platform-api/src/platform_api/` | Follow `apps/platform-api/docs/handbook/` |
+| **Console UI** | `apps/platform-web/src/modules/` | Follow `control-plane-page-standard.md` |
 
 ---
 
 <a id="quick-start"></a>
 
 ## Quick Start
+
+### Prerequisites
+
+- **Python**: `>=3.13` (per-service isolation, `uv` recommended)
+- **Node.js**: `>=20.17.0 <23` / `pnpm 10.5.1`
+- **PostgreSQL**: `14+`
+- **Redis**: `6.0+`
 
 ```bash
 # 1. Activate runtime virtual environment
@@ -184,21 +259,29 @@ bash "scripts/local-stack.sh" stop
 
 ---
 
+## Documentation by Goal
+
+- 🚀 **Run the stack locally**: [Local Dev](docs/guides/local-dev.md) · [Deployment Guide](docs/guides/deployment-guide.md) · [Env Matrix](docs/guides/env-matrix.md) · [Worktree Isolation](docs/standards/worktree-development.md)
+- 🧠 **Agent architecture & engineering design**: [Knowledge Base (25 articles)](docs/knowledge/README.md) · [Architecture Index](docs/architecture/README.md) · [Cross-Service Standards](docs/standards/README.md)
+- 🛠️ **Secondary development**: [AGENTS.md](AGENTS.md) · [Runtime Agent Dev Guide](apps/runtime-service/docs/standards/runtime-agent-development-guide.md) · [Components & Middlewares](apps/runtime-service/docs/standards/runtime-components-and-middlewares.md) · [Platform API Handbook](apps/platform-api/docs/handbook/development-playbook.md) · [Platform Web Playbook](apps/platform-web/docs/frontend-development-playbook.md)
+- 📋 **Project status & changes**: [FEATURES.md](docs/FEATURES.md) · [CONTEXT.md](docs/CONTEXT.md) · [CHANGELOG.md](docs/CHANGELOG.md)
+- 🐳 **Containers & operations**: [deploy/README.md](deploy/README.md) · [Container Update Runbook](docs/runbooks/container-update-runbook.md)
+
+---
+
 ## Current Status & Engineering Baseline
 
-- **Production Deployment**: Core fullstack (Platform Web, Platform API, Runtime API, Runtime Worker) running on production host (`sshmy1`) via Native Systemd with 600s SSE streaming proxy timeout and daily automated PostgreSQL cold backups; GraphHarbor post50/015 bounded state persistence fully rolled out in production.
-- **Enterprise Features Delivered**:
-  - **Native Independent Evaluation Studio**: Three-tier workspace (suite panorama, testcase table, run arena), multi-agent battle (dearflow/showcase/reference/workflow), white-box timeline, Head-to-Head PK, L2 anti-bias (`Position Swap`), L3 few-shot review loop, and automated Cron regression patrols.
-  - **Dual Evaluation Experts**: `eval_copilot` (session-to-case v3 authoring) and `eval_diagnosis` (deterministic trace sanitization & regression attribution) fully upgraded to industrial-grade.
-  - **Built-in Platform Assistant**: Stepless resize drawer (580px ⇄ 960px), contextual error pill injection, native MLflow diagnostics, thread-level run lookups, incident inspection (`inspect_run_incident`), and `ReasoningCollapse` thinking folds.
-  - **AI Gateway Usage & Budgets Dashboard**: ECharts dashboard featuring Golden Signals, token distribution, prompt cache hit-rates, USD cyclical budget policies, and graceful 429/SSE circuit breakers.
-  - **Long Session Storage (post50/015)**: GraphHarbor post50/015 deployed to production with reverse JSON Patch incremental delta, slashing logical state bytes by ~70%.
-  - **Unified Observability**: W3C `traceparent` propagation, native MLflow hot-switchable tracing, Loki TSDB log correlation, and Prometheus + Grafana Kiosk dashboards.
-  - **Native Knowledge Studio**: LightRAG architecture, Canvas 2.0 graph workshop, and zero-tunnel Scoped HMAC auth.
-  - **Control Plane Governance & Resilience**: Dual-tier RBAC, project isolation, PII sanitization, Token read models, 30-day lifecycle cleanup, context blowup defenses, and KV Cache prefix stability.
-- **Quality & CI Gates**:
-  - Python Backend: Ruff 100% formatted (0 errors), end-to-end executable contracts verified.
-  - Frontend Platform Web: 190+ test suites, 1150+ Vitest tests covered (100% passed), `vue-tsc` 0 errors, ESLint 0 errors, production build verified.
+As of `2026-12-19` (see [CONTEXT.md](docs/CONTEXT.md) and [FEATURES.md](docs/FEATURES.md)):
+
+- **Production Environment**: Core fullstack (`platform-web`, `platform-api`, `runtime-api`, `runtime-worker`, EvalFlow/MLflow, Loki/Prometheus/Grafana) is running in our internal deployment environment. Deployed capabilities include GraphHarbor `post50/015` incremental state storage, AI Gateway dashboard, Knowledge Studio, Eval Arena, Eval Diagnosis, and Platform Assistant core flows.
+- **Recently landed on `main` (verified locally, not yet deployed to production)**:
+  - `enterprise_office_assistant`: 8 business domains, statically compiled `STATIC_OFFICE_GRAPH`, lazy MCP loading, and 120s metadata cache.
+  - `runtime/modes.py`: Unified thinking-mode toggle across model families (`flash` / `standard` disable thinking; `pro` / `ultra` enable on demand).
+  - Ongoing items (`eval_copilot` guardrails, `eval-runner` edge fixes, and remaining gateway budget checks) are tracked in their respective `tasks.md`.
+- **Quality Gates**:
+  - Python services: `ruff` formatting/linting and `pytest` unit/contract suites.
+  - Frontend (`platform-web`): `vue-tsc`, `eslint`, and `vitest`.
+  - Docs: `python3 scripts/check_docs.py` for relative path and link checks.
 
 <a id="acknowledgements"></a>
 
