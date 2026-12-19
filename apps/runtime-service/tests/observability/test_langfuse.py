@@ -380,7 +380,7 @@ def test_otlp_http_503_is_recorded_without_raising(
     try:
         provider = otel.initialize_otel(on_error=langfuse._record_export_error)
         assert provider is not None
-        callback = otel.OTelDiagnosticsCallback(provider, "failure_demo", {})
+        callback = otel.OTelDiagnosticsCallback(provider, "showcase_demo", {})
         callback.on_chain_start({}, {}, run_id="callback-503")
         callback.on_chain_end({}, run_id="callback-503")
         assert provider.force_flush(5_000)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from deepagents import create_deep_agent
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, ToolMessage
 from support import BindableFakeChatModel, BindableFakeMessagesChatModel
@@ -10,7 +11,6 @@ from support import BindableFakeChatModel, BindableFakeMessagesChatModel
 from runtime_service.observability import langfuse
 from runtime_service.runtime import RuntimeContext
 from runtime_service.runtime.resolver import runtime_context_hash
-from runtime_service.services.demo.deep_agent_demo import agent as deep_agent
 from runtime_service.services.reference_agent import agent as reference_agent
 
 
@@ -113,19 +113,26 @@ def test_deep_agent_propagates_callbacks_into_subagent(monkeypatch) -> None:
             AIMessage(content="parent result"),
         ]
     )
-    graph = asyncio.run(
-        deep_agent.get_agent(
+    base_graph = create_deep_agent(
+        model=model,
+        subagents=[
             {
-                "metadata": {
-                    "run_id": "run-subagent-1",
-                    "thread_id": "thread-subagent-1",
-                },
-                "configurable": {
-                    "_runtime_test_model": model,
-                    "_runtime_test_local_auth": True,
-                },
+                "name": "summarizer",
+                "description": "Summarize runtime output.",
+                "system_prompt": "Summarize concisely.",
+                "model": model,
             }
-        )
+        ],
+    )
+    graph = langfuse.with_langfuse_tracing(
+        base_graph,
+        {
+            "metadata": {
+                "run_id": "run-subagent-1",
+                "thread_id": "thread-subagent-1",
+            }
+        },
+        graph_id="deep_agent_callback_test",
     )
 
     result = asyncio.run(

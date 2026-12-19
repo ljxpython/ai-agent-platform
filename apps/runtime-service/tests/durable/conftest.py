@@ -38,12 +38,7 @@ def register_r6_assistants() -> None:
         required = {
             "reference_agent",
             "workflow_demo",
-            "backend_demo",
-            "workspace_demo",
-            "failure_demo",
-            "timeout_demo",
-            "disconnect_demo",
-            "recovery_demo",
+            "showcase_demo",
         }
         missing = required - existing
         if not missing:

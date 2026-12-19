@@ -2,22 +2,64 @@
 
 from __future__ import annotations
 
+import json
+import os
 from collections.abc import Mapping
 from typing import TypedDict
 
 from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import BaseTool
+from langchain_mcp_adapters.client import MultiServerMCPClient
 from langgraph.graph import END, START, StateGraph
 from langgraph.pregel import Pregel
 
 from runtime_service.runtime import (
     AgentDefaults,
     RuntimeErrorBase,
+    RuntimePrincipal,
     RuntimeResolutionError,
     parse_runtime_context,
+    resolve_resource_binding,
     resolve_runtime_config,
     verified_delegation_from_user,
 )
-from runtime_service.services.demo.mcp_demo.loader import load_mcp_tools
+
+
+async def load_mcp_tools(
+    *,
+    allowed_names: tuple[str, ...] = ("mcp_read",),
+    config: Mapping[str, object] | None = None,
+    principal: RuntimePrincipal | None = None,
+) -> list[BaseTool]:
+    """Load tools through the official MCP adapter, then enforce local policy."""
+
+    if config is None or principal is None:
+        raise RuntimeResolutionError("runtime.mcp.recovery_failed")
+    binding = resolve_resource_binding(config, principal, "mcp")
+    if binding.provider != "mcp_http":
+        raise RuntimeResolutionError("runtime.mcp.recovery_failed")
+    try:
+        configured = json.loads(os.environ.get("RUNTIME_MCP_CONNECTIONS_JSON", "{}"))
+        connection = configured[binding.resource_id]
+        if (
+            not isinstance(connection, dict)
+            or connection.get("transport") != "streamable_http"
+        ):
+            raise ValueError("MCP connection must be streamable_http")
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise RuntimeResolutionError("runtime.mcp.recovery_failed") from exc
+
+    client = MultiServerMCPClient({"runtime": connection}, tool_name_prefix=False)
+    try:
+        tools = await client.get_tools()
+    except Exception as exc:
+        raise RuntimeResolutionError("runtime.mcp.recovery_failed") from exc
+    names = [tool.name for tool in tools]
+    if len(names) != len(set(names)):
+        raise RuntimeResolutionError("runtime.tool.name_conflict", "tool_name")
+    if any(name not in allowed_names for name in names):
+        raise RuntimeResolutionError("runtime.tool.not_allowed", "tool_name")
+    return tools
 
 
 class MCPProbeState(TypedDict, total=False):

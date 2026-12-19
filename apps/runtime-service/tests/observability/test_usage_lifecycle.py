@@ -207,7 +207,7 @@ def test_late_error_usage_and_original_cancellation(monkeypatch):
 
 @pytest.mark.parametrize(
     "service",
-    ["demo.backend_demo", "demo.mcp_demo", "demo.deep_agent_demo", "dearflow_agent"],
+    ["reference_agent", "demo.workflow_demo", "dearflow_agent"],
 )
 def test_existing_graph_composition_roots_collect_usage(monkeypatch, tmp_path, service):
     from runtime_service.runtime import RuntimeContext, runtime_context_hash
@@ -267,24 +267,23 @@ def test_existing_graph_composition_roots_collect_usage(monkeypatch, tmp_path, s
 
         cfg = with_run_budget(cfg)
     else:
+        thread = str(uuid4())
         cfg = {
-            "metadata": {"thread_id": str(uuid4()), "run_id": str(uuid4())},
+            "metadata": {"thread_id": thread, "run_id": str(uuid4())},
             "configurable": {
+                "thread_id": thread,
+                "_runtime_model": chat,
                 "_runtime_test_model": chat,
                 "_runtime_test_local_auth": True,
             },
         }
-    if service == "demo.mcp_demo":
-
-        async def tools(**kwargs):
-            return []
-
-        monkeypatch.setattr(module, "load_mcp_tools", tools)
 
     async def invoke():
         graph = await module.get_agent(cfg)
         await graph.ainvoke(
-            {"messages": [HumanMessage(content="hello")]}, context=RuntimeContext()
+            {"messages": [HumanMessage(content="hello")]},
+            config={"configurable": {"thread_id": cfg["metadata"]["thread_id"]}},
+            context=RuntimeContext(),
         )
         handler = next(
             c for c in graph.config["callbacks"] if isinstance(c, RuntimeUsageCallback)
