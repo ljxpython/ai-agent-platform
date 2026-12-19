@@ -334,6 +334,7 @@ class KnowledgeAuthorizationTest(unittest.TestCase):
         self.settings.knowledge_mcp_bindings = {}
         self.settings.knowledge_connections = {}
         self.settings.knowledge_secret = "dynamic-secret-key-at-least-32-chars-long"
+        self.settings.knowledge_gateway_base_url = "https://knowledge.example.com"
 
         dynamic_res = f"knowledge_{self.project}"
         values = self.values(

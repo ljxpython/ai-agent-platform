@@ -2403,12 +2403,12 @@ async def cancel_expert_turn(
     if body.run_id:
         target_run_ids.append(body.run_id)
     else:
-        for status in ("running", "pending"):
+        for run_status in ("running", "pending"):
             raw = await gateway.list_thread_runs(
                 actor=actor,
                 project_id=pid,
                 thread_id=thread_id,
-                params={"limit": 5, "status": status},
+                params={"limit": 5, "status": run_status},
             )
             rows = (
                 raw
