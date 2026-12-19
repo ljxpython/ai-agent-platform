@@ -1188,7 +1188,12 @@ class RuntimeGatewayService:
             action="comment",
         )
         agent_key = _require_thread_graph_id(thread)
-        if agent_key not in {"reference_agent", "showcase_demo", "dearflow_agent"}:
+        if agent_key not in {
+            "reference_agent",
+            "showcase_demo",
+            "dearflow_agent",
+            "enterprise_office_assistant",
+        }:
             raise ConflictError(
                 code="queue_not_supported",
                 message="Graph does not support queued messages",
@@ -2207,6 +2212,7 @@ class RuntimeGatewayService:
             "reference_agent",
             "showcase_demo",
             "dearflow_agent",
+            "enterprise_office_assistant",
         }:
             upstream_payload = {**upstream_payload, "durability": "sync"}
         key = _normalize_idempotency_key(idempotency_key)
@@ -2999,6 +3005,11 @@ class RuntimeGatewayService:
                 metadata.get("agent_id"),
                 clean_str(raw.get("graph_id")) or metadata.get("graph_id"),
             )
+        from platform_api.modules.knowledge.service import get_project_metadata
+
+        project_name, _ = await run_in_threadpool(
+            get_project_metadata, self._session_factory, project_id
+        )
         binding = build_knowledge_binding(
             self._knowledge_mcp_bindings,
             self._tenant_id,
@@ -3006,6 +3017,7 @@ class RuntimeGatewayService:
             next_payload["thread_id"],
             knowledge_secret=self._knowledge_secret,
             gateway_url=self._knowledge_gateway_url,
+            project_name=project_name,
         )
         if binding:
             managed = ensure_dict(

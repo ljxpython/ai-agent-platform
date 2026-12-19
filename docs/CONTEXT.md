@@ -18,7 +18,7 @@ Task23当前批准的双机迁移、单并发连续容量及合并后联合读�
 
 用户于2026-11-21批准沉淀OOM经验：Runtime内部CHAIN采集去重写入本仓经验库；有界取证、软内存阈值与Loki标签治理写入关联EvalFlow经验库，索引已更新。该知识提交仅文档；随后Task22的正式加载与生产验收单独留证。
 
-> **最后更新：** 2026-12-18（`20261218-runtime-enterprise-component-hardening` **技术验证全面通过（partial · 待人工评审收口）**：专题 01–04 全部完成，专题 05 完成 `.env.example` 全量 102 变量对齐与经验沉淀（`docs/lessons/runtime-service.md` 第 33–34 条），修复 `sshmy2` 远端沙箱白名单并在原生 `docker + remote` 全栈实测通过全部 5 图真机对话（`dearflow_agent` 含容器 `execute`/工作区、`platform_assistant`、`reference_agent`、`eval_copilot`、`eval_diagnosis`）及 `eval-runner` 真实定时巡检执行（Run `d60a873b` 2/2 通过）；终轮总回归 `runtime-service` `694 passed, 2 deselected`、`eval-runner` `34 passed`、`platform-api` `2 passed`、`platform-web` `PatrolSchedules.spec.ts` `4 passed` + `vue-tsc` + `vite build` 全绿，待人工批准收口）。
+> **最后更新：** 2026-12-19（`20261219-enterprise-office-assistant` **专题 01–05 本地跨服务联调验收完成（done · 本机范围，未部署生产）**：在 `platform-web` / `platform-api` / `runtime-service` 落地正式生产图 `enterprise_office_assistant`（L0 Ollama `office-bge-m3` 可降级路由 + L1 Flash + L2 Pro DAG + Critic 冲突/空证据拦截至上层 + 原生 HITL/澄清 + 8 垂直域 + 线程隔离 Mock SQLite），同步推进外部 `LightRAG` 网关 5 项加固（`747a607`）及 6 份复杂制度图谱入库（`rev_7` / 294 实体 / 336 关系）；真机浏览器完成 5 大剧本联调，post-edit `runtime-service` `80 passed`、`platform-web` `useChatSession.spec.ts` `54 passed` + `vite build` 通过，`platform-api` 定向 `15 passed, 1 failed`（本地 `.env` 环境变量污染）。）
 > **AI 读取规则：** 每次新会话开始前主动读此文件；改动完成后更新对应行。
 > **维护规则（渐进式快照）：**
 > - 「最近改动」只保留最新一条完整描述；新条目写入时将上一条折叠进「本月归并」
@@ -134,13 +134,15 @@ EvalFlow全链路专项在本仓仅追加通知同origin判定、旧评测工作
 
 ## 最近改动
 
-2026-12-04 | **评测体系优化第 1 波收口（`sshmy1` + `sshmy2` 部署及 `/browser` 实测通过）**：1）修复 P0-2 `retry_failed` 重置时遗留旧 `results_json` / `gate_exit_code` 及 `worker.py` 巡检上报与返回值仍传局部 `out["summary"]` 的问题（`platform-api` `22 passed`、`eval-runner` `29 passed`）；2）同步代码至 `sshmy1`（`agent-platform-api` / `agent-runtime-api` / `agent-runtime-worker` / `agent-eval-runner`）并升级 `sshmy2` 远端沙箱节点 `runtime-sandbox-node` 支持 `raw` 参数（preflight `ready: true`），在 `sshmy1` 重跑 `DearFlow_抗干扰与工具自愈`（`#bb59b243`）实现 4/4（`100% TSR`，`broken_config.json` 与 `/workspace/work/fixed_config.json` 闭环，`df-resil-01` `4.2%`/`95,800` 通过，无 `503` 空跑）；3）修复 `RunEvidenceDetail.vue` `MLflow Trace ↗` 异步占位弹窗拦截（`11 文件 65 passed`、`vue-tsc`/`vite build` 部署 `EvaluationStudioPage-BrJpn_gF.js`），完成[专题 16](projects/20261128-independent-eval-platform/16-expert-stop-session-trace-and-group-diagnosis.md)（专家「停止生成」、`MLflow Trace ↗` 整会话弹出、打擂整组 AI 诊断隔离）与 `PlanReview` 打回重提（`PlanReview_实景验证` `#7185ffa1` 综合分 94% / TSR 100% / 3 轮审阅）真机验收（0 报错）。
+2026-12-19 | **企业智能办公助手（`enterprise_office_assistant`）全栈落地与本地 Final 验收（done · 未部署生产）**：在 `runtime-service`、`platform-api` 与 `platform-web` 完成多 Agent 协同样板图（L0 Ollama `office-bge-m3` 可降级路由 + L1 Flash + L2 Pro DAG + Critic 三级防护 + 原生 HITL/澄清 + 8 垂直办公域 + 线程隔离 Mock SQLite），放行 `mcp_query_knowledge_graph` 并清理旧 `:8000/mcp` 默认兜底隐患；同步加固外部 `LightRAG` MCP 网关（`747a607`）并完成 6 份示范制度入库建图（`rev_7`）。真机浏览器完成 5 大核心剧本验证（含 `synthesize` 载荷优先序修复与 `search_emails` 默认全文件夹修复）；post-edit `runtime-service` `80 passed`、`platform-web` `useChatSession.spec.ts` `54 passed` + `vite build` 通过，`platform-api` 定向 `15 passed, 1 failed`（本地 `.env` 污染），详情见[项目入口](projects/20261219-enterprise-office-assistant/README.md)与[Final 记录](projects/20261219-enterprise-office-assistant/05-final-acceptance-and-rollout.md)。
 
 ## 近期评测基础
 
 2026-11-13 | **Agent 自动化评测首期交付**：EvalFlow 扩展完成历史评分/主动回归、20题、真实模型基线、门禁与Badcase审核；三次开发集运行保留 KnowledgeRetention 分歧，holdout曾用于裁判诊断。真实CI、生产发布和全新盲测集后置，详见项目 Final 记录。
 
 ## 本月归并
+
+2026-12-04 | 评测体系优化第 1 波收口（`sshmy1` + `sshmy2` 部署与真实模型 `/browser` 验证通过）。
 
 2026-12-03 | 评测打擂大厅与多维深度对比链路升级部署 `sshmy1` 并通过 `/browser` Final 验收。
 
@@ -184,6 +186,8 @@ EvalFlow全链路专项在本仓仅追加通知同origin判定、旧评测工作
 2026-10-22 | **工业级可观测性与指标大盘全栈落地与前端方案 B 内嵌**：建立 Langfuse + Prometheus 双轨制架构；彻底重构 Platform API 内存锁计数器，引入标准 prometheus-client 并提供防内存泄漏的路径归一化；在 API (2142) 与 Runtime (8123) 暴露标准 /metrics 接口；生产主机 sshmy1 成功部署 Prometheus (19.59MB) 与 Grafana (50.5MB)，常驻内存总增量仅 70.09MB，双抓取 Targets 100% UP；实装前端方案 B 内嵌大盘（`ObservabilityDashboardPage.vue`，Kiosk 沉浸式无边框、深浅色主题双向联动、全屏与独立窗口跳转、系统探测快速直达），远端 Grafana 容器安全配置 `GF_SECURITY_ALLOW_EMBEDDING=true` 与免密只读已平滑热生效，前端全量 906 项单测及构建 100% 绿灯。
 
 ## 活跃项目
+
+- [企业智能办公助手（多 Agent 协同编排样板）](projects/20261219-enterprise-office-assistant/README.md)：部分完成（partial — **专题 01–04 已完成（done）**：已完成跨服务一等公民对齐与知识 MCP 加固、9 节点 `StateGraph` 编排内核、Mock SQLite + 6 份制度套件及全部 8 个垂直域（`hr_admin`/`knowledge`/`meeting`/`project`/`approval`/`email`/`document`/`data`），`runtime-service` 回归 `77 passed`；专题 05 真机/浏览器与 `LightRAG` 外部仓联调待推进）。
 
 - [企业级 Agent 运行时公共组件治理与底座能力补齐](projects/20261218-runtime-enterprise-component-hardening/README.md)：部分完成（partial — **专题 01、02 已完成（done）**：公共底座解耦与 AST 守门、`LoopDetection` 连续报错拦截与三专家图接入、`ToolTimeoutMiddleware`（`180s/300s`）及进程内 `ModelCircuitBreaker` 全部验证通过；专题 03–05 待推进）。
 

@@ -141,7 +141,11 @@ class AgentModelResilienceTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(
                 MODEL_RESILIENCE_KEY, session.get(AgentRecord, UUID(item.id)).context
             )
-        for graph, supported in (("reference_agent", True), ("other_graph", False)):
+        for graph, supported in (
+            ("reference_agent", True),
+            ("enterprise_office_assistant", True),
+            ("other_graph", False),
+        ):
             schema = await self.agents.get_parameter_schema(
                 actor=self.actor_admin_1, graph_id=graph, project_id=str(self.project_1)
             )

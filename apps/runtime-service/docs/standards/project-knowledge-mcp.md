@@ -4,7 +4,9 @@
 
 ## 服务端绑定与配置
 
-公共 loader 支持两条受信路径：resource_id 命中服务端连接表，或绑定携带平台签发的 auth_token/gateway_url；后一条仍须验证 provider 与线程 scope。下述三份配置描述静态连接表路径，不是要求所有部署额外维护一份映射。客户端不能选择这两条路径或传入连接凭据。
+公共 loader 支持两条受信路径：`resource_id` 命中服务端连接表，或绑定携带平台签发的 `auth_token` / `gateway_url`；后一条仍须验证 `provider` 与线程 `scope`。下述三份配置描述静态连接表路径，不是要求所有部署额外维护一份映射。客户端不能选择这两条路径或传入连接凭据。
+
+> **动态网关地址硬约束（2026-12-19 收口）：** `runtime-service` 与 `platform-api` 代码内**严禁硬编码公网测试 IP 兜底**；动态知识网关地址必须通过 `RUNTIME_KNOWLEDGE_MCP_GATEWAY_URL`（如 `http://127.0.0.1:8001/mcp`）与 `PLATFORM_API_KNOWLEDGE_GATEWAY_BASE_URL` 显式配置，未配置时按失败封闭/未配置处理。
 
 ### 静态连接表路径
 
@@ -20,21 +22,28 @@ Runtime `RUNTIME_MCP_CONNECTIONS_JSON` 默认 `{}`：
 {
   "knowledge_project_a": {
     "transport": "streamable_http",
-    "url": "http://127.0.0.1:8000/mcp",
+    "url": "http://127.0.0.1:8001/mcp",
     "headers": {"Authorization": "Bearer <private-random-token>"},
     "scope": {"tenant_id": "__default", "project_id": "11111111-1111-4111-8111-111111111111"},
-    "allowed_tools": ["mcp_query_project_knowledge"]
+    "allowed_tools": ["mcp_query_project_knowledge", "mcp_query_knowledge_graph"]
   }
 }
 ```
 
-知识工程 `KNOWLEDGE_MCP_TOKEN_SCOPES_JSON` 将同一个私有token固定到tenant/project/已发布namespace。三个scope必须一致；配置后重启API、Runtime API/Worker与知识服务，并调用现有 graphs/tools refresh。目录是展示信息，授权沿当前项目tool-restrictions与执行委托复核。
+知识工程 `KNOWLEDGE_MCP_TOKEN_SCOPES_JSON` 将同一个私有 token 固定到 tenant/project/已发布 namespace。三个 scope 必须一致；配置后重启 API、Runtime API/Worker 与知识服务，并调用现有 graphs/tools refresh。目录是展示信息，授权沿当前项目 tool-restrictions 与执行委托复核。
 
-新Thread在已有create用例内按可信tenant/project/thread签发内部binding；fork重签，旧Thread不迁移。浏览器不能选择resource，所有入口递归拒绝 `runtime_resource_bindings` / `__graphharbor_thread_metadata`，公开Thread/state/history/SSE剥离它们。知识URL/token/namespace不进Context，沿现有Thread ACL共享已检索片段。
+新 Thread 在已有 create 用例内按可信 tenant/project/thread 签发内部 binding；fork 重签，旧 Thread 不迁移。浏览器不能选择 resource，所有入口递归拒绝 `runtime_resource_bindings` / `__graphharbor_thread_metadata`，公开 Thread/state/history/SSE 剥离它们。知识 URL/token/namespace 不进 Context，沿现有 Thread ACL 共享已检索片段。
 
 ## 工具与来源
 
-查询工具 `mcp_query_project_knowledge(query, top_k=8)`：query1–2000字符，top_k1–8，固定hybrid。知识服务一次aquery_data，不生成答案；LightRAG关键词LLM和Embedding仍有费用，未自动计入平台模型Usage。
+1. **主检索工具 `mcp_query_project_knowledge(query, top_k=8, mode="mix", document_ids=None, history_messages=None)`**：
+   - `query`：1–2000 字符；`top_k`：1–8；
+   - `mode`：支持 LightRAG `"mix"`（默认，图谱+切片融合）、`"naive"`、`"hybrid"`、`"local"`、`"global"`；
+   - 知识服务一次 `aquery_data`，不生成答案；LightRAG 关键词 LLM 和 Embedding 仍有费用，未自动计入平台模型 Usage。
+   - **缓存与入参提醒**：若图启用了 `ReadOnlyToolCacheMiddleware`，编排层调用时应避免模型将每轮变化的 `history_messages` 塞入工具入参，以保证缓存命中。
+2. **N 度图谱探索工具 `mcp_query_knowledge_graph(entity_name, depth=1, max_nodes=30)`**：
+   - 只读探索指定实体在知识图谱中的关联子图；
+   - Runtime 拦截器 `knowledge_result_interceptor` 强制将 `depth` 限制在 `1..3`、`max_nodes` 限制在 `1..50`，并在返回前通过 `project_knowledge_graph_result()` 做白名单字段裁剪与 12 KiB 总体积上限保护。
 
 HTTP返回单JSON文本和同值structuredContent，status为ok/no_hit，sources为source_id/document_id/chunk_id/title/kind/preview/truncated。最多8条、800字符/片段、12KiB；无宿主路径、raw_data、Key、下载URL、伪页码。`knowledge.py` 官方interceptor在Adapter转换前约束文本及artifact。F04更低预算由 `ResultFilesystemMiddleware` 缩减完整字段，同步artifact；极小预算无法容纳合法来源时安全失败，保留合法JSON。
 

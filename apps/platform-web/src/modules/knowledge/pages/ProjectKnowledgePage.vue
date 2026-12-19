@@ -151,7 +151,11 @@ const isProjectReadyForEmbed = computed(() => embedBlockedState.value === null);
 
 const embedBaseUrl = computed(() => {
   if (!isProjectReadyForEmbed.value) return "";
-  return `${lightragWebuiBaseUrl.value}/?embed=true&tenant_id=__default&project_id=${encodeURIComponent(currentProjectId.value)}`;
+  const base = `${lightragWebuiBaseUrl.value}/?embed=true&tenant_id=__default&project_id=${encodeURIComponent(currentProjectId.value)}`;
+  const projectName = activeProject.value?.name?.trim();
+  return projectName
+    ? `${base}&project_name=${encodeURIComponent(projectName)}`
+    : base;
 });
 
 const graphUrl = computed(() =>
@@ -482,7 +486,11 @@ function openGraphConsole() {
       : activeSection.value === "qa"
         ? "retrieval"
         : "documents";
-  const url = `${lightragWebuiBaseUrl.value}/?tenant_id=__default&project_id=${encodeURIComponent(currentProjectId.value)}&tab=${encodeURIComponent(targetTab)}`;
+  const base = `${lightragWebuiBaseUrl.value}/?tenant_id=__default&project_id=${encodeURIComponent(currentProjectId.value)}&tab=${encodeURIComponent(targetTab)}`;
+  const projectName = activeProject.value?.name?.trim();
+  const url = projectName
+    ? `${base}&project_name=${encodeURIComponent(projectName)}`
+    : base;
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
@@ -766,7 +774,7 @@ watch(
           </div>
 
           <iframe
-            :key="`assets-${iframeKey}`"
+            :key="`assets-${currentProjectId}-${iframeKey}`"
             :src="hubUrl"
             class="w-full h-[calc(100vh-200px)] min-h-[720px] border-0 bg-background"
             allow="clipboard-read; clipboard-write; fullscreen"
@@ -1033,7 +1041,7 @@ watch(
           </div>
 
           <iframe
-            :key="`graph-${iframeKey}`"
+            :key="`graph-${currentProjectId}-${iframeKey}`"
             :src="graphUrl"
             class="w-full h-[calc(100vh-200px)] min-h-[720px] border-0 bg-background"
             allow="clipboard-read; clipboard-write; fullscreen"
@@ -1084,7 +1092,7 @@ watch(
           </div>
 
           <iframe
-            :key="`qa-${iframeKey}`"
+            :key="`qa-${currentProjectId}-${iframeKey}`"
             :src="qaUrl"
             class="w-full h-[calc(100vh-200px)] min-h-[720px] border-0 bg-background"
             allow="clipboard-read; clipboard-write; fullscreen"

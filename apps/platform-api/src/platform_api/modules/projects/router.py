@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import sessionmaker
+from starlette.concurrency import run_in_threadpool
 
+from platform_api.adapters.knowledge.client import sync_project_workspace_meta
 from platform_api.core.context.models import ActorContext
 from platform_api.core.schemas import AckResponse
 from platform_api.entrypoints.http.dependencies import get_actor_context
@@ -49,12 +51,28 @@ def list_projects(
 
 
 @router.post("", response_model=ProjectSummary)
-def create_project(
+async def create_project(
     payload: CreateProjectCommand,
+    request: Request,
     actor: ActorContext = Depends(get_actor_context),
     service: ProjectsService = Depends(get_projects_service),
 ) -> ProjectSummary:
-    return service.create_project(actor=actor, command=payload)
+    summary = await run_in_threadpool(
+        service.create_project, actor=actor, command=payload
+    )
+    platform_ctx = getattr(request.state, "platform_context", None)
+    tenant_id = (
+        getattr(getattr(platform_ctx, "tenant", None), "tenant_id", None) or "__default"
+    )
+    await sync_project_workspace_meta(
+        getattr(request.app.state, "knowledge_http", None),
+        getattr(request.app.state, "settings", None),
+        tenant_id=tenant_id,
+        project_id=summary.id,
+        name=summary.name,
+        description=summary.description,
+    )
+    return summary
 
 
 @router.get("/{project_id}/access", response_model=ProjectAccess)

@@ -851,6 +851,7 @@ export function useChatSession(options: {
     "dear_agent",
     "reference_agent",
     "showcase_demo",
+    "enterprise_office_assistant",
   ].includes(options.graphId);
   const receipts = ref<MessageReceipt[]>([]);
   const pendingMessage = ref<{

@@ -15,6 +15,9 @@ from runtime_service.services.dearflow_agent.capabilities import (
     DEAR_TOOLS,
     WORK_TOOLS,
 )
+from runtime_service.services.enterprise_office.capabilities import (
+    LOCAL_TOOL_NAMES as ENTERPRISE_OFFICE_LOCAL_TOOLS,
+)
 from runtime_service.services.eval_copilot.capabilities import (
     DECLARED_GRAPH_TOOLS as EVAL_COPILOT_TOOLS,
 )
@@ -24,6 +27,7 @@ from runtime_service.services.eval_diagnosis.capabilities import (
 from runtime_service.services.platform_assistant.capabilities import (
     TOOL_NAMES as PLATFORM_ASSISTANT_TOOLS,
 )
+from runtime_service.tools.knowledge import KNOWLEDGE_GRAPH_TOOL, KNOWLEDGE_TOOL
 from runtime_service.workspace.artifact_refs import ARTIFACT_MIMES
 
 REFERENCE_TOOLS = ("read_reference", *PLAN_TOOL_NAMES)
@@ -47,7 +51,13 @@ def graph_capabilities(graph_id: str) -> dict:
         and os.getenv("RUNTIME_TERMINAL_ENABLED", "0") == "1",
         "images": graph_id in {"showcase_demo", "dearflow_agent"},
         "message_queue": graph_id
-        in {"reference_agent", "showcase_demo", "dearflow_agent", "platform_assistant"},
+        in {
+            "reference_agent",
+            "showcase_demo",
+            "dearflow_agent",
+            "platform_assistant",
+            "enterprise_office_assistant",
+        },
         "conversation_offloading": graph_id in {"showcase_demo", "dearflow_agent"}
         and os.environ.get("AGENT_CONTEXT_MANAGEMENT_ENABLED") == "1",
         "execution_modes": ["flash", "standard", "pro", "ultra"]
@@ -111,6 +121,14 @@ def graph_tools(graph_id: str) -> tuple[str, ...]:
         "platform_assistant": PLATFORM_ASSISTANT_TOOLS,
         "eval_copilot": EVAL_COPILOT_TOOLS,
         "eval_diagnosis": EVAL_DIAGNOSIS_TOOLS,
+        "enterprise_office_assistant": (
+            *ENTERPRISE_OFFICE_LOCAL_TOOLS,
+            *(
+                n
+                for n in configured_mcp_names()
+                if n in {KNOWLEDGE_TOOL, KNOWLEDGE_GRAPH_TOOL}
+            ),
+        ),
     }[graph_id]
 
 
@@ -122,6 +140,7 @@ def tool_catalog() -> dict:
         "showcase_demo",
         "dearflow_agent",
         "platform_assistant",
+        "enterprise_office_assistant",
     ):
         for name in graph_tools(graph):
             item = tools.setdefault(

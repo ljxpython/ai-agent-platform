@@ -48,6 +48,7 @@ ALLOWED_SHARED_SERVICE_IMPORTS: dict[str, set[str]] = {
         "runtime_service.services.eval_copilot.capabilities",
         "runtime_service.services.eval_diagnosis.capabilities",
         "runtime_service.services.platform_assistant.capabilities",
+        "runtime_service.services.enterprise_office.capabilities",
     },
 }
 
@@ -200,6 +201,9 @@ def test_middleware_presets_preserve_exact_class_order() -> None:
 
 def test_all_production_probe_graphs_compile() -> None:
     from runtime_service.graphs.dearflow_agent import get_agent as get_dearflow
+    from runtime_service.graphs.enterprise_office_assistant import (
+        get_agent as get_enterprise_office,
+    )
     from runtime_service.graphs.eval_copilot import get_agent as get_copilot
     from runtime_service.graphs.eval_diagnosis import get_agent as get_diagnosis
     from runtime_service.graphs.platform_assistant import get_agent as get_assistant
@@ -212,6 +216,7 @@ def test_all_production_probe_graphs_compile() -> None:
         get_diagnosis,
         get_assistant,
         get_reference,
+        get_enterprise_office,
     ):
         compiled = asyncio.run(loader(probe_cfg))
         assert compiled is not None

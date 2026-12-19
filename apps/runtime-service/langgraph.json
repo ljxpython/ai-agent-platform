@@ -36,6 +36,10 @@
     "eval_diagnosis": {
       "path": "./src/runtime_service/graphs/eval_diagnosis.py:get_agent",
       "description": "Evaluation diagnosis expert: paginated evidence inspection and 3-layer RCA Gap."
+    },
+    "enterprise_office_assistant": {
+      "path": "./src/runtime_service/graphs/enterprise_office_assistant.py:get_agent",
+      "description": "Enterprise office assistant: L0/L1/L2 cascade routing, DAG concurrent domains, Critic guardrails, LightRAG MCP, and HITL approvals."
     }
   },
   "env": ".env",

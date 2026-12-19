@@ -104,7 +104,7 @@ class Settings(BaseSettings):
     knowledge_key_id: str = "knowledge-v1"
     knowledge_secret: str = Field(default="", repr=False)
     knowledge_gateway_base_url: str = Field(
-        default="http://152.136.27.196:8000",
+        default="",
         validation_alias="PLATFORM_API_KNOWLEDGE_GATEWAY_BASE_URL",
     )
 

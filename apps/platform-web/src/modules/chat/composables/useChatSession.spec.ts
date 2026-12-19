@@ -2934,5 +2934,54 @@ describe("F05 Agent 模型上下文 PII 脱敏错误消费与界面回归", () =
       expect(session.hydrated.value).toBe(true);
       scope.stop();
     });
+
+    it("enables queued messages for enterprise_office_assistant", async () => {
+      mocks.stream.mockReturnValue({
+        isLoading: ref(true),
+        error: ref(null),
+        interrupts: ref([]),
+        hydrationPromise: ref(Promise.resolve()),
+        messages: ref([]),
+        values: ref({ messages: [] }),
+        disconnect: vi.fn(),
+        submit: vi.fn(),
+      });
+      mocks.getThread.mockResolvedValue({
+        thread_id: "t-office-queue",
+        metadata: {
+          graph_id: "enterprise_office_assistant",
+          allowed_actions: ["read", "comment"],
+        },
+      });
+      mocks.runs.mockResolvedValue([
+        { run_id: "run-office-1", status: "running" },
+      ]);
+      mocks.list.mockResolvedValue([]);
+      mocks.enqueue.mockResolvedValueOnce({
+        client_message_id: "cmid-office-1",
+        target_run_id: "run-office-1",
+        status: "queued",
+      });
+
+      const scope = effectScope();
+      const session = scope.run(() =>
+        useChatSession({
+          projectId: "p-office",
+          graphId: "enterprise_office_assistant",
+          threadId: "t-office-queue",
+          context: ref({}),
+          canWrite: ref(true),
+          onThread: vi.fn(),
+          onRefresh: vi.fn(),
+          onReconnect: vi.fn(),
+        }),
+      )!;
+
+      await flushPromises();
+      const queued = await session.queueMessage("顺便检查预算数据");
+      expect(queued).toBe(true);
+      expect(mocks.enqueue).toHaveBeenCalledTimes(1);
+      scope.stop();
+    });
   });
 });

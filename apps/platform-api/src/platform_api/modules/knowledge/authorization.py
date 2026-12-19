@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from platform_api.core.context.models import ActorContext
 from platform_api.core.errors import ForbiddenError, ServiceUnavailableError
 from platform_api.modules.knowledge.schemas import FileName, JobId, Mime, Size
-from platform_api.modules.knowledge.service import require_scope
+from platform_api.modules.knowledge.service import get_project_metadata, require_scope
 from platform_api.modules.runtime_gateway.application import thread_access
 from platform_api.modules.runtime_gateway.infra.sqlalchemy.repository import (
     RunRequestsRepository,
@@ -231,20 +231,19 @@ def authorize_operation(factory, settings, operation):
 
         kb_id = "kb_" + UUID(str(operation.project_id)).hex
         dynamic_resource = resource or f"knowledge_{operation.project_id}"
-        if operation.resource_id == dynamic_resource:
+        base_url = (getattr(settings, "knowledge_gateway_base_url", "") or "").strip()
+        if operation.resource_id == dynamic_resource and base_url:
             resource = dynamic_resource
+            project_name, _ = get_project_metadata(factory, str(operation.project_id))
             token = mint_knowledge_jwt(
                 secret=settings.knowledge_secret,
                 tenant_id=operation.tenant_id,
                 project_id=str(operation.project_id),
                 knowledge_base_id=kb_id,
+                project_name=project_name,
             )
             connection = KnowledgeConnection(
-                base_url=getattr(
-                    settings,
-                    "knowledge_gateway_base_url",
-                    "http://152.136.27.196:8000",
-                ),
+                base_url=base_url,
                 token=token,
                 scope={
                     "tenant_id": operation.tenant_id,

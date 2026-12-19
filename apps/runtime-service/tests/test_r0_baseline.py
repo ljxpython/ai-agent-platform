@@ -64,6 +64,7 @@ def test_production_config_registers_model_backed_agents() -> None:
         "platform_assistant",
         "eval_copilot",
         "eval_diagnosis",
+        "enterprise_office_assistant",
     ]
     assert all(
         item["path"].startswith("./src/runtime_service/graphs/")
@@ -121,6 +122,7 @@ def test_docker_uses_graphharbor_production_config() -> None:
         "platform_assistant",
         "eval_copilot",
         "eval_diagnosis",
+        "enterprise_office_assistant",
     ]
 
 

@@ -10,8 +10,10 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from runtime_service.runtime.mcp_config import knowledge_sources_version
 
 KNOWLEDGE_TOOL = "mcp_query_project_knowledge"
+KNOWLEDGE_GRAPH_TOOL = "mcp_query_knowledge_graph"
 KNOWLEDGE_MCP_TOOLS = (
     KNOWLEDGE_TOOL,
+    KNOWLEDGE_GRAPH_TOOL,
     "mcp_list_project_knowledge_documents",
     "mcp_get_project_knowledge_document_status",
     "mcp_submit_project_knowledge_document",
@@ -160,7 +162,94 @@ def fit_knowledge_message(message: ToolMessage, max_chars: int) -> ToolMessage:
         )
 
 
+def project_knowledge_graph_result(result: CallToolResult) -> CallToolResult:
+    """Bound and sanitize N-degree knowledge graph subgraph payloads."""
+    if not isinstance(result, CallToolResult) or result.isError:
+        return _safe_error()
+    try:
+        if len(result.content) != 1 or not isinstance(result.content[0], TextContent):
+            raise ValueError()
+        text = result.content[0].text
+        if len(text.encode()) > 2 * 1024 * 1024:
+            raise ValueError()
+        payload = json.loads(text)
+        if result.structuredContent is not None and result.structuredContent != payload:
+            raise ValueError()
+        if not isinstance(payload, dict):
+            raise ValueError()
+        status = payload.get("status")
+        if status not in {"ok", "no_hit", "error"}:
+            raise ValueError()
+        if status == "error":
+            return _safe_error()
+        raw_nodes = payload.get("nodes", [])
+        raw_edges = payload.get("edges", [])
+        if not isinstance(raw_nodes, list) or not isinstance(raw_edges, list):
+            raise ValueError()
+        nodes = [
+            {
+                k: v
+                for k, v in item.items()
+                if k in {"id", "name", "label", "type", "entity_type", "description"}
+                and isinstance(v, (str, int, float, bool))
+            }
+            for item in raw_nodes[:50]
+            if isinstance(item, dict)
+        ]
+        edges = [
+            {
+                k: v
+                for k, v in item.items()
+                if k
+                in {"source", "target", "relation", "description", "keywords", "weight"}
+                and isinstance(v, (str, int, float, bool))
+            }
+            for item in raw_edges[:100]
+            if isinstance(item, dict)
+        ]
+        safe: dict[str, object] = {
+            "status": status,
+            "nodes": nodes,
+            "edges": edges,
+        }
+        entity_label = payload.get("entity_name") or payload.get("entity")
+        if isinstance(entity_label, str) and entity_label:
+            safe["entity_name"] = entity_label[:200]
+        encoded = json.dumps(safe, ensure_ascii=False)
+        while len(encoded.encode()) > 12 * 1024:
+            if len(edges) > len(nodes) and edges:
+                edges.pop()
+            elif nodes:
+                nodes.pop()
+            else:
+                break
+            encoded = json.dumps(safe, ensure_ascii=False)
+        if len(encoded.encode()) > 12 * 1024:
+            return _safe_error()
+        return CallToolResult(
+            content=[TextContent(type="text", text=encoded)],
+            structuredContent=safe,
+        )
+    except (ValueError, TypeError):
+        return _safe_error()
+
+
 async def knowledge_result_interceptor(request, handler):
+    if request.name == KNOWLEDGE_GRAPH_TOOL:
+        args = dict(request.args)
+        if "depth" in args:
+            try:
+                args["depth"] = max(1, min(int(args["depth"]), 3))
+            except (TypeError, ValueError):
+                args["depth"] = 1
+        if "max_nodes" in args:
+            try:
+                args["max_nodes"] = max(1, min(int(args["max_nodes"]), 50))
+            except (TypeError, ValueError):
+                args["max_nodes"] = 30
+        return project_knowledge_graph_result(
+            await handler(request.override(args=args))
+        )
     if request.name != KNOWLEDGE_TOOL:
         return await handler(request)
     args = {k: v for k, v in request.args.items() if k != "sources_version"}

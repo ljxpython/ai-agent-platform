@@ -2,10 +2,14 @@
 
 import asyncio
 import json
+import logging
+from uuid import UUID
 
 import httpx
 
 from platform_api.core.errors import NotFoundError, PlatformApiError
+
+logger = logging.getLogger(__name__)
 
 
 class KnowledgeClient:
@@ -41,3 +45,50 @@ class KnowledgeClient:
                 status_code=502,
                 message="Knowledge service unavailable",
             ) from exc
+
+
+async def sync_project_workspace_meta(
+    http: httpx.AsyncClient | None,
+    settings,
+    *,
+    tenant_id: str,
+    project_id: str,
+    name: str,
+    description: str = "",
+) -> bool:
+    """Best-effort sync of project display metadata to LightRAG gateway; never fails caller."""
+    if http is None or settings is None:
+        return False
+    base_url = (
+        (getattr(settings, "knowledge_gateway_base_url", "") or "").strip().rstrip("/")
+    )
+    secret = (getattr(settings, "knowledge_secret", "") or "").strip()
+    clean_name = (name or "").strip()
+    if not base_url or not secret or not clean_name:
+        return False
+
+    from platform_api.modules.knowledge.authorization import mint_knowledge_jwt
+
+    try:
+        kb_id = "kb_" + UUID(str(project_id)).hex
+        token = mint_knowledge_jwt(
+            secret=secret,
+            tenant_id=tenant_id or "__default",
+            project_id=str(project_id),
+            knowledge_base_id=kb_id,
+            project_name=clean_name,
+        )
+        async with asyncio.timeout(2.5):
+            resp = await http.post(
+                f"{base_url}/internal/knowledge/workspace-meta",
+                headers={"Authorization": f"Bearer {token}"},
+                json={"name": clean_name, "description": (description or "").strip()},
+            )
+            return resp.status_code < 400
+    except Exception as exc:
+        logger.warning(
+            "Best-effort knowledge workspace metadata sync failed for project %s: %s",
+            project_id,
+            exc,
+        )
+        return False

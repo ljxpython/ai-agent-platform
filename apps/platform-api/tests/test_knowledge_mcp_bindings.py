@@ -146,6 +146,40 @@ class KnowledgeBindingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             Settings(knowledge_mcp_bindings=MAPPING).knowledge_mcp_bindings, MAPPING
         )
+        no_url = build_knowledge_binding(
+            {},
+            TENANT,
+            PROJECT,
+            "t-no-url",
+            knowledge_secret="test-secret-at-least-32-bytes-long-123456",
+            gateway_url=None,
+        )
+        self.assertNotIn("gateway_url", no_url["mcp"])
+
+    async def test_knowledge_gateway_defaults_empty_and_fails_closed(self):
+        from unittest.mock import patch
+
+        from platform_api.modules.knowledge.service import KnowledgeService
+
+        settings = Settings(_env_file=None)
+        self.assertEqual(settings.knowledge_gateway_base_url, "")
+        with_secret = Settings(
+            _env_file=None,
+            knowledge_secret="test-secret-at-least-32-bytes-long-123456",
+        )
+        svc = KnowledgeService(
+            factory=self.service._session_factory,
+            settings=with_secret,
+            client=SimpleNamespace(),
+            tenant_id=TENANT,
+        )
+        with patch(
+            "platform_api.modules.knowledge.service.require_scope",
+            lambda *_a, **_k: None,
+        ):
+            caps = await svc.read(self.actor, PROJECT, "capabilities")
+        self.assertFalse(caps.read_enabled)
+        self.assertEqual(caps.disabled_reason, "knowledge_not_configured")
         for mapping in (
             {"bad": "r"},
             {f"{TENANT}:{PROJECT}": "../bad"},
@@ -174,3 +208,77 @@ class KnowledgeBindingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(scripts.get_heads()), 1)
         for revision in ("20261007_0006", "20261009_0007"):
             self.assertIsNotNone(scripts.get_revision(revision))
+
+    async def test_project_name_in_knowledge_jwt_and_best_effort_workspace_sync(self):
+        from unittest.mock import AsyncMock, MagicMock
+
+        import jwt as pyjwt
+
+        from platform_api.adapters.knowledge.client import sync_project_workspace_meta
+        from platform_api.modules.knowledge.authorization import mint_knowledge_jwt
+
+        secret = "test-secret-at-least-32-bytes-long-123456"
+        token = mint_knowledge_jwt(
+            secret=secret,
+            tenant_id=TENANT,
+            project_id=PROJECT,
+            knowledge_base_id="kb_" + PROJECT.replace("-", ""),
+            project_name="企业智能办公助手验收项目",
+        )
+        claims = pyjwt.decode(
+            token, secret, algorithms=["HS256"], audience="rag-service"
+        )
+        self.assertEqual(claims["project_name"], "企业智能办公助手验收项目")
+
+        binding = build_knowledge_binding(
+            {},
+            TENANT,
+            PROJECT,
+            "t-sync-name",
+            knowledge_secret=secret,
+            gateway_url="http://127.0.0.1:8001",
+            project_name="企业智能办公助手验收项目",
+        )["mcp"]
+        decoded_binding = pyjwt.decode(
+            binding["auth_token"], secret, algorithms=["HS256"], audience="rag-service"
+        )
+        self.assertEqual(decoded_binding["project_name"], "企业智能办公助手验收项目")
+
+        mock_resp = MagicMock(status_code=200)
+        mock_http = MagicMock()
+        mock_http.post = AsyncMock(return_value=mock_resp)
+        ok = await sync_project_workspace_meta(
+            mock_http,
+            Settings(
+                _env_file=None,
+                knowledge_gateway_base_url="http://127.0.0.1:8001",
+                knowledge_secret=secret,
+            ),
+            tenant_id=TENANT,
+            project_id=PROJECT,
+            name="企业智能办公助手验收项目",
+            description="验收项目描述",
+        )
+        self.assertTrue(ok)
+        mock_http.post.assert_awaited_once()
+        call_kwargs = mock_http.post.await_args
+        self.assertTrue(
+            call_kwargs.args[0].endswith("/internal/knowledge/workspace-meta")
+        )
+        self.assertEqual(call_kwargs.kwargs["json"]["name"], "企业智能办公助手验收项目")
+
+        # Best-effort: failure must return False and never raise
+        failing_http = MagicMock()
+        failing_http.post = AsyncMock(side_effect=RuntimeError("gateway down"))
+        failed = await sync_project_workspace_meta(
+            failing_http,
+            Settings(
+                _env_file=None,
+                knowledge_gateway_base_url="http://127.0.0.1:8001",
+                knowledge_secret=secret,
+            ),
+            tenant_id=TENANT,
+            project_id=PROJECT,
+            name="企业智能办公助手验收项目",
+        )
+        self.assertFalse(failed)

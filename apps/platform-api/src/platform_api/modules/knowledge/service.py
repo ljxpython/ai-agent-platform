@@ -52,6 +52,21 @@ def current_actor(factory, subject, credential_id, principal_type, project_id):
     return actor
 
 
+def get_project_metadata(factory, project_id: str) -> tuple[str | None, str]:
+    """Read (name, description) safely for knowledge metadata propagation."""
+    if factory is None:
+        return None, ""
+    try:
+        project_uuid = UUID(str(project_id))
+    except ValueError:
+        return None, ""
+    with factory() as session:
+        project = session.get(ProjectRecord, project_uuid)
+        if project is None:
+            return None, ""
+        return (project.name or "").strip() or None, (project.description or "").strip()
+
+
 def require_scope(factory, actor, project_id, tenant_id, *, upload=False):
     if factory is None:
         raise ServiceUnavailableError(
@@ -98,6 +113,9 @@ class KnowledgeService:
         await run_in_threadpool(
             require_scope, self.factory, actor, project_id, self.tenant_id
         )
+        project_name, _ = await run_in_threadpool(
+            get_project_metadata, self.factory, project_id
+        )
         resource = self.settings.knowledge_mcp_bindings.get(
             f"{self.tenant_id}:{project_id}"
         )
@@ -111,7 +129,15 @@ class KnowledgeService:
             raise NotFoundError(
                 code="knowledge_not_found", message="Knowledge resource not found"
             )
-        if connection is None and resource is None and self.settings.knowledge_secret:
+        base_url = (
+            getattr(self.settings, "knowledge_gateway_base_url", "") or ""
+        ).strip()
+        if (
+            connection is None
+            and resource is None
+            and self.settings.knowledge_secret
+            and base_url
+        ):
             from platform_api.config import KnowledgeConnection
             from platform_api.modules.knowledge.authorization import mint_knowledge_jwt
 
@@ -121,11 +147,7 @@ class KnowledgeService:
                 tenant_id=self.tenant_id,
                 project_id=project_id,
                 knowledge_base_id=kb_id,
-            )
-            base_url = getattr(
-                self.settings,
-                "knowledge_gateway_base_url",
-                "http://152.136.27.196:8000",
+                project_name=project_name,
             )
             connection = KnowledgeConnection(
                 base_url=base_url,

@@ -57,6 +57,7 @@ where = ["src"]
 "runtime_service.services.demo.showcase_demo" = ["skills/*/SKILL.md", "examples/*", "README.md"]
 
 "runtime_service.services.dearflow_agent" = ["skills/**/*"]
+"runtime_service.services.enterprise_office" = ["fixtures/enterprise_policies/*.md", "README.md"]
 "runtime_service.services.eval_diagnosis" = ["skills/**/*", "README.md"]
 "runtime_service.services.eval_copilot" = ["skills/**/*"]
 "runtime_service.workspace" = ["third_party/deerflow/LICENSE", "third_party/deerflow/PROVENANCE.md"]

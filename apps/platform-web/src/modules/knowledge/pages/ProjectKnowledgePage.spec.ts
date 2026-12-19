@@ -170,6 +170,9 @@ describe("ProjectKnowledgePage.vue", () => {
     const iframe = wrapper.find('[data-testid="iframe-knowledge-assets"]');
     expect(iframe.exists()).toBe(true);
     expect(iframe.attributes("src")).toContain("project_id=proj-ready-1");
+    expect(iframe.attributes("src")).toContain(
+      `project_name=${encodeURIComponent("已建库项目")}`,
+    );
     expect(
       wrapper
         .get('[data-testid="btn-open-graph-console"]')

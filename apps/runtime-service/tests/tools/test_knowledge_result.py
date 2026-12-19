@@ -16,8 +16,10 @@ from runtime_service.runtime.mcp_config import configured_mcp_names
 from runtime_service.runtime.resource_bindings import thread_resource_metadata
 from runtime_service.tools import mcp
 from runtime_service.tools.knowledge import (
+    KNOWLEDGE_GRAPH_TOOL,
     KNOWLEDGE_TOOL,
     knowledge_result_interceptor,
+    project_knowledge_graph_result,
     project_knowledge_result,
 )
 
@@ -291,3 +293,100 @@ def test_v2_requires_locator_and_preserves_empty_no_hit():
         result({"status": "no_hit", "sources": [], "sources_version": 2})
     )
     assert not safe.isError and safe.structuredContent["sources_version"] == 2
+
+
+def test_knowledge_graph_tool_clamps_args_bounds_payload_and_requires_gateway(
+    monkeypatch,
+):
+    oversized = {
+        "status": "ok",
+        "entity_name": "PRJ-Q4-PAY",
+        "nodes": [
+            {
+                "id": f"n-{i}",
+                "label": f"节点-{i}",
+                "entity_type": "project",
+                "description": "说明" * 60,
+                "secret": "PRIVATE",
+            }
+            for i in range(60)
+        ],
+        "edges": [
+            {
+                "source": f"n-{i}",
+                "target": f"n-{i + 1}",
+                "relation": "depends_on",
+                "description": "边描述" * 40,
+                "raw_data": "SECRET",
+            }
+            for i in range(120)
+        ],
+    }
+    projected = project_knowledge_graph_result(result(oversized))
+    assert not projected.isError
+    assert len(projected.content[0].text.encode()) <= 12 * 1024
+    assert len(projected.structuredContent["nodes"]) <= 50
+    assert len(projected.structuredContent["edges"]) <= 100
+    assert "PRIVATE" not in projected.model_dump_json()
+    assert "SECRET" not in projected.model_dump_json()
+
+    req = MCPToolCallRequest(
+        name=KNOWLEDGE_GRAPH_TOOL,
+        args={"entity_name": "PRJ-Q4-PAY", "depth": 99, "max_nodes": 500},
+        server_name="bound",
+    )
+    handler = AsyncMock(return_value=result({"status": "ok", "nodes": [], "edges": []}))
+    graph_res = asyncio.run(knowledge_result_interceptor(req, handler))
+    assert not graph_res.isError
+    sent = handler.call_args.args[0].args
+    assert sent["depth"] == 3 and sent["max_nodes"] == 50
+
+    lightrag_graph = project_knowledge_graph_result(
+        result(
+            {
+                "status": "ok",
+                "entity": "Docling",
+                "nodes": [
+                    {
+                        "name": "Docling",
+                        "type": "TECHNOLOGY",
+                        "description": "Multimodal parser",
+                        "secret": "PRIVATE",
+                    }
+                ],
+                "edges": [
+                    {
+                        "source": "Docling",
+                        "target": "LightRAG",
+                        "weight": 1.0,
+                        "keywords": "chunk_indexing",
+                        "description": "Parses files",
+                    }
+                ],
+            }
+        )
+    )
+    assert not lightrag_graph.isError
+    assert lightrag_graph.structuredContent["entity_name"] == "Docling"
+    assert lightrag_graph.structuredContent["nodes"] == [
+        {"name": "Docling", "type": "TECHNOLOGY", "description": "Multimodal parser"}
+    ]
+    assert lightrag_graph.structuredContent["edges"][0]["keywords"] == "chunk_indexing"
+
+    monkeypatch.delenv("RUNTIME_KNOWLEDGE_MCP_GATEWAY_URL", raising=False)
+    monkeypatch.setenv("RUNTIME_MCP_CONNECTIONS_JSON", "{}")
+    principal = RuntimePrincipal("u", "t", "a", "developer", ("runtime.tool.read",))
+    meta = thread_resource_metadata(
+        kind="mcp",
+        provider="mcp_http",
+        resource_id="knowledge_a",
+        principal=principal,
+        thread_id="thread",
+    )
+    meta["runtime_resource_bindings"]["mcp"]["auth_token"] = "tok-secret"
+    cfg = {
+        "configurable": {"thread_id": "thread"},
+        "metadata": {"__graphharbor_thread_metadata": meta},
+    }
+    with pytest.raises(RuntimeResolutionError):
+        asyncio.run(mcp.load_mcp_tools(cfg, principal, (KNOWLEDGE_GRAPH_TOOL,), ()))

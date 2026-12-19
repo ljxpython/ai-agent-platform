@@ -15,7 +15,11 @@ from runtime_service.runtime.mcp_config import (
     mcp_connections,
 )
 from runtime_service.tools.errors import is_transport_error, tool_error_content
-from runtime_service.tools.knowledge import KNOWLEDGE_TOOL, knowledge_result_interceptor
+from runtime_service.tools.knowledge import (
+    KNOWLEDGE_GRAPH_TOOL,
+    KNOWLEDGE_TOOL,
+    knowledge_result_interceptor,
+)
 from runtime_service.tools.knowledge_upload import knowledge_upload_interceptor
 from runtime_service.workspace.file_refs import MIME_EXT
 
@@ -84,6 +88,10 @@ def _knowledge_schema(tool):
             ],
             "additionalProperties": False,
         }
+        return
+    if tool.name == KNOWLEDGE_GRAPH_TOOL:
+        if isinstance(tool.args_schema, dict):
+            tool.args_schema = {**tool.args_schema, "additionalProperties": False}
         return
     if tool.name not in {KNOWLEDGE_JOB_TOOL, KNOWLEDGE_SUBMIT_TOOL}:
         return
@@ -157,10 +165,13 @@ async def load_mcp_tools(config, principal, requested, reserved, target_servers=
 
             from runtime_service.tools.knowledge import KNOWLEDGE_MCP_TOOLS
 
-            gateway_url = binding.gateway_url or os.getenv(
-                "RUNTIME_KNOWLEDGE_MCP_GATEWAY_URL",
-                "http://152.136.27.196:8000/mcp",
-            )
+            gateway_url = (
+                binding.gateway_url
+                or os.getenv("RUNTIME_KNOWLEDGE_MCP_GATEWAY_URL")
+                or ""
+            ).strip()
+            if not gateway_url:
+                raise ValueError("missing_knowledge_gateway_url")
             if not gateway_url.endswith("/mcp"):
                 gateway_url = gateway_url.rstrip("/") + "/mcp"
             connection = {
