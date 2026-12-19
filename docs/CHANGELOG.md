@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 增强企业级智能体运行时双形态容灾与开发规范（本地验证完成，未部署生产）：新增 `runtime/model_caller.py:ResilientModelCaller` 与中间件共享滑窗熔断、有界重试、Fallback 及 PII 出站脱敏；`enterprise_office_assistant` 全节点切入统一容灾保护并落地主图实体工作记忆、长会话无磁盘滚动摘要与 KV Cache 静态前缀注入；全面升级 `apps/runtime-service/docs/standards/` 涵盖选型决策、Harness 双形态装配、5 层缓存边界与三档代码目录范式。
+
 - 优化 Runtime 全平台模型与配置请求的跨机连接开销（本地验证完成，未部署生产）：新增多租户安全隔离的全局异步 HTTP 连接池（`runtime/http_pool.py`），按事件循环与目标 Origin 安全复用 Keep-Alive 连接并物理禁用跨请求 Cookie 与共享密钥头，自动覆盖 `fetch_model_bundle`、全部 8 个正式图的 LLM 推理客户端构建及办公助手 L0 语义嵌入请求；同步沉淀静态编译 `StateGraph` 通用运行期依赖注册表（`StaticRunDepsStore`）与开发规范更新。
 
 - 新增正式生产样板智能体「企业智能办公助手」（`enterprise_office_assistant`，本地全栈与浏览器联调已验证，未部署生产）：支持在工作台选用该智能体承接单域直查与跨部门复杂办公协同任务，内置重名候选澄清卡、空制度依据防幻觉拦截、跨系统进度/会议口径冲突告警及原生逐项人工审批/改参机制，并全面对接平台项目知识图谱检索（`mcp_query_project_knowledge` / `mcp_query_knowledge_graph`）与运行中排队消息；同步完成 L0 锚点进程级缓存、Trajectory 真实执行耗时埋点、内核 `StateGraph` 单次静态编译、按需 MCP 懒加载与作用域短 TTL MCP 契约缓存优化。

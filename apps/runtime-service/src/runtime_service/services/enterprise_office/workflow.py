@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -22,12 +23,18 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import interrupt
 
+from runtime_service.middlewares.state_size_alert import (
+    measure_state_bytes,
+    resolve_state_size_warn_bytes,
+)
 from runtime_service.middlewares.tool_cache import InMemoryToolCacheStore
 from runtime_service.middlewares.working_memory import (
     is_real_human_message,
     message_text,
 )
 from runtime_service.runtime.contracts import RuntimeContext
+from runtime_service.runtime.model_caller import ResilientModelCaller
+from runtime_service.runtime.run_budget import RunBudget
 from runtime_service.runtime.static_deps import StaticRunDepsStore
 from runtime_service.services.enterprise_office.critic import audit_dag_results
 from runtime_service.services.enterprise_office.dag_executor import (
@@ -50,7 +57,13 @@ from runtime_service.services.enterprise_office.schemas import (
     PendingWriteAction,
     TaskNode,
 )
+from runtime_service.services.enterprise_office.working_memory import (
+    build_office_model_messages,
+    maybe_roll_office_summary,
+    merge_office_working_memory,
+)
 
+logger = logging.getLogger(__name__)
 _MAX_CLARIFY_ROUNDS = 2
 _DIRECT_REPLY_TEXT = (
     "你好！我是企业智能办公助手，可以帮你协同处理会议纪要、项目台账、"
@@ -350,6 +363,7 @@ class OfficeRunDeps:
     cache_store: InMemoryToolCacheStore
     base_ctx: dict[str, Any] = field(default_factory=dict)
     access_policy: str = "review"
+    run_budget: RunBudget | None = None
 
 
 _OFFICE_DEPS_STORE: StaticRunDepsStore[OfficeRunDeps] = StaticRunDepsStore(
@@ -367,8 +381,12 @@ async def _prepare(
     _resolve_run_deps(config)
     messages = list(state.get("messages") or [])
     query = _extract_latest_user_query(messages)
+    working_memory = merge_office_working_memory(
+        messages, state.get("office_working_memory")
+    )
     return {
         "user_query": query,
+        "office_working_memory": working_memory,
         "route_trace": {"clarify_count": 0},
         "execution_plan": None,
         "dag_results": {},
@@ -450,21 +468,37 @@ async def _l1_classify(
     query = state.get("user_query") or ""
     trace = dict(state.get("route_trace") or {})
     messages = list(state.get("messages") or [])
-    decision = await classify_l1(deps.flash_model, query, messages, deps.registry)
+    summary, summarized_until = await maybe_roll_office_summary(
+        deps.flash_model,
+        messages,
+        existing_summary=str(state.get("conversation_summary") or ""),
+        summarized_until=int(state.get("summarized_until_count") or 0),
+    )
+    decision = await classify_l1(
+        deps.flash_model,
+        query,
+        messages,
+        deps.registry,
+        summary=summary,
+        working_memory=state.get("office_working_memory"),
+    )
     trace["l1"] = decision.model_dump(mode="json")
+    update: dict[str, Any] = {
+        "route_trace": trace,
+        "conversation_summary": summary,
+        "summarized_until_count": summarized_until,
+    }
 
     if decision.direct_reply_allowed and not decision.is_multi_intent:
         trace["tier"] = "L1_direct"
-        return {"route_trace": trace}
+        return update
 
     if not should_escalate_to_l2(decision, deps.registry):
         plan = build_single_task_plan(decision, query)
         trace["tier"] = "L1"
-        return {
-            "route_trace": trace,
-            "execution_plan": plan.model_dump(mode="json"),
-        }
-    return {"route_trace": trace}
+        update["execution_plan"] = plan.model_dump(mode="json")
+        return update
+    return update
 
 
 def _after_l1(
@@ -488,11 +522,25 @@ async def _l2_plan(
     trace = dict(state.get("route_trace") or {})
     trace["tier"] = "L2"
     messages = list(state.get("messages") or [])
-    plan = await plan_l2_dag(deps.pro_model, query, messages, deps.registry)
+    plan = await plan_l2_dag(
+        deps.pro_model,
+        query,
+        messages,
+        deps.registry,
+        summary=str(state.get("conversation_summary") or ""),
+        working_memory=state.get("office_working_memory"),
+    )
     return {
         "route_trace": trace,
         "execution_plan": plan.model_dump(mode="json"),
     }
+
+
+def _dag_tool_timeout(deps: OfficeRunDeps) -> float:
+    if deps.run_budget is None:
+        return 30.0
+    remaining = deps.run_budget.soft_deadline_monotonic - time.monotonic()
+    return max(1.0, min(30.0, remaining))
 
 
 async def _dag_execute(
@@ -506,6 +554,7 @@ async def _dag_execute(
         deps.registry,
         context=deps.base_ctx,
         cache_store=deps.cache_store,
+        tool_timeout_seconds=_dag_tool_timeout(deps),
     )
     projected = _project_tool_messages(output.executed_calls, id_prefix="dag")
     update: dict[str, Any] = {
@@ -518,6 +567,9 @@ async def _dag_execute(
     }
     if projected:
         update["messages"] = projected
+        update["office_working_memory"] = merge_office_working_memory(
+            projected, state.get("office_working_memory")
+        )
     return update
 
 
@@ -764,15 +816,37 @@ async def _hitl_gate(
         update["run_started_epoch"] = resumed_epoch
     if projected_writes:
         update["messages"] = projected_writes
+        update["office_working_memory"] = merge_office_working_memory(
+            projected_writes, state.get("office_working_memory")
+        )
     return update
+
+
+def _warn_if_state_bloated(state: Mapping[str, Any]) -> None:
+    threshold = resolve_state_size_warn_bytes()
+    if threshold <= 0:
+        return
+    try:
+        total, top = measure_state_bytes(state)
+    except Exception:
+        return
+    if total >= threshold:
+        ranked = sorted(top.items(), key=lambda kv: kv[1], reverse=True)[:3]
+        logger.warning(
+            "enterprise_office state size %d bytes exceeded warn threshold %d (top keys=%s)",
+            total,
+            threshold,
+            ranked,
+        )
 
 
 async def _synthesize(
     state: EnterpriseOfficeState, config: RunnableConfig
 ) -> dict[str, Any]:
     deps = _resolve_run_deps(config)
+    _warn_if_state_bloated(state)
     started_at, elapsed_ms = _active_elapsed_ms(state)
-    trace = state.get("route_trace")
+    trace = dict(state.get("route_trace") or {}) if state.get("route_trace") else None
     direct_text = state.get("direct_reply_text")
     if direct_text:
         return {
@@ -787,23 +861,34 @@ async def _synthesize(
         }
 
     if (trace or {}).get("tier") == "L1_direct":
-        history_msgs: list[BaseMessage] = [
-            SystemMessage(
-                content=(
-                    "你是企业智能办公助手（Enterprise Office Assistant）。"
-                    "当前回合未调用外部业务工具，请严格根据历史对话消息中真实存在的上下文，简洁、准确地用简体中文直接回答用户问题。"
-                    "若问题涉及尚未检索的企业规章制度或实时业务数据，请如实说明未检索并引导查询，绝不编造。"
-                )
+        direct_sys = SystemMessage(
+            content=(
+                "你是企业智能办公助手（Enterprise Office Assistant）。"
+                "当前回合未调用外部业务工具，请严格根据历史对话消息中真实存在的上下文，简洁、准确地用简体中文直接回答用户问题。"
+                "若问题涉及尚未检索的企业规章制度或实时业务数据，请如实说明未检索并引导查询，绝不编造。"
             )
-        ]
-        for msg in list(state.get("messages") or [])[-16:]:
-            if isinstance(msg, (HumanMessage, AIMessage)):
-                text = message_text(msg).strip()
-                if text:
-                    cls = HumanMessage if isinstance(msg, HumanMessage) else AIMessage
-                    history_msgs.append(cls(content=text))
+        )
+        history_msgs = build_office_model_messages(
+            direct_sys,
+            list(state.get("messages") or []),
+            user_query=str(state.get("user_query") or ""),
+            summary=str(state.get("conversation_summary") or ""),
+            working_memory=state.get("office_working_memory"),
+            max_recent=16,
+        )
         reply_model = deps.flash_model or deps.pro_model
-        response = await reply_model.ainvoke(history_msgs)
+        if isinstance(reply_model, ResilientModelCaller):
+            outcome = await reply_model.ainvoke_with_outcome(history_msgs)
+            response = outcome.message
+            if trace is not None:
+                trace["model_resilience"] = {
+                    "model_used": outcome.model_used,
+                    "attempts": outcome.attempts,
+                    "fallback_used": outcome.fallback_used,
+                    "circuit_state": outcome.circuit_state,
+                }
+        else:
+            response = await reply_model.ainvoke(history_msgs)
         _, final_ms = _active_elapsed_ms(state)
         return {
             "messages": [
@@ -863,12 +948,25 @@ async def _synthesize(
             ]
         }
 
-    response = await deps.pro_model.ainvoke(
-        [
-            SystemMessage(content=_SYNTHESIS_SYSTEM_PROMPT),
-            HumanMessage(content=prompt_text),
-        ]
+    synth_msgs = build_office_model_messages(
+        SystemMessage(content=_SYNTHESIS_SYSTEM_PROMPT),
+        [],
+        user_query=prompt_text,
+        summary=str(state.get("conversation_summary") or ""),
+        working_memory=state.get("office_working_memory"),
     )
+    if isinstance(deps.pro_model, ResilientModelCaller):
+        outcome = await deps.pro_model.ainvoke_with_outcome(synth_msgs)
+        response = outcome.message
+        if trace is not None:
+            trace["model_resilience"] = {
+                "model_used": outcome.model_used,
+                "attempts": outcome.attempts,
+                "fallback_used": outcome.fallback_used,
+                "circuit_state": outcome.circuit_state,
+            }
+    else:
+        response = await deps.pro_model.ainvoke(synth_msgs)
     _, final_ms = _active_elapsed_ms(state)
     return {
         "messages": [
@@ -945,6 +1043,12 @@ def _compile_static_office_graph() -> CompiledStateGraph:
 STATIC_OFFICE_GRAPH: CompiledStateGraph = _compile_static_office_graph()
 
 
+def _wrap_caller(candidate: Any) -> Any:
+    if candidate is None or isinstance(candidate, ResilientModelCaller):
+        return candidate
+    return ResilientModelCaller(primary_model=candidate)
+
+
 def build_office_graph(
     *,
     registry: DomainRegistry | None = None,
@@ -955,6 +1059,7 @@ def build_office_graph(
     cache_store: InMemoryToolCacheStore | None = None,
     tool_context: Mapping[str, Any] | None = None,
     access_policy: str = "review",
+    run_budget: RunBudget | None = None,
     probe_only: bool = False,
 ) -> CompiledStateGraph:
     """Bind per-run dependencies onto the statically compiled enterprise office StateGraph."""
@@ -968,11 +1073,12 @@ def build_office_graph(
         OfficeRunDeps(
             registry=active_registry,
             semantic_router=active_router,
-            flash_model=flash_model,
-            pro_model=pro_model,
+            flash_model=_wrap_caller(flash_model),
+            pro_model=_wrap_caller(pro_model),
             synthesize_agent=synthesize_agent,
             cache_store=active_cache,
             base_ctx=dict(tool_context or {}),
             access_policy=access_policy,
+            run_budget=run_budget,
         ),
     )

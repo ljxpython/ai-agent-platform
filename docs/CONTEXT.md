@@ -18,7 +18,7 @@ Task23当前批准的双机迁移、单并发连续容量及合并后联合读�
 
 用户于2026-11-21批准沉淀OOM经验：Runtime内部CHAIN采集去重写入本仓经验库；有界取证、软内存阈值与Loki标签治理写入关联EvalFlow经验库，索引已更新。该知识提交仅文档；随后Task22的正式加载与生产验收单独留证。
 
-> **最后更新：** 2026-12-19（已完成 `runtime-service` 底座升级：新增多租户安全隔离异步 HTTP 连接池 `runtime/http_pool.py` 接入 `fetch_model_bundle` / `build_model`（覆盖全平台 8 个生产图）与 L0 Embedder，抽出公共静态图运行期依赖表 `runtime/static_deps.py:StaticRunDepsStore` 并迁移 `enterprise_office/workflow.py` 复用，同步补充第一性原理 4 条工程克制红线与 `runtime-service/docs/standards/`；紧接在 `20261219-enterprise-office-assistant` 专题 01–06 本地全栈 `done`（未部署生产）之后。）
+> **最后更新：** 2026-12-19（已完成 `runtime-service` 双形态 Harness 与底座第二阶段升级（未部署生产）：新增面向 `Typed StateGraph` 的 `runtime/model_caller.py:ResilientModelCaller`（与中间件共享 `ModelCircuitBreaker`、瞬态重试/Fallback、PII 脱敏与 `RunBudget` 超时钳位），并在 `enterprise_office` 落地方案 A（全节点受容灾/脱敏保护、主图实体工作记忆与无磁盘滚动摘要、`inject_turn_context` 静态前缀、State 体积观测）；同步将 `apps/runtime-service/docs/standards/` 升级为含架构选型、双形态 Harness 装配、5 层缓存边界与三档代码目录范式的完整开发标准。）
 > **AI 读取规则：** 每次新会话开始前主动读此文件；改动完成后更新对应行。
 > **维护规则（渐进式快照）：**
 > - 「最近改动」只保留最新一条完整描述；新条目写入时将上一条折叠进「本月归并」

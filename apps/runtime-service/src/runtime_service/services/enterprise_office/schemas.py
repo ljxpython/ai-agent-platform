@@ -183,6 +183,8 @@ class EnterpriseOfficeState(TypedDict):
 
     messages: Annotated[Sequence[AnyMessage], add_messages]
     office_working_memory: NotRequired[Annotated[dict[str, Any], PrivateStateAttr]]
+    conversation_summary: NotRequired[str]
+    summarized_until_count: NotRequired[int]
     user_query: NotRequired[str]
     route_trace: NotRequired[dict[str, Any]]
     execution_plan: NotRequired[dict[str, Any] | None]

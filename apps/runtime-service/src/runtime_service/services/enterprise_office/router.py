@@ -26,6 +26,9 @@ from runtime_service.services.enterprise_office.schemas import (
     L1Decision,
     TaskNode,
 )
+from runtime_service.services.enterprise_office.working_memory import (
+    build_office_model_messages,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -439,6 +442,9 @@ async def classify_l1(
     user_query: str,
     history: Sequence[BaseMessage],
     registry: DomainRegistry,
+    *,
+    summary: str = "",
+    working_memory: Mapping[str, Any] | None = None,
 ) -> L1Decision:
     """Run L1 Flash structured triage; falls back safely to L2 escalation on parse failure."""
     adapter = SchemaAdapter(L1Decision)
@@ -450,19 +456,17 @@ async def classify_l1(
             f"输出字段契约：\n{adapter.field_summary()}"
         )
     )
-    tail_history = [
-        m
-        for m in history[-8:]
-        if isinstance(m, (HumanMessage, AIMessage)) and _message_text(m).strip()
-    ][-6:]
-    if (
-        not tail_history
-        or _message_text(tail_history[-1]).strip() != user_query.strip()
-    ):
-        tail_history.append(HumanMessage(content=user_query))
+    prompt_messages = build_office_model_messages(
+        sys_msg,
+        history,
+        user_query=user_query,
+        summary=summary,
+        working_memory=working_memory,
+        max_recent=6,
+    )
     try:
         return await invoke_structured_with_repair(
-            flash_model, [sys_msg, *tail_history], L1Decision, max_repairs=2
+            flash_model, prompt_messages, L1Decision, max_repairs=2
         )
     except Exception as exc:
         logger.warning("L1 classification failed, escalating to L2: %s", exc)

@@ -15,10 +15,11 @@ from support import BindableFakeMessagesChatModel
 
 from runtime_service.errors import RuntimeAuthError
 from runtime_service.graphs import enterprise_office_assistant
-from runtime_service.middlewares import ReadOnlyToolCacheMiddleware
+from runtime_service.middlewares import InMemoryToolCacheStore
 from runtime_service.runtime import (
     ModelConnectionBundle,
     ModelResiliencePolicy,
+    ResilientModelCaller,
     RuntimePolicy,
     RuntimePrincipal,
     runtime_context_hash,
@@ -35,6 +36,9 @@ from runtime_service.services.enterprise_office.capabilities import (
 from runtime_service.services.enterprise_office.working_memory import (
     OFFICE_MEMORY_PROFILE,
     OfficeWorkingMemoryMiddleware,
+    build_office_model_messages,
+    maybe_roll_office_summary,
+    merge_office_working_memory,
 )
 from runtime_service.tools import mcp
 from runtime_service.tools.knowledge import (
@@ -270,19 +274,16 @@ def test_authorized_wiring_mounts_knowledge_mcp_and_read_only_cache(
     monkeypatch.setattr(module, "with_langfuse_tracing", lambda ag, *_a, **_k: ag)
 
     captured: dict[str, object] = {}
-    real_create_agent = module.create_agent
     real_build_graph = module.build_office_graph
-
-    def spy_create_agent(*args, **kwargs):
-        captured["tools"] = kwargs.get("tools", [])
-        captured["middleware"] = kwargs.get("middleware", [])
-        return real_create_agent(*args, **kwargs)
 
     def spy_build_graph(*args, **kwargs):
         captured["registry"] = kwargs.get("registry")
+        captured["flash_model"] = kwargs.get("flash_model")
+        captured["pro_model"] = kwargs.get("pro_model")
+        captured["cache_store"] = kwargs.get("cache_store")
+        captured["synthesize_agent"] = kwargs.get("synthesize_agent")
         return real_build_graph(*args, **kwargs)
 
-    monkeypatch.setattr(module, "create_agent", spy_create_agent)
     monkeypatch.setattr(module, "build_office_graph", spy_build_graph)
 
     cfg_with_binding = {
@@ -307,7 +308,11 @@ def test_authorized_wiring_mounts_knowledge_mcp_and_read_only_cache(
     assert registry.has_tool("knowledge", KNOWLEDGE_LIST_DOCS_TOOL)
     assert registry.has_tool("knowledge", KNOWLEDGE_STATS_TOOL)
     assert not registry.has_tool("knowledge", "mcp_submit_project_knowledge_document")
-    assert captured["tools"] == []
+    assert captured["synthesize_agent"] is None
+    assert isinstance(captured["flash_model"], ResilientModelCaller)
+    assert isinstance(captured["pro_model"], ResilientModelCaller)
+    assert captured["flash_model"].pii_config is not None
+    assert isinstance(captured["cache_store"], InMemoryToolCacheStore)
 
     # Static StateGraph compile verification: compiled graph shares pre-built PregelNode instances
     from runtime_service.services.enterprise_office.workflow import STATIC_OFFICE_GRAPH
@@ -336,13 +341,65 @@ def test_authorized_wiring_mounts_knowledge_mcp_and_read_only_cache(
     assert stats_res["status"] == "ok" and stats_res["total_documents"] == 6
     assert "tenant_id" not in stats_res and "project_id" not in stats_res
     assert client.get_tools.await_count == 1
+    assert set(OFFICE_READ_TOOLS) and not (
+        set(OFFICE_READ_TOOLS) & set(OFFICE_WRITE_TOOLS)
+    )
 
-    cache_mws = [
-        m for m in captured["middleware"] if isinstance(m, ReadOnlyToolCacheMiddleware)
-    ]
-    assert len(cache_mws) == 1
-    cached = cache_mws[0].allowed_tools
-    assert KNOWLEDGE_TOOL in cached and KNOWLEDGE_GRAPH_TOOL in cached
-    assert KNOWLEDGE_LIST_DOCS_TOOL in cached and KNOWLEDGE_STATS_TOOL in cached
-    assert set(OFFICE_READ_TOOLS) <= set(cached)
-    assert not (set(OFFICE_WRITE_TOOLS) & set(cached))
+
+def test_office_working_memory_kv_prefix_and_rolling_summary() -> None:
+    history = []
+    for i in range(9):
+        history.append(HumanMessage(content=f"第{i + 1}轮：查看 PRJ-Q4-PAY"))
+        history.append(AIMessage(content=f"第{i + 1}轮回复已完成"))
+
+    mem = merge_office_working_memory(
+        [
+            HumanMessage(content="查李明 PRJ-Q4-PAY"),
+            ToolMessage(
+                content=json.dumps({"status": "ok", "emp_id": "EMP-1001"}),
+                tool_call_id="c1",
+                name="lookup_employee",
+            ),
+        ],
+        None,
+    )
+    assert "PRJ-Q4-PAY" in mem["pinned_entities"]["project_code"]
+    assert "EMP-1001" in mem["pinned_entities"]["employee_code"]
+
+    summarizer = SimpleNamespace(
+        ainvoke=AsyncMock(
+            return_value=AIMessage(content="早期讨论了 PRJ-Q4-PAY 与 EMP-1001。")
+        )
+    )
+    summary, until = asyncio.run(
+        maybe_roll_office_summary(summarizer, history, trigger_turns=16, keep_recent=8)
+    )
+    assert "PRJ-Q4-PAY" in summary
+    assert until == 10
+    summarizer.ainvoke.assert_awaited_once()
+
+    # Short history skips summarization completely
+    short_summary, short_until = asyncio.run(
+        maybe_roll_office_summary(
+            summarizer, history[:4], trigger_turns=16, keep_recent=8
+        )
+    )
+    assert short_summary == "" and short_until == 0
+    assert summarizer.ainvoke.await_count == 1
+
+    # KV Cache invariant: static SystemMessage untouched; summary & working memory injected before last HumanMessage
+    from langchain_core.messages import SystemMessage
+
+    sys_msg = SystemMessage(content="STATIC_SYSTEM_PROMPT")
+    assembled = build_office_model_messages(
+        sys_msg,
+        history[-4:],
+        user_query="继续提交审批",
+        summary=summary,
+        working_memory=mem,
+    )
+    assert assembled[0].content == "STATIC_SYSTEM_PROMPT"
+    assert assembled[-1].content == "继续提交审批"
+    assert assembled[-2].name == "office_turn_context"
+    assert "早期对话滚动摘要" in assembled[-2].content
+    assert "EMP-1001" in assembled[-2].content

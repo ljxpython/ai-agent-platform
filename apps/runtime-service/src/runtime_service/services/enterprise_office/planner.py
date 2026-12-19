@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
@@ -15,6 +15,9 @@ from runtime_service.services.enterprise_office.router import (
     invoke_structured_with_repair,
 )
 from runtime_service.services.enterprise_office.schemas import ExecutionPlan
+from runtime_service.services.enterprise_office.working_memory import (
+    build_office_model_messages,
+)
 
 _L2_SYSTEM_PROMPT = """你是企业智能办公助手的 L2 旗舰 DAG 任务规划器。请根据用户需求与可用垂直域工具目录，输出一个可并发执行的有向无环图 ExecutionPlan JSON。
 
@@ -94,6 +97,8 @@ async def plan_l2_dag(
     history: Sequence[BaseMessage],
     registry: DomainRegistry,
     *,
+    summary: str = "",
+    working_memory: Mapping[str, Any] | None = None,
     max_repairs: int = 2,
 ) -> ExecutionPlan:
     """Ask Pro Planner for an ExecutionPlan and statically verify DAG + registry rules."""
@@ -105,20 +110,14 @@ async def plan_l2_dag(
             f"输出字段契约：\n{adapter.field_summary()}"
         )
     )
-    tail = [
-        m
-        for m in history[-10:]
-        if isinstance(m, (HumanMessage, AIMessage))
-        and (
-            isinstance(m.content, str)
-            and m.content.strip()
-            or isinstance(m.content, list)
-            and bool(m.content)
-        )
-    ][-8:]
-    if not tail or getattr(tail[-1], "content", "") != user_query:
-        tail.append(HumanMessage(content=user_query))
-    convo: list[BaseMessage] = [sys_msg, *tail]
+    convo = build_office_model_messages(
+        sys_msg,
+        history,
+        user_query=user_query,
+        summary=summary,
+        working_memory=working_memory,
+        max_recent=8,
+    )
 
     for attempt in range(max_repairs + 1):
         plan = await invoke_structured_with_repair(

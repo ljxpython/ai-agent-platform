@@ -4,16 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import math
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
-from email.utils import parsedate_to_datetime
 
-import anthropic
-import httpx
-import openai
 from deepagents.middleware.summarization import (
     SummarizationMiddleware,
     create_summarization_middleware,
@@ -26,7 +20,7 @@ from langchain.agents.middleware import (
 )
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.callbacks.base import BaseCallbackManager
-from langchain_core.exceptions import ContextOverflowError, ModelError
+from langchain_core.exceptions import ContextOverflowError
 from langchain_core.messages import AIMessage
 from langchain_deepseek import ChatDeepSeek
 from langchain_openai import ChatOpenAI
@@ -38,113 +32,15 @@ from runtime_service.middlewares.circuit_breaker import ModelCircuitBreaker
 from runtime_service.middlewares.pii_redaction import PiiSummarizationMiddleware
 from runtime_service.observability.errors import classify_exception
 from runtime_service.runtime.contracts import ModelResiliencePolicy
+from runtime_service.runtime.model_caller import (
+    is_transient_model_error,
+    model_failure_code,
+    retry_after_seconds,
+)
 from runtime_service.runtime.pii import PiiRedactionConfig
 from runtime_service.runtime.run_budget import read_run_budget
 
 logger = logging.getLogger(__name__)
-_STATUS_CODES = {408, 429, 500, 502, 503, 504, 529}
-_SDK_ERRORS = (openai.APIError, anthropic.APIError)
-_QUOTA_CODES = {"insufficient_quota", "billing_hard_limit_reached", "billing_error"}
-_INCOMPATIBLE_CODES = {
-    "unsupported_parameter",
-    "unsupported_value",
-    "unsupported_content_type",
-    "unsupported_image",
-    "unsupported_tool",
-    "model_not_supported",
-}
-_TRANSPORT_ERRORS = (
-    TimeoutError,
-    ConnectionError,
-    httpx.TimeoutException,
-    httpx.NetworkError,
-    httpx.RemoteProtocolError,
-    openai.APIConnectionError,
-    anthropic.APIConnectionError,
-)
-
-
-def _provider_error(exc: Exception) -> Exception:
-    if isinstance(exc, ModelError) and isinstance(exc.__cause__, _SDK_ERRORS):
-        return exc.__cause__
-    return exc
-
-
-def _provider_codes(exc: Exception) -> set[str]:
-    body = getattr(_provider_error(exc), "body", None)
-    detail = body.get("error", body) if isinstance(body, Mapping) else None
-    if not isinstance(detail, Mapping):
-        return set()
-    return {
-        value for key in ("code", "type") if isinstance(value := detail.get(key), str)
-    }
-
-
-def is_transient_model_error(exc: Exception) -> bool:
-    if isinstance(exc, (RuntimeErrorBase, ContextOverflowError, GraphBubbleUp)):
-        return False
-    provider = _provider_error(exc)
-    if isinstance(provider, _SDK_ERRORS):
-        if _provider_codes(exc) & _QUOTA_CODES:
-            return False
-        status = getattr(provider, "status_code", None)
-        if status is not None:
-            return status in _STATUS_CODES
-    if isinstance(exc, ModelError):
-        return exc.is_retryable
-    return isinstance(provider, _TRANSPORT_ERRORS)
-
-
-def retry_after_seconds(exc: Exception) -> float:
-    response = getattr(_provider_error(exc), "response", None)
-    raw = (
-        response.headers.get("retry-after")
-        if isinstance(response, httpx.Response)
-        else None
-    )
-    if not raw:
-        return 0.0
-    try:
-        seconds = float(raw)
-    except ValueError:
-        try:
-            value = parsedate_to_datetime(raw)
-            seconds = (
-                value.replace(tzinfo=value.tzinfo or UTC) - datetime.now(UTC)
-            ).total_seconds()
-        except (ValueError, TypeError, OverflowError):
-            return 0.0
-    return max(0.0, seconds) if math.isfinite(seconds) else 0.0
-
-
-def model_failure_code(
-    exc: BaseException,
-    *,
-    partial: bool = False,
-    budget_expired: bool = False,
-    fallback: bool = False,
-) -> str | None:
-    if isinstance(exc, (RuntimeErrorBase, GraphBubbleUp)):
-        return None
-    if isinstance(exc, ContextOverflowError):
-        return (
-            "runtime.model.stream_interrupted"
-            if partial
-            else "runtime.model.provider_rejected"
-        )
-    if not isinstance(exc, (*_SDK_ERRORS, *_TRANSPORT_ERRORS, ModelError)):
-        return None
-    if partial:
-        return "runtime.model.stream_interrupted"
-    if budget_expired:
-        return "runtime.model.retry_budget_exceeded"
-    if fallback and _provider_codes(exc) & _INCOMPATIBLE_CODES:
-        return "runtime.model.fallback_incompatible"
-    return (
-        "runtime.model.retry_exhausted"
-        if is_transient_model_error(exc)
-        else "runtime.model.provider_rejected"
-    )
 
 
 def _has_content(content: object) -> bool:

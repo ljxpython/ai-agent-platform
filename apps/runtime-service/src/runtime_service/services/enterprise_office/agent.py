@@ -4,32 +4,20 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from langchain.agents import create_agent
 from langchain_core.runnables import RunnableConfig
 from langgraph.pregel import Pregel
 
 from runtime_service.errors import RuntimeAuthError
-from runtime_service.middlewares import (
-    DEFAULT_STATE_SIZE_WARN_BYTES,
-    ExecutionBudgetMiddleware,
-    InMemoryToolCacheStore,
-    ReadOnlyToolCacheMiddleware,
-    SoftToolCallBudgetMiddleware,
-    StateSizeAlertMiddleware,
-    TimeoutWrapupMiddleware,
-    ToolTimeoutMiddleware,
-    build_in_memory_context_head_middlewares,
-    build_in_memory_context_tail_middlewares,
-    build_loop_detection_middlewares,
-    build_model_resilience_middlewares,
-)
+from runtime_service.middlewares import InMemoryToolCacheStore
 from runtime_service.observability import with_langfuse_tracing
 from runtime_service.observability.startup import StartupDiagnostics
 from runtime_service.runtime import (
     AgentDefaults,
-    RuntimeContext,
+    ResilientModelCaller,
     build_fallback_model,
     build_model,
+    circuit_breaker_enabled,
+    default_model_circuit_breaker,
     fetch_model_bundle,
     parse_runtime_context,
     reject_untrusted_configurable,
@@ -43,16 +31,12 @@ from runtime_service.runtime.pii import pii_config_for_facts
 from runtime_service.runtime.run_budget import RUN_BUDGET_KEY, read_run_budget
 from runtime_service.services.enterprise_office.capabilities import (
     LOCAL_TOOL_NAMES,
-    OFFICE_READ_TOOLS,
 )
 from runtime_service.services.enterprise_office.domain_registry import DomainRegistry
 from runtime_service.services.enterprise_office.domains import (
     build_office_domain_registry,
 )
-from runtime_service.services.enterprise_office.prompts import (
-    OFFICE_SUMMARY_PROMPT,
-    SYSTEM_PROMPT,
-)
+from runtime_service.services.enterprise_office.prompts import SYSTEM_PROMPT
 from runtime_service.services.enterprise_office.router import (
     SemanticRouter,
     build_l0_routes,
@@ -61,10 +45,6 @@ from runtime_service.services.enterprise_office.router import (
 from runtime_service.services.enterprise_office.workflow import (
     DEP_CONFIG_KEY,
     build_office_graph,
-)
-from runtime_service.services.enterprise_office.working_memory import (
-    OfficeAgentState,
-    OfficeWorkingMemoryMiddleware,
 )
 from runtime_service.tools.knowledge import (
     KNOWLEDGE_GRAPH_TOOL,
@@ -129,19 +109,25 @@ async def get_agent(config: RunnableConfig) -> Pregel:
         pro_mode = resolve_mode("pro")
         flash_mode = resolve_mode("flash")
 
-        def model_builder(candidate):
-            built = build_model(candidate, connection=bundle.primary, max_retries=0)
-            return apply_reasoning(built, pro_mode)[0]
-
-        primary_model = model_builder(resolved)
+        primary_model = apply_reasoning(
+            build_model(resolved, connection=bundle.primary, max_retries=0),
+            pro_mode,
+        )[0]
         flash_model = apply_reasoning(
             build_model(resolved, connection=bundle.primary, max_retries=0),
             flash_mode,
         )[0]
-        summary_model = flash_model
-        fallback_model = build_fallback_model(resolved, bundle)
-        if fallback_model is not None:
-            fallback_model = apply_reasoning(fallback_model, pro_mode)[0]
+        fallback_base = build_fallback_model(resolved, bundle)
+        pro_fallback = (
+            apply_reasoning(fallback_base, pro_mode)[0]
+            if fallback_base is not None
+            else None
+        )
+        flash_fallback = (
+            apply_reasoning(build_fallback_model(resolved, bundle), flash_mode)[0]
+            if fallback_base is not None
+            else None
+        )
 
         is_run_create = facts.scope.operation == "run-create"
         requested_mcp = tuple(
@@ -183,66 +169,24 @@ async def get_agent(config: RunnableConfig) -> Pregel:
         startup.metadata["model_id"] = resolved.model_id
 
         cache_store = InMemoryToolCacheStore()
-        cacheable_tools = (*OFFICE_READ_TOOLS, *READ_ONLY_KNOWLEDGE_TOOLS)
-        observed_tools = cacheable_tools
-        middleware = [
-            *build_in_memory_context_head_middlewares(
-                summary_model=summary_model,
-                summary_prompt=OFFICE_SUMMARY_PROMPT,
-                pii_config=pii,
-                principal=facts.principal,
-                policy=facts.policy,
-                defaults=DEFAULTS,
-                base_model=primary_model,
-                model_builder=model_builder,
-            ),
-            OfficeWorkingMemoryMiddleware(),
-            ExecutionBudgetMiddleware(
-                run_limit=24, exit_behavior="end", graph_key=GRAPH_ID
-            ),
-            SoftToolCallBudgetMiddleware(
-                run_limit=32, warning_calls=6, graph_key=GRAPH_ID
-            ),
-            TimeoutWrapupMiddleware(budget, graph_key=GRAPH_ID),
-            *build_loop_detection_middlewares(
-                list(requested_mcp) if is_run_create else [],
-                observed_tools=observed_tools,
-                scope="primary",
-                graph_key=GRAPH_ID,
-                metadata=startup.metadata,
-            ),
-            ReadOnlyToolCacheMiddleware(
-                allowed_tools=cacheable_tools,
-                store=cache_store,
-                graph_key=GRAPH_ID,
-            ),
-            ToolTimeoutMiddleware(),
-            *build_model_resilience_middlewares(
-                policy=bundle.policy,
-                fallback_model=fallback_model,
-                primary_model_id=resolved.model_id,
-                retry_metadata=startup.metadata,
-                delegated=bundle.policy.enabled,
-                context_recovery=True,
-                scope="primary",
-            ),
-            *build_in_memory_context_tail_middlewares(
-                model=primary_model,
-                pii_config=pii,
-            ),
-            StateSizeAlertMiddleware(
-                warn_bytes=DEFAULT_STATE_SIZE_WARN_BYTES, graph_key=GRAPH_ID
-            ),
-        ]
-
-        synthesize_agent = create_agent(
-            model=primary_model,
-            tools=[],
-            middleware=middleware,
-            system_prompt=SYSTEM_PROMPT,
-            state_schema=OfficeAgentState,
-            context_schema=RuntimeContext,
-            name=f"{GRAPH_ID}_synthesizer",
+        breaker = default_model_circuit_breaker() if circuit_breaker_enabled() else None
+        flash_caller = ResilientModelCaller(
+            primary_model=flash_model,
+            fallback_model=flash_fallback,
+            policy=bundle.policy,
+            primary_model_id=resolved.model_id,
+            pii_config=pii,
+            circuit_breaker=breaker,
+            run_budget=budget,
+        )
+        pro_caller = ResilientModelCaller(
+            primary_model=primary_model,
+            fallback_model=pro_fallback,
+            policy=bundle.policy,
+            primary_model_id=resolved.model_id,
+            pii_config=pii,
+            circuit_breaker=breaker,
+            run_budget=budget,
         )
 
         thread_id = str(configurable.get("thread_id") or "")
@@ -253,9 +197,8 @@ async def get_agent(config: RunnableConfig) -> Pregel:
         compiled = build_office_graph(
             registry=registry,
             semantic_router=semantic_router,
-            flash_model=flash_model,
-            pro_model=primary_model,
-            synthesize_agent=synthesize_agent,
+            flash_model=flash_caller,
+            pro_model=pro_caller,
             cache_store=cache_store,
             tool_context={
                 "tenant_id": facts.principal.tenant_id,
@@ -265,6 +208,7 @@ async def get_agent(config: RunnableConfig) -> Pregel:
                 "run_id": run_id,
             },
             access_policy=context.access_policy,
+            run_budget=budget,
             probe_only=False,
         )
 

@@ -32,16 +32,16 @@
 > | 探索路径不可穷举、须看中间结果动态决策 | **单主控受控 Agent**（`create_agent` / `create_deep_agent`） | 无预算/防循环边界的 `while True` |
 > | 多领域复杂任务且可拆独立子问题 | **主从编排 / DAG 并发**（`Orchestrator-Worker`） | 多个 Agent 平级自由群聊互发消息 |
 
-### 2.1 按交互形态选 Agent
+### 2.1 按交互形态选 Agent（含单 Agent vs 多 Agent）
 
-| 需求 | 起点 | 优先参考 |
+| 需求 | 起点与协同形态 | 优先参考 |
 |---|---|---|
-| 模型按问题调用少量业务工具 | `create_agent` | `reference_agent`、`platform_assistant` |
-| 明确步骤、条件分支、审批/恢复点、高频客服/办公分诊 | Typed `StateGraph`（**静态单次编译**），仅推理节点调用模型 | `enterprise_office_assistant`（标准样板）、`workflow_demo` |
-| 文件工作、按需 Skills、Docker 沙箱、动态 MCP 工具集、长任务委派 | `create_deep_agent`（**按 Run 动态装配 Rebuild**） | `showcase_demo`、`dearflow_agent` |
-| 为现有图增加一种业务动作 | 先扩展该 Service 的工具与装配 | 原图组合根及对应测试 |
+| 模型按问题自主调用少量业务工具（单轮/短会话） | **单 Agent**：`create_agent` | `reference_agent`、`platform_assistant` |
+| 明确步骤、条件分支、审批/恢复点、高频客服或跨系统分诊 | **静态 `Typed StateGraph` + DAG 并发编排**（`Compile Once`，主控调度只读域/写审批） | `enterprise_office_assistant`（标准样板）、`workflow_demo` |
+| 文件工作、按需 Skills、Docker 沙箱、动态 MCP 工具集、需拆解只读子调研 | **主从多 Agent**：`create_deep_agent` + 受限只读 Subagent（**按 Run 动态装配 Rebuild**） | `showcase_demo`、`dearflow_agent`、`eval_diagnosis` |
+| 为现有图增加一种业务动作 | 先扩展该 Service 的工具/垂直域与装配 | 原图组合根及对应测试 |
 
-不要仅为“以后可能复杂”采用 Deep Agent 或多 Agent；也不要用 Prompt 模拟必须可靠执行的业务流程。官方概念见[资料导航](runtime-service-reading-guide.md#官方资料怎么查)。
+> **单 Agent vs 多 Agent 的硬约束**：能用一个单 Loop Agent（`create_agent`）或一个静态 `StateGraph` 串起来的问题，绝不为了“显得高级”拆成多个 Agent；**确定要多 Agent 协作时，只允许「主从式（Orchestrator-Worker / DAG 并发）」或「显式状态移交（StateGraph 节点）」，严禁平级多 Agent 自由群聊互发消息**。不要仅为“以后可能复杂”采用 Deep Agent，也不要用 Prompt 模拟必须可靠执行的业务流程。官方概念见[资料导航](runtime-service-reading-guide.md#官方资料怎么查)。
 
 ### 2.2 按负载与定制性选构图模式：高频静态图 vs 动态 Rebuild
 
@@ -54,6 +54,18 @@
 
 > **为什么企业客服/确定性协同场景不要每轮 Rebuild？**
 > 在高频场景下，每次重新 `StateGraph.compile()`、同步握手远端 MCP、现建底层 HTTP/模型客户端以及按轮触发观测 SDK 同步查询，会把数百毫秒到数秒全浪费在初始化上。将**拓扑骨架、HTTP 传输连接池（`runtime/http_pool.py` 按 loop+origin 安全复用、禁用 Cookie 且不存密钥）、L0 锚点向量、模型/工具契约元数据**分别按明确边界复用，同时保留**每次请求的鉴权、Context 验签、`auth_token` 注入与 State 持久化**，才能兼具极速响应与多租户安全隔离。进一步架构克制四条生产红线见 [第一性原理：工程实现克制](../../../../docs/knowledge/enterprise-agent-architecture-first-principles-theory.md#32-工程实现克制四条生产红线)。
+
+### 2.3 六大企业级支柱 Harness 装配速查（先看双形态，再写业务代码）
+
+写新 Agent 前对照下表决定每一层怎么接（详细调用与 5 层缓存规则见 [公共组件与中间件使用手册](runtime-components-and-middlewares.md)）：
+
+| 生产支柱 | Loop 图（`create_agent` / `create_deep_agent`）直接用 | 静态工作流（`Typed StateGraph`）直接调 |
+|---|---|---|
+| **1. 确定性控制与护栏** | `build_model_resilience_middlewares(...)`、`ExecutionBudgetMiddleware`、`LoopDetectionMiddleware`、`ToolTimeoutMiddleware` | `runtime/model_caller.py:ResilientModelCaller`（共享熔断+重试+Fallback+预算）、`SchemaAdapter`、DAG `asyncio.timeout`、确定性拓扑校验 |
+| **2. 上下文工程与记忆** | `build_in_memory_context_head_middlewares` / `build_summarization_middlewares`、`ToolOutputPruningMiddleware`、`WorkingMemoryMiddleware` | `extract_working_memory` + `format_working_memory_anchor`、`inject_turn_context`、无磁盘滚动摘要、`measure_state_bytes`、Checkpointer `State` 持久化 |
+| **3. 工具安全与权限边界** | `PiiRedactionMiddleware`、`HumanInTheLoopMiddleware`、服务端 `ResourceBinding` | `ResilientModelCaller` 内置 `redact_messages`、服务端注入上下文、高危写动作 `interrupt()` + `State` 幂等键、只读三段式可自愈报错 |
+| **4. 5 层分层缓存** | `http_pool.py` + `turn_context.py`（KV 前缀） + `ReadOnlyToolCacheMiddleware` | `http_pool.py` + `STATIC_GRAPH`/`StaticRunDepsStore` + `inject_turn_context`（KV 前缀） + `InMemoryToolCacheStore`/MCP 120s TTL + `MLflow` 实验缓存 |
+| **5. 可观测与延迟成本** | `StartupDiagnostics`、`with_langfuse_tracing`、`runtime/modes.py`（Flash/Pro） | 同左 + 节点级真实 `route_trace`（含模型降级与耗时）、L0 0ms 词表短路 + `flash`/`pro` 分级、`TRACING_PROVIDER` 单选 |
 
 ## 3. 当前模块架构
 
@@ -86,32 +98,52 @@ runtime_service/services/<service>/agent.py：业务组合根
 
 **业务边界：** Platform API 管理策略与目录，Runtime 验证并执行；GraphHarbor 持有运行/恢复事实。业务 Agent 不重建用户管理、模型配置中心、Run 队列或 checkpoint 状态机。
 
-## 4. 新 Service 的目录怎么分
+## 4. 代码目录设计范式（按三档规模选，禁止过度建包）
 
-下面是职责示意，不是要求一次创建全部文件：
+不要一来就建齐十几个目录；按前面选定的架构形态套用下面三档之一，**按需新增，不预留空文件**：
 
 ```text
-src/runtime_service/
-├── graphs/<graph_id>.py
-└── services/<service_name>/
-    ├── __init__.py
-    ├── agent.py           # get_agent：唯一业务组合根
-    ├── README.md          # 用途、边界、入口、工具、配置、验证
-    ├── prompts.py        # 有独立提示词时
-    ├── tools.py          # 有私有业务工具时；规模确有需要再变 tools/
-    ├── schemas.py        # 有业务输入/输出或状态时
-    ├── workflow.py       # 有确定流程时
-    ├── subagents.py      # 有明确委派角色时
-    ├── backend.py        # 需要服务特有资源适配时，优先复用公共 Workspace
-    └── skills/           # 确有按需知识资源时
-tests/services/<service_name>/
+# 档位 A：轻量工具 Agent（create_agent，参考 reference_agent / platform_assistant）
+services/<service_name>/
+├── __init__.py
+├── agent.py           # get_agent：组合根（鉴权、模型、presets 中间件切片、create_agent）
+├── prompts.py         # 静态提示词（严禁读 env 或发网络请求）
+├── tools.py           # 仅少量私有只读/业务工具
+├── capabilities.py    # 声明工具目录，供 runtime/capabilities.py 聚合
+└── README.md
+
+# 档位 B：高频静态工作流 / 多域协同（Typed StateGraph，参考 enterprise_office）
+services/<service_name>/
+├── __init__.py
+├── agent.py           # get_agent：鉴权、ResilientModelCaller、MCP 懒加载，绑定 StaticRunDepsStore
+├── workflow.py        # 模块级 STATIC_GRAPH = graph.compile(...)、节点编排、State 汇总与体积预警
+├── schemas.py         # TypedDict Graph State（含工作记忆/摘要/幂等键）与 Pydantic 契约
+├── router.py / planner.py / critic.py / dag_executor.py  # 路由、DAG 规划校验、并发执行、后置护栏
+├── working_memory.py  # 领域实体正则锚点、KV Cache 安全的消息装配与无磁盘滚动摘要
+├── domain_registry.py + domains/  # 垂直域工具表（多域超过 3 个工具模块时再拆目录）
+└── capabilities.py + prompts.py + README.md
+
+# 档位 C：复杂自主长程 Agent（create_deep_agent，参考 dearflow_agent / showcase_demo）
+services/<service_name>/
+├── __init__.py
+├── agent.py           # get_agent：按 run-create 装配 Sandbox/Skills/Subagents 与全套切片
+├── backend.py         # 线程作用域 Workspace / Sandbox 适配
+├── subagents.py       # 最小权限声明式只读子代理
+├── working_memory.py  # 状态与摘要锚点适配
+├── tools/             # 领域工具包（单一 tools.py 超过 ~300 行再拆包）
+└── skills/            # 按需静态技能资产（必须同步纳入 pyproject.toml）
+
+tests/services/<service_name>/   # 单元测试 + 组合校验 + 探测隔离 + 审批/幂等覆盖
 ```
 
 - 正式业务 Service 放 `services/<service_name>/`；机制教学示例放 `services/demo/`。
-- 入口遵循 `async def get_agent(config: RunnableConfig) -> Pregel`。保持 `graphs/` 地址稳定，业务文件组织留在 Service 内。
-- Prompt 只放文本或纯渲染逻辑，不读 env、不发网络请求；密钥和真实宿主路径不进入 Prompt。
-- 业务工具先放本 Service；已有公共能力直接复用。新增 Service 不通过导入另一个 Service 的私有 helper 取得业务能力。
-- 不创建空目录、空 schemas 或通用 Builder。目录和函数大小的现行建议见[代码粒度规则](runtime-service-development-standard.md#新增代码粒度规范)。
+- 入口遵循 `async def get_agent(config: RunnableConfig) -> Pregel`。保持 `graphs/<graph_id>.py` 只做稳定导出与通用包装（`scheduled` / `background_completion`），业务装配留在 Service 内。
+- **文件职责红线**：
+  - `prompts.py` 只放静态文本或纯渲染函数，绝不拼动态记忆或读环境变量；
+  - `schemas.py` 放序列化契约与 `State`，绝不混入 HTTP 客户端或模型实例；
+  - `workflow.py` 只写节点路由与编排，单节点超过 ~40 行拆出 `router.py`/`planner.py`/`critic.py`；
+  - 业务工具先放本 Service；已有公共能力直接复用，**禁止 `services/<a/>` 直接导入 `services/<b/>` 的私有实现**（仅共享多图且剥离业务耦合后才按[公共组件手册](runtime-components-and-middlewares.md#13-何时复用何时包装何时新建)上移到公共层）。
+- 目录与函数粒度的详细信号见[代码粒度规则](runtime-service-development-standard.md#新增代码粒度规范)。
 
 ## 5. 组合根必须理解的生命周期
 
@@ -119,12 +151,13 @@ tests/services/<service_name>/
 
 1. **区分探测与执行（`probe_only` / `operation != "run-create"`）。** 缺少 `langgraph_auth_user` 时返回不携带任何运行依赖的静态/探测图，节点入口必须在尝试执行时立即 `raise RuntimeAuthError("runtime.graph.probe_only")`；`threads.read` / `assistants.read` 等非执行请求不得拉取远程 MCP 或初始化 Embedding。
 2. **取得可信运行事实。** 使用现有身份/Context 解析与校验；不能从模型输入、客户端任意 configurable 或 Prompt 创建权限。
-3. **静态图怎么传递请求级依赖（标准范式）。**
+3. **静态图怎么传递请求级依赖与装配 Harness（标准范式）。**
    - 保持 `STATIC_GRAPH = graph.compile(...)` 在模块级只编译一次；
    - **严禁把模型实例、工具客户端、锁等不可序列化对象塞进 `RuntimeContext` 或持久化进 Checkpointer**：`RuntimeContext` 受 `context_hash` 签名保护且只承载纯参数；
-   - **正确做法（多租户平台标准）**：在 `get_agent(config)` 完成全部零信任鉴权、预算检查与 `fetch_model_bundle`（提前 fail-closed），将请求级活体依赖（`registry`、`router`、受管模型、`cache_store`、`tool_context`、`access_policy`）封装后交给公共 `runtime/static_deps.py:StaticRunDepsStore`（有界 LRU + TTL + `RLock`），仅通过 `store.bind(STATIC_GRAPH, deps)` 把短随机字符串 Key 挂到 `graph.copy(...)` 上，并在导出对外 `configurable` 前剥离该内部 Key；
-   - **什么时候可以不用 `StaticRunDepsStore`？** 仅当系统是单租户且全局模型/工具从启动环境变量固定不变时，才能直接在模块级绑定全局实例，或将所有按需池化解析延后到节点内部；多租户平台仍以“`get_agent` 组合根 + `StaticRunDepsStore`”为准；
-   - 幂等键、对话进度与中断上下文等**业务运行状态必须放进 `State`（随 Checkpointer 按 `thread_id` 持久化）**，严禁保存在工厂闭包局部变量里。
+   - **严禁为了蹭 `AgentMiddleware` 在 `StateGraph` 末尾硬套一个 `tools=[]` 的空壳 `create_agent`**：这会让前序分类/规划/Critic 节点全部裸奔；静态图统一在 `get_agent` 创建 `runtime/model_caller.py:ResilientModelCaller`（内置 `ModelCircuitBreaker` + 重试 + Fallback + `redact_messages` PII 脱敏 + `RunBudget` 超时），供全部推理节点统一调用；
+   - **正确递送活体依赖（多租户平台标准）**：在 `get_agent(config)` 完成全部零信任鉴权、预算检查与 `fetch_model_bundle`（提前 fail-closed），将请求级活体依赖（`registry`、`router`、`ResilientModelCaller`、`cache_store`、`tool_context`、`access_policy`、`run_budget`）封装后交给公共 `runtime/static_deps.py:StaticRunDepsStore`（有界 LRU + TTL + `RLock`），仅通过 `store.bind(STATIC_GRAPH, deps)` 把短随机字符串 Key 挂到 `graph.copy(...)` 上，并在导出对外 `configurable` 前剥离该内部 Key；
+   - **什么时候可以不用 `StaticRunDepsStore`？** 仅当系统是单租户且全局模型/工具从启动环境变量固定不变时，才能直接在模块级绑定全局实例；多租户平台仍以“`get_agent` 组合根 + `StaticRunDepsStore`”为准；
+   - 幂等键、工作记忆实体锚点、滚动摘要与中断上下文等**业务运行状态必须放进 `State`（随 Checkpointer 按 `thread_id` 持久化）**，严禁保存在工厂闭包局部变量里。
 4. **高频场景启动与观测防抖规则。**
    - L0 快速路由优先执行精确词表 `0ms` 短路，向量锚点启用进程内缓存 + 磁盘持久化（大批量初始化放宽超时），严禁与 L1 上下文直答（`L1_direct`）混用固定欢迎语；
    - 外部远端 MCP 工具在固定拓扑图内优先采用“执行节点按需懒加载 + 带作用域校验与自愈驱逐的短 TTL 元数据缓存”，绝不缓存 `auth_token` 鉴权结果；

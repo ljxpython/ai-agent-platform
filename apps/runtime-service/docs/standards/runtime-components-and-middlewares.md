@@ -13,7 +13,7 @@
 
 | 层级 | 路径 | 放什么 | 谁负责维护 |
 |---|---|---|---|
-| **公共运行时契约层** | `src/runtime_service/runtime/` | 请求上下文、Auth、Model 解析、`http_pool.py`、`static_deps.py`、`modes.py`、`capabilities.py`、`sandbox_profiles.py`、`run_budget.py`、`pii.py` | Runtime 底座 |
+| **公共运行时契约层** | `src/runtime_service/runtime/` | 请求上下文、Auth、Model 解析与容灾调用、`http_pool.py`、`static_deps.py`、`model_caller.py`、`modes.py`、`capabilities.py`、`sandbox_profiles.py`、`run_budget.py`、`pii.py` | Runtime 底座 |
 | **公共中间件层** | `src/runtime_service/middlewares/` | 跨 2 个及以上图复用的横切护栏、缓存、上下文压缩与 `presets.py` 装配切片 | Runtime 底座 |
 | **公共工具/工作区/观测** | `src/runtime_service/{tools,workspace,sandbox_node,observability}/` | 只读公共工具、沙箱执行端、启动审计与体积/用量观测 | Runtime 底座 |
 | **业务服务私有层** | `src/runtime_service/services/<agent_name>/` | 单图专用的 `agent.py`、Prompts、Schemas、私有 Tools、私有中间件（如 `dearflow_agent/working_memory.py`） | 各 Agent 负责人 |
@@ -24,16 +24,23 @@
 - `SHARED_LAYERS`（`runtime`、`middlewares`、`tools`、`workspace`、`sandbox_node`、`observability`、`auth`、`background_tasks`、`db`、`gateway_budget`、`messaging`、`run_control`、`run_completion`、`utils`）**严禁** import 任意 `runtime_service.services.*` 模块（除 `runtime/capabilities.py` 聚合注册各图声明工具的显式白名单外）。
 - 不同 `services/<agent_a>/` 之间**严禁**互相直接导入私有实现。
 
-### 1.3 何时复用，何时新建？
+### 1.3 何时复用，何时包装，何时新建？
 
-1. **先查再写**：写新功能前先检索 `src/runtime_service/middlewares/`、`src/runtime_service/runtime/` 与 `apps/runtime-service/.env.example`。
-2. **能用切片不手抄**：组装图中间件时优先调用 `middlewares/presets.py` 提供的透明切片，不从零拷贝十几个中间件列表。
-3. **不越级提升**：仅在单一服务内使用的中间件/状态（如 `dearflow_agent/working_memory.py`）先放在 `services/<name>/`；确认跨 2 个及以上图复用且无业务私有耦合时，再提升到 `middlewares/` 并补单元测试。
-4. **原生已有能力禁止再包一层**：例如人类审批（HITL）直接使用 LangChain 原生 `HumanInTheLoopMiddleware` 与 LangGraph `interrupt()`，不要自建审批+幂等混血中间件（幂等由业务工具与后台任务边界按 `run_id` / 租户键自行保证）。
+遇到新需求时按以下三阶判定，禁止拍脑袋加全局抽象或跨服务直调：
+
+1. **一阶：直复用现成切片或公共纯函数（零新代码）**
+   - 先查 `src/runtime_service/middlewares/presets.py`（Loop 图用）和 `src/runtime_service/runtime/`（`http_pool.py`、`static_deps.py`、`model_caller.py`、`pii.py`）。
+2. **二阶：`Typed StateGraph` 按需组合已有底层纯函数（薄适配器）**
+   - 写静态工作流（如 `enterprise_office`）时，**绝不为了复用 `AgentMiddleware` 硬套无工具 `create_agent` 空壳**；直接调用 `runtime/model_caller.py:ResilientModelCaller`、以及 `extract_working_memory` / `inject_turn_context` / `redact_messages` / `measure_state_bytes` / `InMemoryToolCacheStore` 等底层原语，在当前 Service 内组装薄适配器即可（如 `enterprise_office/working_memory.py` 的无磁盘滚动摘要）。
+3. **三阶：先放 Service 内，跨 2+ 图复用再上移**
+   - 单服务独有的策略或状态先留在 `services/<name>/`；确认跨 2 个及以上图复用且完全剥离业务耦合后，按「`runtime/` 只向上被 `middlewares/` 和 `services/` 依赖、`middlewares/` 严禁被 `runtime/` 反向导入」的 DAG 层次上移，并通过 `test_architecture_boundaries.py` 校验。
+4. **原生已有能力禁止再包一层**：人类审批（HITL）直接使用 LangChain 原生 `HumanInTheLoopMiddleware` 与 LangGraph `interrupt()`，幂等由业务边界与 `State` 自行保证。
 
 ---
 
-## 2. `middlewares/presets.py` 透明装配切片
+## 2. 双形态 Harness 装配（`create_agent` 切片 vs `StateGraph` 底座）
+
+### 2.1 Loop 图专用：`middlewares/presets.py` 透明装配切片
 
 `presets.py` **不是**黑盒 `AgentBuilder`，而是把稳定、顺序敏感的中间件片段打包成纯函数，返回 `list[AgentMiddleware]`，由各 `services/<name>/agent.py` 显式拼接：
 
@@ -94,6 +101,20 @@ middleware = [
 ```
 
 > **顺序提醒：** 修改中间件顺序前，先对照 [test_middleware_order.py](../../tests/services/reference_agent/test_middleware_order.py) 与各图组合测试，确保重试/错误处理包在模型超时外层、消息队列与输出裁剪在尾部正确生效。
+
+### 2.2 双形态能力对照总表（Loop 图 vs 静态 `StateGraph`）
+
+同一能力在两类架构中的标准接法如下，避免“写 `StateGraph` 时不知道怎么接底座”或重复造轮子：
+
+| 核心能力 | `create_agent` / `create_deep_agent` 接法 | 静态 `Typed StateGraph` 接法（`enterprise_office` 样板） |
+|---|---|---|
+| **模型容灾 / 熔断 / Fallback** | `build_model_resilience_middlewares(...)` | `runtime/model_caller.py:ResilientModelCaller`（与中间件共享同一 `default_model_circuit_breaker()`） |
+| **PII 出站脱敏** | `PiiRedactionMiddleware`（`head/tail` 切片内置） | `ResilientModelCaller(..., pii_config=pii)` 自动调用 `runtime/pii.py:redact_messages()` |
+| **实体工作记忆锚点** | `WorkingMemoryMiddleware`（自动提取并按轮注入） | 在节点更新后调 `extract_working_memory()` 写入 `State`，经 `inject_turn_context()` 轮前注入 |
+| **上下文压缩 / 裁剪** | `InMemorySummarizationMiddleware` / `ConversationOffloadingMiddleware` + `ToolOutputPruningMiddleware` | 轻量“无磁盘滚动摘要”（写入 `State.conversation_summary`）+ 结构化产物分级压缩；超深会话工具剪枝可复用 `prune_messages_for_model()` |
+| **KV Cache 静态前缀保护** | `CurrentDateMiddleware` + `inject_turn_context()` | 保持 `SystemMessage`（Prompt+工具目录+Schema）全程静态，摘要与实体锚点经 `inject_turn_context()` 置入末条真人类消息之前 |
+| **只读工具缓存 & 超时** | `ReadOnlyToolCacheMiddleware` + `ToolTimeoutMiddleware` | `execute_dag` 显式读写 `InMemoryToolCacheStore`（60s）+ `async with asyncio.timeout(...)` 受 `RunBudget` 剩余预算钳位 |
+| **State 体积观测** | `StateSizeAlertMiddleware` | 在最终汇总出口调用 `measure_state_bytes(state)` 对比 `resolve_state_size_warn_bytes()`（fail-soft 仅记日志告警） |
 
 ---
 
@@ -183,6 +204,19 @@ middleware = [
 | `runtime/sandbox_profiles.py` | 声明各图的沙箱镜像、保护标志与技能包路径 `SandboxGraphProfile` 与 `sandbox_graph_profile(graph_id)`，供 `workspace/` 与 `sandbox_node/` 统一读取，不再硬编码 `"dearflow_agent"` |
 | `runtime/http_pool.py` | **多租户安全隔离的全局异步 HTTP 连接池**：按 `(event_loop, scheme, netloc, trust_env, verify)` 弱引用分桶复用（`keepalive_expiry=45s`），内置 `_StatelessCookies` 物理禁用跨请求 Cookie、不存任何全局 `Authorization` 头；`fetch_model_bundle`、`build_model`（`ChatOpenAIWithReasoning` / `ChatDeepSeek` 覆盖全部正式图）及 L0 Embedder 已自动接入，并在 `webapp.py` shutdown 时清理当前 loop 连接 |
 | `runtime/static_deps.py` | **静态图运行期依赖注入表 `StaticRunDepsStore`**：线程安全 + 有界 LRU（512）+ TTL（3600s），供模块级单次编译的 `StateGraph` 通过短随机 Key 递送不可序列化的模型/工具注册表等活体对象，缺失或过期时 fail-closed 抛 `RuntimeAuthError("runtime.graph.probe_only")` |
+| `runtime/model_caller.py` | **面向 `StateGraph` 的统一容灾调用器 `ResilientModelCaller`（与 `ModelCircuitBreaker` / 瞬态错误分类共享实现）**：为自定义节点提供出站 PII 脱敏（`redact_messages`）、共享滑窗熔断、有界重试、Fallback 故障转移与 `RunBudget` 超时钳位，彻底消除无工具 `create_agent` 空壳 |
+
+### 4.3 五层分层缓存体系与隔离红线
+
+任何新引入的缓存必须先对号入座到以下五层之一，严禁混用生命周期或把敏感状态放进共享桶：
+
+| 层级 | 缓存内容 | 物理隔离 Key / TTL | 严禁进入缓存的内容（硬红线） |
+|---|---|---|---|
+| **L1 传输连接池**（`runtime/http_pool.py`） | 底层 TCP/TLS 长连接 | `(event_loop, scheme, netloc, trust_env, verify)`，`keepalive_expiry=45s` | `Authorization`、BYOK API Key、Upstream `Set-Cookie`（已物理禁用） |
+| **L2 静态拓扑与结构**（`static_deps.py` / `router.py`） | 编译后 `StateGraph` 骨架、L0 公用词表向量 | 模块级 / 临时目录缓存；运行期对象借 `StaticRunDepsStore`（512 / 3600s）短键寻址 | 任何未剥离内部 Key 的持久化 `configurable` 或租户授权快照 |
+| **L3 模型 KV Cache 前缀**（`turn_context.py`） | 推理网关前缀命中 | `SystemMessage` 全程固定，动态变量经 `inject_turn_context()` 紧贴最新用户消息注入 | 严禁往 `SystemMessage` 里拼接每轮变化的 JSON/时间戳/实体清单 |
+| **L4 契约与只读工具**（`tools/mcp.py` / `tool_cache.py`） | MCP 工具元信息、幂等只读工具返回值 | MCP 元信息：`(server, tool_names, deny_list)` 120s + 自愈驱逐；工具结果：`(tenant, project, run, tool, canonical_args)` 60s | MCP `auth_token` 鉴权绑定（必须每次现传）、任何写工具（`_FORBIDDEN_WRITE_TOOLS`） |
+| **L5 观测配置去重**（`mlflow_tracer.py`） | MLflow `experiment_id` 探测结果 | `(tracking_uri, exp_name)` 进程内映射 | 跨线程/跨 Run 的 Trace 正文缓存 |
 
 ### 4.2 服务启动安全基线审计：`startup.py`
 

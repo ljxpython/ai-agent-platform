@@ -8,9 +8,10 @@
 
 普通工具 Agent 从 `reference_agent` 学习当前接入，**高频固定拓扑/企业协同/客服场景优先采用「薄壳鉴权 + 内核静态单次编译 + 执行期按需懒加载」范式，参考 `enterprise_office_assistant`**（`workflow_demo` 保留作确定流机制演示）；需要动态 MCP 发现、Sandbox、按需 Skills 与多角色子图时再参考 `showcase_demo` / `dearflow_agent` 的动态 Rebuild 装配。单项 Demo 解释机制，DearFlow 展示复杂业务接线，不要求新 Agent 复制其全部能力。
 
-- 构图选型硬规则（详细矩阵见 [Agent 设计与开发指南第 2.2 节](runtime-agent-development-guide.md#22-按负载与定制性选构图模式高频静态图-vs-动态-rebuild) 与 [第一性原理工程克制](../../../../docs/knowledge/enterprise-agent-architecture-first-principles-theory.md#32-工程实现克制四条生产红线)）：
-  - **高频确定性场景**：`StateGraph` 只在模块导入时编译一次；保持 `get_agent` 零信任入口鉴权，请求级活体依赖通过公共 `runtime/static_deps.py:StaticRunDepsStore`（有界 LRU+TTL+`RLock`）映射短字符串 Key 注入 `graph.copy(...)`（严禁把不可序列化对象写入 `RuntimeContext` 或闭包状态）；状态类信息（如幂等执行记录）放入 LangGraph `State`。
-  - **连接池与传输安全隔离**：`fetch_model_bundle`、`build_model` 与新建内部 HTTP 调用统一复用 `runtime/http_pool.py`（按 `(event_loop, origin, trust_env, verify)` 分桶，物理禁用跨请求 Cookie 且不保存全局 `Authorization` 头），禁止自行声明绕过上述隔离键的进程级裸 `httpx.AsyncClient` 单例。
+- 构图选型硬规则（详细矩阵见 [Agent 设计与开发指南第 2 节](runtime-agent-development-guide.md#2-选择哪一种-agent-与构图模式静态图-vs-rebuild) 与 [第一性原理工程克制](../../../../docs/knowledge/enterprise-agent-architecture-first-principles-theory.md#32-工程实现克制四条生产红线)）：
+  - **高频确定性场景**：`StateGraph` 只在模块导入时编译一次；保持 `get_agent` 零信任入口鉴权，请求级活体依赖通过公共 `runtime/static_deps.py:StaticRunDepsStore`（有界 LRU+TTL+`RLock`）映射短字符串 Key 注入 `graph.copy(...)`（严禁把不可序列化对象写入 `RuntimeContext` 或闭包状态）；状态类信息（工作记忆、滚动摘要、幂等执行记录）放入 LangGraph `State`。
+  - **StateGraph 模型调用必须受管**：自定义 `StateGraph` 节点统一通过 `runtime/model_caller.py:ResilientModelCaller` 调用模型（内置共有熔断器、有界重试、Fallback、PII 脱敏与 `RunBudget` 超时钳位）；**禁止节点裸调未经 PII/容灾保护的 `ainvoke`，也禁止在图尾硬套无工具 `create_agent` 空壳代跑中间件**。
+  - **5 层缓存与 KV 前缀铁律**：`fetch_model_bundle`、`build_model` 与新建内部 HTTP 调用统一复用 `runtime/http_pool.py`（按 `(event_loop, origin, trust_env, verify)` 分桶，物理禁用跨请求 Cookie 且不保存全局 `Authorization` 头）；严禁将动态实体/摘要拼进 `SystemMessage`（必须用 `inject_turn_context()` 保住 KV 前缀）；详细 5 层边界见[公共组件与中间件手册](runtime-components-and-middlewares.md#43-五层分层缓存体系与隔离红线)。
   - **自主动态场景**：在 `facts.scope.operation == "run-create"` 下按需 Rebuild；非执行读取与未授权 `probe_only` 不得触碰外网模型、Embedding 或远程 MCP。
 
 - `agent.py` 是唯一组合根：校验身份和 Context，获取模型，显式装配 Middleware、工具和子 Agent。
