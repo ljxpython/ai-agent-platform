@@ -4,8 +4,9 @@
 
 1. [Agent 设计与开发指南](runtime-agent-development-guide.md)：需求设计、选型、模块架构、目录、装配与交付。
 2. [开发范式与规则](runtime-service-development-standard.md)：现行必守约束及能力细节。
-3. [案例与资料导航](runtime-service-reading-guide.md)：案例用途、源码/测试、按需专题、官方资料查询方法。
-4. [运行与验证](runtime-service-onboarding-and-verification.md)：本地环境与验证入口。
+3. [公共组件与中间件使用手册](runtime-components-and-middlewares.md)：`presets.py` 透明切片、防循环/熔断/工具超时/只读缓存/结构化输出守卫/体积观测用法及分层守门规则（**写新 Agent 或新中间件前必读**）。
+4. [案例与资料导航](runtime-service-reading-guide.md)：案例用途、源码/测试、按需专题、官方资料查询方法。
+5. [运行与验证](runtime-service-onboarding-and-verification.md)：本地环境与验证入口。
 
 ## 按需专题
 

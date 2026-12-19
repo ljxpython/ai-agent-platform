@@ -456,3 +456,7 @@ docs/diagrams/*.visual-check.*
 # DeepEval local runtime cache
 .deepeval/
 apps/*/.deepeval/
+
+# MLflow local tracking & trace runs
+mlruns/
+apps/*/mlruns/

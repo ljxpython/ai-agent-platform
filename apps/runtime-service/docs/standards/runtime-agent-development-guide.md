@@ -113,14 +113,14 @@ Middleware 的顺序影响 before/after/wrap 行为。先定位现有装配测�
 |---|---|---|
 | 1. 写设计与边界 | 新 Service README / 已有项目方案 | 第 1 节的问题都有答案；选定最小 Agent 类型和参考案例 |
 | 2. 实现业务单元 | 本 Service 的 tools/prompts/schemas/workflow | 输入有校验，输出有界，外部动作真实；业务单元先可独立验证 |
-| 3. 装配执行图 | `services/<service>/agent.py` | 保留受信运行链路，探测与执行分开，工具/角色明确 |
+| 3. 装配执行图 | `services/<service>/agent.py` | 优先复用 [公共组件与中间件使用手册](runtime-components-and-middlewares.md) 中的 `middlewares/presets.py` 切片与护栏；保留受信运行链路，探测与执行分开，工具/角色明确 |
 | 4. 导出和注册 | `graphs/<graph_id>.py`、选定的 `langgraph*.json` | 配置路径可导入，描述正确；学习图不因存在就自动进入正式配置 |
 | 5. 接通工具目录 | `runtime/capabilities.py:graph_tools()/tool_catalog()` | 新图工具能被目录列出，目录/默认工具/实际装配一致；项目授权单独验证 |
 | 6. 声明可用能力 | `graph_capabilities()` 及相关公共接入点 | 只声明真实支持的能力；配置注册、schema、执行与平台表现一致 |
 | 7. 按需接入高级能力 | 见下表 | 不需要的能力不加入；涉及对端契约时按根 AGENTS 升级改动级别 |
 | 8. 验证与交付 | 对应 Service 测试、配置测试、README | 不只测试正常答案；按第 9 节交付可复核结果 |
 
-当前 `runtime/capabilities.py` 从 [DearFlow capabilities](../../src/runtime_service/services/dearflow_agent/capabilities.py) 重导出 `graph_capabilities()`。这是当前需要查找的真实位置，不是在建议新 Agent 依赖 DearFlow 的私有实现；本指南不顺带迁移这一结构。
+`runtime/capabilities.py` 已归位为公共工具与能力聚合入口，集中收集各业务服务声明的工具目录并对外提供 `graph_capabilities()`；[DearFlow capabilities](../../src/runtime_service/services/dearflow_agent/capabilities.py) 仅作历史兼容重导出。新 Agent 只需在自己的 `capabilities.py` 中声明自身工具并在 `runtime/capabilities.py` 注册，不要反向依赖 DearFlow 的私有实现。
 
 | 需要的能力 | 额外检查什么 |
 |---|---|
@@ -150,7 +150,7 @@ Middleware 的顺序影响 before/after/wrap 行为。先定位现有装配测�
 - 取消和中断保持控制流，未知缺陷不能伪装成成功；不要用兜底 `except Exception` 吞掉所有情况。
 - 文件和命令执行使用现有资源边界；Docker/remote 失败不能回退宿主 shell。local 仅限受信开发，不提供生产 shell 隔离。
 - 输出、调用和耗时有明确边界；公共工具已有外置/截断能力时复用，不把完整大文件反复塞入上下文。
-- 不自建 Agent 循环、工具 Registry、Run 状态机或通用 Agent Builder。
+- 不自建 Agent 循环、工具 Registry、Run 状态机或通用 Agent Builder；写新公共组件或装配中间件前先查阅[公共组件与中间件使用手册](runtime-components-and-middlewares.md)，并通过 [架构边界测试](../../tests/test_architecture_boundaries.py) 校验单向依赖。
 - 详细规则见[现行开发规范](runtime-service-development-standard.md)。安全/权限/契约描述与实现不一致时记录差异，交由人工判断，不能自行降低校验。
 
 ## 8. 按什么顺序看案例
