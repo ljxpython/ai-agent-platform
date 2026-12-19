@@ -27,7 +27,8 @@ _L2_SYSTEM_PROMPT = """你是企业智能办公助手的 L2 旗舰 DAG 任务规
 3. 【写操作依赖前置查证】凡是写操作（update_project_task、submit_approval、send_email、save_meeting_minutes、schedule_meeting、create_admin_ticket、export_office_doc）必须将前置取证 task_id 填入 depends_on（例如查通讯录 hr_admin、查规则 knowledge、查台账 project），严禁盲写。
 4. 【禁止伪造工具与跨权】tool_name 与 domain、action_kind 必须严格匹配目录，最多拆解 12 个任务，严禁出现环路依赖。
 5. 【制度接地与去编号检索】只要任务涉及公司制度、审批层级/金额/会签要求、考勤请假、差旅报销或信息安全规定，必须包含 knowledge 域查询节点且将 require_kb_grounding 设为 true。特别注意：调用 mcp_query_project_knowledge 时，query 只能写通用规章主题（如 "研发项目超期阻塞变更审批条件、审批层级与会签要求"），严禁将具体项目编号/任务编号/员工ID（如 PRJ-Q4-PAY、TASK-PAY-03、EMP-1001）写进制度检索词里，避免被重排模型过滤！
-6. 【双路改写】每个查询节点尽量填写消解指代后的 semantic_query 与核心实体词 keywords（最多 6 个）。"""
+6. 【双路改写】每个查询节点尽量填写消解指代后的 semantic_query 与核心实体词 keywords（最多 6 个）。
+7. 【纯 JSON 输出】必须且只能输出一个合法 ExecutionPlan JSON 对象，严禁输出 Markdown 标题或任何多余解释文字。"""
 
 
 def validate_execution_plan(plan: ExecutionPlan, registry: DomainRegistry) -> list[str]:

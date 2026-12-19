@@ -494,3 +494,74 @@ def test_placeholder_summarization_avoids_raw_json_for_multi_domain_writes() -> 
     assert "PRJ-Q4-PAY" in summary_text
     assert "TASK-PAY-03" in summary_text
     assert "《02_研发项目分级与变更管理规范.md》" in summary_text
+
+
+def test_critic_skips_llm_when_other_domains_return_empty_hits() -> None:
+    from runtime_service.services.enterprise_office.domains import (
+        build_office_domain_registry,
+    )
+
+    registry = build_office_domain_registry()
+    plan = ExecutionPlan(
+        tasks=[
+            TaskNode(
+                task_id="t1",
+                domain="meeting",
+                tool_name="search_meetings",
+                action_kind="read",
+            ),
+            TaskNode(
+                task_id="t2",
+                domain="email",
+                tool_name="search_emails",
+                action_kind="read",
+            ),
+            TaskNode(
+                task_id="t3",
+                domain="document",
+                tool_name="read_office_doc",
+                action_kind="read",
+            ),
+        ],
+        require_kb_grounding=False,
+    )
+
+    class _NeverCalledModel:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def ainvoke(self, *_a, **_kw):
+            self.calls += 1
+            raise AssertionError(
+                "Critic LLM should not run when <2 domains return rows"
+            )
+
+    never_called = _NeverCalledModel()
+    report = asyncio.run(
+        audit_dag_results(
+            plan,
+            DagExecutionOutput(
+                results={
+                    "t1": {
+                        "domain": "meeting",
+                        "status": "ok",
+                        "count": 0,
+                        "meetings": [],
+                    },
+                    "t2": {"domain": "email", "status": "ok", "count": 0, "emails": []},
+                    "t3": {
+                        "domain": "document",
+                        "status": "ok",
+                        "count": 1,
+                        "documents": [{"doc_id": "DOC-1", "title": "周报"}],
+                    },
+                },
+                pending_writes=[],
+                waves=[["t1", "t2", "t3"]],
+            ),
+            registry,
+            control_model=never_called,
+        )
+    )
+    assert report.status == "ok"
+    assert never_called.calls == 0

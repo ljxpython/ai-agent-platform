@@ -100,10 +100,16 @@ export function useChatRunConfig(options: UseChatRunConfigOptions) {
     isPlanModeSupported(options.graphId, options.capabilities?.value),
   );
 
+  const defaultExecutionMode = computed<ExecutionMode>(() =>
+    options.graphId === "enterprise_office_assistant" ? "flash" : "standard",
+  );
+
   const showExecutionMode = computed(
     () =>
       options.enableExecutionMode ??
-      ["dear_agent", "dearflow_agent"].includes(options.graphId),
+      ["dear_agent", "dearflow_agent", "enterprise_office_assistant"].includes(
+        options.graphId,
+      ),
   );
 
   const draftRunOptions = reactive<{
@@ -119,12 +125,15 @@ export function useChatRunConfig(options: UseChatRunConfigOptions) {
     maxTokens: "",
     recursionLimit: options.recursionLimit.value.toString(),
     executionMode:
-      (options.context.value.execution_mode as ExecutionMode) ?? "standard",
+      (options.context.value.execution_mode as ExecutionMode) ??
+      defaultExecutionMode.value,
     planMode: false,
   });
 
   const currentExecutionMode = computed<ExecutionMode>(
-    () => (options.context.value.execution_mode as ExecutionMode) ?? "standard",
+    () =>
+      (options.context.value.execution_mode as ExecutionMode) ??
+      defaultExecutionMode.value,
   );
 
   const initialContext = computed(() =>
@@ -152,7 +161,8 @@ export function useChatRunConfig(options: UseChatRunConfigOptions) {
       temperature: value.temperature?.toString() ?? "",
       maxTokens: value.max_tokens?.toString() ?? "",
       recursionLimit: options.recursionLimit.value.toString(),
-      executionMode: (value.execution_mode as ExecutionMode) ?? "standard",
+      executionMode:
+        (value.execution_mode as ExecutionMode) ?? defaultExecutionMode.value,
       planMode: draftPlanMode.value,
     });
     optionsError.value = "";
@@ -168,8 +178,8 @@ export function useChatRunConfig(options: UseChatRunConfigOptions) {
     try {
       const nextMode = options.isModeLocked.value
         ? ((options.context.value.execution_mode as ExecutionMode) ??
-          "standard")
-        : draftRunOptions.executionMode || "standard";
+          defaultExecutionMode.value)
+        : draftRunOptions.executionMode || defaultExecutionMode.value;
       if (draftRunOptions.recursionLimit.trim()) {
         const limitNum = Number(draftRunOptions.recursionLimit);
         if (!Number.isInteger(limitNum) || limitNum < 1 || limitNum > 1000) {

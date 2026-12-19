@@ -75,7 +75,8 @@ _SYNTHESIS_SYSTEM_PROMPT = """你是企业智能办公助手的最终结果交�
 严格遵守：
 1. 若 Critic 报告中存在跨系统冲突（conflicts），必须在开头显著标红提示各方出处与差异，绝不掩盖或自行和稀泥；
 2. 明确列出哪些写操作已批准并落库成功、哪些被用户修改参数或拒绝取消，不得把待批或被拒绝的动作说成已完成；
-3. 引用知识库条款时必须带出来源标题/出处，禁止编造未出现在工具证据中的数据、人名、邮箱或单号。"""
+3. 引用知识库条款时必须带出来源标题/出处，禁止编造未出现在工具证据中的数据、人名、邮箱或单号；
+4. 【企业客服精简表达】先用 1~2 句直接给出明确结论，再用精简要点列出关键依据或单号（除非用户要求详尽长文，否则控制在 350 字以内，不写冗余客套）。"""
 
 
 def _extract_latest_user_query(messages: list[BaseMessage]) -> str:
@@ -361,6 +362,7 @@ class OfficeRunDeps:
     pro_model: Any
     synthesize_agent: Any
     cache_store: InMemoryToolCacheStore
+    control_model: Any = None
     base_ctx: dict[str, Any] = field(default_factory=dict)
     access_policy: str = "review"
     run_budget: RunBudget | None = None
@@ -523,7 +525,7 @@ async def _l2_plan(
     trace["tier"] = "L2"
     messages = list(state.get("messages") or [])
     plan = await plan_l2_dag(
-        deps.pro_model,
+        deps.control_model if deps.control_model is not None else deps.pro_model,
         query,
         messages,
         deps.registry,
@@ -591,6 +593,7 @@ async def _critic_audit(
         plan,
         dag_output,
         deps.registry,
+        control_model=deps.control_model,
         pro_model=deps.pro_model,
     )
     return {"critic_report": report.model_dump(mode="json")}
@@ -1055,6 +1058,7 @@ def build_office_graph(
     semantic_router: SemanticRouter | None = None,
     flash_model: Any = None,
     pro_model: Any = None,
+    control_model: Any = None,
     synthesize_agent: Any = None,
     cache_store: InMemoryToolCacheStore | None = None,
     tool_context: Mapping[str, Any] | None = None,
@@ -1075,6 +1079,7 @@ def build_office_graph(
             semantic_router=active_router,
             flash_model=_wrap_caller(flash_model),
             pro_model=_wrap_caller(pro_model),
+            control_model=_wrap_caller(control_model),
             synthesize_agent=synthesize_agent,
             cache_store=active_cache,
             base_ctx=dict(tool_context or {}),

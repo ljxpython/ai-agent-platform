@@ -106,28 +106,33 @@ async def get_agent(config: RunnableConfig) -> Pregel:
         if not bundle.primary:
             raise RuntimeAuthError("enterprise_office.managed_model_required")
 
-        pro_mode = resolve_mode("pro")
+        # Control plane always disables slow reasoning; user-facing synthesis respects execution_mode (default flash).
         flash_mode = resolve_mode("flash")
+        synth_mode = resolve_mode(context.execution_mode or "flash")
 
-        primary_model = apply_reasoning(
-            build_model(resolved, connection=bundle.primary, max_retries=0),
-            pro_mode,
-        )[0]
         flash_model = apply_reasoning(
             build_model(resolved, connection=bundle.primary, max_retries=0),
             flash_mode,
         )[0]
         fallback_base = build_fallback_model(resolved, bundle)
-        pro_fallback = (
-            apply_reasoning(fallback_base, pro_mode)[0]
-            if fallback_base is not None
-            else None
-        )
         flash_fallback = (
-            apply_reasoning(build_fallback_model(resolved, bundle), flash_mode)[0]
+            apply_reasoning(fallback_base, flash_mode)[0]
             if fallback_base is not None
             else None
         )
+        if synth_mode.name == flash_mode.name:
+            primary_model = flash_model
+            pro_fallback = flash_fallback
+        else:
+            primary_model = apply_reasoning(
+                build_model(resolved, connection=bundle.primary, max_retries=0),
+                synth_mode,
+            )[0]
+            pro_fallback = (
+                apply_reasoning(build_fallback_model(resolved, bundle), synth_mode)[0]
+                if fallback_base is not None
+                else None
+            )
 
         is_run_create = facts.scope.operation == "run-create"
         requested_mcp = tuple(
@@ -179,15 +184,18 @@ async def get_agent(config: RunnableConfig) -> Pregel:
             circuit_breaker=breaker,
             run_budget=budget,
         )
-        pro_caller = ResilientModelCaller(
-            primary_model=primary_model,
-            fallback_model=pro_fallback,
-            policy=bundle.policy,
-            primary_model_id=resolved.model_id,
-            pii_config=pii,
-            circuit_breaker=breaker,
-            run_budget=budget,
-        )
+        if synth_mode.name == flash_mode.name:
+            pro_caller = flash_caller
+        else:
+            pro_caller = ResilientModelCaller(
+                primary_model=primary_model,
+                fallback_model=pro_fallback,
+                policy=bundle.policy,
+                primary_model_id=resolved.model_id,
+                pii_config=pii,
+                circuit_breaker=breaker,
+                run_budget=budget,
+            )
 
         thread_id = str(configurable.get("thread_id") or "")
         metadata = config.get("metadata") or {}
@@ -199,6 +207,7 @@ async def get_agent(config: RunnableConfig) -> Pregel:
             semantic_router=semantic_router,
             flash_model=flash_caller,
             pro_model=pro_caller,
+            control_model=flash_caller,
             cache_store=cache_store,
             tool_context={
                 "tenant_id": facts.principal.tenant_id,

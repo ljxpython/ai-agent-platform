@@ -38,7 +38,8 @@ _CRITIC_CONFLICT_PROMPT = """你是企业智能办公助手的 Critic 交叉校�
 严格要求：
 1. 只依据提供的工具输出对比，禁止猜测或脑补未出现的事实；
 2. 若无明确冲突，设 has_conflict=false, conflicts=[]；
-3. 若存在冲突，每条 conflict 必须写清 topic、涉事来源（如 task_id / 编号）及双方具体差异。"""
+3. 若存在冲突，每条 conflict 必须严格使用以下 4 个键：`{"topic": "...", "sources": ["..."], "description": "...", "severity": "low|medium|high"}`（禁止使用其它键名）；
+4. 【纯 JSON 输出】必须且只能输出一个合法 JSON 对象（如 `{"has_conflict": false, "conflicts": []}`），严禁输出 Markdown、表格或任何正文解释。"""
 
 
 def _kb_has_valid_evidence(
@@ -210,11 +211,54 @@ def _heuristic_cross_domain_conflicts(
     return conflicts
 
 
+def _has_nonempty_domain_evidence(out: Mapping[str, Any]) -> bool:
+    """Return True when a domain tool returned actual records rather than empty hits."""
+    for key in (
+        "items",
+        "records",
+        "documents",
+        "tickets",
+        "matches",
+        "results",
+        "meetings",
+        "emails",
+        "tasks",
+        "approvals",
+        "rows",
+        "sources",
+        "nodes",
+    ):
+        val = out.get(key)
+        if isinstance(val, list):
+            if len(val) > 0:
+                return True
+    count = out.get("count")
+    if isinstance(count, int) and count == 0:
+        return False
+    for key in (
+        "employee",
+        "ticket",
+        "project",
+        "approval",
+        "document",
+        "summary",
+        "metrics",
+        "data",
+    ):
+        val = out.get(key)
+        if isinstance(val, Mapping) and len(val) > 0:
+            return True
+        if isinstance(val, list) and len(val) > 0:
+            return True
+    return count is None or (isinstance(count, int) and count > 0)
+
+
 async def audit_dag_results(
     plan: ExecutionPlan,
     dag_output: DagExecutionOutput,
     registry: DomainRegistry,
     *,
+    control_model: Any | None = None,
     pro_model: Any | None = None,
 ) -> CriticReport:
     """Run 3-layer Critic audit: KB empty/error block, disambiguation/missing args, conflict check."""
@@ -242,13 +286,15 @@ async def audit_dag_results(
         if out.get("domain")
         and out.get("domain") != "knowledge"
         and out.get("status") == "ok"
+        and _has_nonempty_domain_evidence(out)
     }
-    if not conflicts and pro_model is not None and len(non_kb_domains) >= 2:
+    audit_model = control_model if control_model is not None else pro_model
+    if not conflicts and audit_model is not None and len(non_kb_domains) >= 2:
         adapter = SchemaAdapter(ConflictCheckResult)
         evidence_json = json.dumps(dag_output.results, ensure_ascii=False)[:6000]
         try:
             checked = await invoke_structured_with_repair(
-                pro_model,
+                audit_model,
                 [
                     SystemMessage(
                         content=f"{_CRITIC_CONFLICT_PROMPT}\n\n输出字段契约：\n{adapter.field_summary()}"

@@ -1,0 +1,205 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "企业智能办公助手多 Agent 协同架构",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "main-pipeline",
+        "label": "核心请求与流式交付主链路",
+        "focus": ["web", "api", "prepare_l0", "l1_l2", "dag", "critic_hitl", "synthesize"],
+        "note": "从前端请求鉴权、L0/L1/L2 分级调度、DAG 并发、Critic 与 HITL 审批到根流式交付。"
+      },
+      {
+        "id": "domains-and-kb",
+        "label": "8 大垂直域与 LightRAG 知识中台",
+        "focus": ["dag", "critic_hitl", "domains_read", "domains_write", "lightrag"],
+        "note": "只读并发与 LightRAG 混检、高危写动作经 HITL 审批后按幂等键落库。"
+      },
+      {
+        "id": "runtime-foundation",
+        "label": "静态图底座与上下文记忆",
+        "focus": ["runtime_base", "prepare_l0", "l1_l2", "synthesize"],
+        "note": "StaticRunDepsStore 静态图注入、http_pool 连接复用、思考开关与 KV 前缀工作记忆。"
+      }
+    ]
+  },
+  "layout": {
+    "mode": "grid",
+    "origin": [40, 40],
+    "cols": 4,
+    "gapX": 110,
+    "gapY": 100,
+    "cellW": 170,
+    "cellH": 68
+  },
+  "components": [
+    {
+      "id": "web",
+      "type": "frontend",
+      "label": "Platform Web",
+      "sublabel": "SSE 根流式 + 思考开关",
+      "tag": "namespace=[]",
+      "size": [170, 68],
+      "row": 0,
+      "col": 0
+    },
+    {
+      "id": "api",
+      "type": "security",
+      "label": "Platform API 网关",
+      "sublabel": "JWT 委托 + Context 验签",
+      "tag": "Auth + Budget",
+      "size": [170, 68],
+      "row": 0,
+      "col": 1
+    },
+    {
+      "id": "prepare_l0",
+      "type": "backend",
+      "label": "Prepare & L0 路由",
+      "sublabel": "FAQ 短路 / 本地向量路由",
+      "tag": "0ms 快速通道",
+      "size": [170, 68],
+      "row": 0,
+      "col": 2
+    },
+    {
+      "id": "l1_l2",
+      "type": "backend",
+      "label": "L1 分诊 & L2 规划",
+      "sublabel": "Flash JSON + 环路校验",
+      "tag": "关闭慢思考",
+      "size": [170, 68],
+      "row": 0,
+      "col": 3
+    },
+    {
+      "id": "synthesize",
+      "type": "backend",
+      "label": "Synthesize 交付",
+      "sublabel": "根流式输出 + L1_direct",
+      "tag": "按需开启 Pro 思考",
+      "size": [170, 68],
+      "row": 1,
+      "col": 0
+    },
+    {
+      "id": "critic_hitl",
+      "type": "security",
+      "label": "Critic 审计 & HITL",
+      "sublabel": "制度接地 + 写前人工中断",
+      "tag": "interrupt()",
+      "size": [170, 68],
+      "row": 1,
+      "col": 1
+    },
+    {
+      "id": "dag",
+      "type": "messagebus",
+      "label": "DAG 并发执行器",
+      "sublabel": "波次并发 + 缓存 + 写暂存",
+      "tag": "ExecutionPlan",
+      "size": [170, 68],
+      "row": 1,
+      "col": 2
+    },
+    {
+      "id": "lightrag",
+      "type": "external",
+      "label": "LightRAG 知识中台",
+      "sublabel": "混检 + 图谱探索 MCP",
+      "tag": "8001/mcp",
+      "size": [170, 68],
+      "row": 2,
+      "col": 3
+    },
+    {
+      "id": "runtime_base",
+      "type": "cloud",
+      "label": "底座与工作记忆",
+      "sublabel": "http_pool + static_deps + 摘要",
+      "tag": "KV 前缀稳定",
+      "size": [170, 68],
+      "row": 2,
+      "col": 0
+    },
+    {
+      "id": "domains_write",
+      "type": "database",
+      "label": "8 域写台账（幂等）",
+      "sublabel": "工单 / 审批 / 邮件 / 纪要",
+      "tag": "idempotency_key",
+      "size": [170, 68],
+      "row": 2,
+      "col": 1
+    },
+    {
+      "id": "domains_read",
+      "type": "database",
+      "label": "8 域只读业务工具",
+      "sublabel": "会议 / 邮件 / 文档 / 项目 / HR",
+      "tag": "并发读缓存",
+      "size": [170, 68],
+      "row": 2,
+      "col": 2
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "security-group",
+      "label": "零重编排静态 StateGraph 执行域 (StaticRunDepsStore)",
+      "wraps": ["prepare_l0", "l1_l2", "dag", "critic_hitl", "synthesize", "runtime_base"]
+    },
+    {
+      "kind": "region",
+      "label": "8 大垂直办公域 & 外部知识连接层",
+      "wraps": ["lightrag", "domains_write", "domains_read"]
+    }
+  ],
+  "connections": [
+    { "id": "web-api", "from": "web", "to": "api", "label": "HTTPS / SSE", "variant": "emphasis" },
+    { "id": "api-l0", "from": "api", "to": "prepare_l0", "label": "委托鉴权 & 绑定", "variant": "security" },
+    { "id": "l0-l1", "from": "prepare_l0", "to": "l1_l2", "label": "未命中直出" },
+    { "id": "l1-dag", "from": "l1_l2", "to": "dag", "label": "DAG 计划", "variant": "emphasis", "fromSide": "bottom", "toSide": "top" },
+    { "id": "dag-critic", "from": "dag", "to": "critic_hitl", "label": "证据 & 待写集", "variant": "emphasis" },
+    { "id": "critic-synth", "from": "critic_hitl", "to": "synthesize", "label": "审计与审批放行", "variant": "emphasis" },
+    { "id": "synth-web", "from": "synthesize", "to": "web", "label": "根流式 SSE 输出", "variant": "emphasis", "labelDy": -48 },
+    { "id": "l0-synth", "from": "prepare_l0", "to": "synthesize", "label": "L0 短路直出", "variant": "dashed", "fromSide": "bottom", "toSide": "top" },
+    { "id": "dag-rag", "from": "dag", "to": "lightrag", "label": "MCP 制度核验", "variant": "dashed", "fromSide": "right", "toSide": "top" },
+    { "id": "dag-read", "from": "dag", "to": "domains_read", "label": "并发只读检索", "fromSide": "bottom", "toSide": "top", "labelDy": 56 },
+    { "id": "hitl-write", "from": "critic_hitl", "to": "domains_write", "label": "批准后幂等写入", "variant": "security", "fromSide": "bottom", "toSide": "top", "labelDy": 56 },
+    { "id": "base-synth", "from": "runtime_base", "to": "synthesize", "label": "连接池 / 熔断 / 记忆" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "三级混合路由与提速",
+      "items": [
+        "L0 词表/本地语义 0ms 短路直出，免 LLM 调用",
+        "L1 分诊、L2 规划、Critic 锁定 Flash 关思考 + JSON Mode",
+        "静态 StateGraph 单次编译，RunDeps 按短 Key 运行期绑定"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "8 域并发与 LightRAG 接地",
+      "items": [
+        "覆盖会议、邮件、文档、审批、数据、项目、HR/行政、知识 8 域",
+        "只读工具拓扑波次并发 + 内存只读缓存 + LightRAG MCP 懒加载",
+        "制度/红线任务未检出证据直接 kb_blocked 拦截防幻觉"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "安全边界与生产级流式",
+      "items": [
+        "写操作暂存 pending_writes，经原生 interrupt() 人工批准后幂等落库",
+        "取消 synthesize 子图改为根命名空间直调，前端实时流式展示思考与正文",
+        "WorkingMemory 实体锚定 + 16 轮无磁盘滚动摘要保持 KV 前缀稳定"
+      ]
+    }
+  ]
+}

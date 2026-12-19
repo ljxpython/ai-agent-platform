@@ -403,3 +403,81 @@ def test_office_working_memory_kv_prefix_and_rolling_summary() -> None:
     assert assembled[-2].name == "office_turn_context"
     assert "早期对话滚动摘要" in assembled[-2].content
     assert "EMP-1001" in assembled[-2].content
+
+
+def test_enterprise_office_execution_mode_wiring_keeps_control_flash(
+    monkeypatch,
+) -> None:
+    from runtime_service.runtime.modeling import ChatOpenAIWithReasoning
+    from runtime_service.services.enterprise_office import agent as module
+
+    monkeypatch.setenv("RUNTIME_MODEL_CIRCUIT_BREAKER_ENABLED", "0")
+    monkeypatch.setattr(module, "configured_mcp_names", lambda: ())
+    monkeypatch.setattr(module, "build_openai_embedder_from_env", lambda: (None, None))
+    monkeypatch.setattr(module, "with_langfuse_tracing", lambda ag, *_a, **_k: ag)
+
+    def make_openai_model(*_a, **_kw):
+        return ChatOpenAIWithReasoning(
+            model="deepseek-v4.1-flash",
+            api_key="k-test",
+            base_url="https://proxy.example/v1",
+            max_retries=0,
+        )
+
+    bundle = ModelConnectionBundle(
+        primary={
+            "model_id": "4a20b48d-7db9-4655-b9bf-f1fd71e5f604",
+            "provider": "maomaoai",
+            "protocol": "openai-compatible",
+            "model": "deepseek-v4.1-flash",
+            "api_key": "k-test",
+            "base_url": "https://proxy.example/v1",
+            "context_window_tokens": 131072,
+        },
+        policy=ModelResiliencePolicy(enabled=False),
+    )
+    monkeypatch.setattr(module, "fetch_model_bundle", AsyncMock(return_value=bundle))
+    monkeypatch.setattr(module, "build_model", make_openai_model)
+    monkeypatch.setattr(module, "build_fallback_model", lambda *a, **kw: None)
+
+    captured: dict[str, object] = {}
+    real_build_graph = module.build_office_graph
+
+    def spy_build_graph(*args, **kwargs):
+        captured["flash_model"] = kwargs.get("flash_model")
+        captured["pro_model"] = kwargs.get("pro_model")
+        captured["control_model"] = kwargs.get("control_model")
+        return real_build_graph(*args, **kwargs)
+
+    monkeypatch.setattr(module, "build_office_graph", spy_build_graph)
+
+    # 1. Default unset -> both control_model and synthesis pro_model disable thinking (flash)
+    _, cfg_default = _signed_config(
+        monkeypatch, project_id="proj-office-mode", context={}
+    )
+    asyncio.run(enterprise_office_assistant.get_agent(cfg_default))
+    assert captured["flash_model"].primary_model.extra_body == {
+        "thinking": {"type": "disabled"}
+    }
+    assert captured["control_model"].primary_model.extra_body == {
+        "thinking": {"type": "disabled"}
+    }
+    assert captured["pro_model"].primary_model.extra_body == {
+        "thinking": {"type": "disabled"}
+    }
+
+    # 2. Explicit pro -> control_model stays flash (disabled), synthesis pro_model enables thinking
+    _, cfg_pro = _signed_config(
+        monkeypatch,
+        project_id="proj-office-mode",
+        context={"execution_mode": "pro"},
+    )
+    cfg_pro["context"] = {"execution_mode": "pro"}
+    asyncio.run(enterprise_office_assistant.get_agent(cfg_pro))
+    assert captured["control_model"].primary_model.extra_body == {
+        "thinking": {"type": "disabled"}
+    }
+    assert captured["pro_model"].primary_model.extra_body == {
+        "thinking": {"type": "enabled"},
+        "reasoning_effort": "medium",
+    }

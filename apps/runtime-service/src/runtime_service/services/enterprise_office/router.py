@@ -375,6 +375,25 @@ def _message_text(msg: BaseMessage) -> str:
     return str(content or "")
 
 
+def _bind_json_mode(model: Any) -> tuple[Any, bool]:
+    """Attach JSON object response_format when the model client supports it."""
+    fmt = {"type": "json_object"}
+    with_fmt = getattr(model, "with_response_format", None)
+    if callable(with_fmt):
+        return with_fmt(fmt), True
+    from langchain_deepseek import ChatDeepSeek
+    from langchain_openai import ChatOpenAI
+
+    if isinstance(model, (ChatOpenAI, ChatDeepSeek)):
+        return model.bind(response_format=fmt), True
+    return model, False
+
+
+def _is_response_format_unsupported(exc: Exception) -> bool:
+    text = f"{exc} {getattr(exc, 'code', '')}".lower()
+    return "response_format" in text or "unsupported_parameter" in text
+
+
 async def invoke_structured_with_repair(
     model: Any,
     messages: list[BaseMessage],
@@ -385,15 +404,29 @@ async def invoke_structured_with_repair(
     """Invoke a chat model and parse/repair a single JSON object matching Pydantic schema."""
     adapter = SchemaAdapter(schema)
     convo = list(messages)
+    active_model, used_json = _bind_json_mode(model)
     last_errors: list[dict[str, str]] = []
     for attempt in range(max_repairs + 1):
         try:
-            response = await model.ainvoke(
-                convo,
-                config={"tags": ["nostream", "langsmith:nostream"]},
-            )
-        except TypeError:
-            response = await model.ainvoke(convo)
+            try:
+                response = await active_model.ainvoke(
+                    convo,
+                    config={"tags": ["nostream", "langsmith:nostream"]},
+                )
+            except TypeError:
+                response = await active_model.ainvoke(convo)
+        except Exception as exc:
+            if not (used_json and _is_response_format_unsupported(exc)):
+                raise
+            active_model = model
+            used_json = False
+            try:
+                response = await active_model.ainvoke(
+                    convo,
+                    config={"tags": ["nostream", "langsmith:nostream"]},
+                )
+            except TypeError:
+                response = await active_model.ainvoke(convo)
         raw_text = _message_text(response)
         try:
             return adapter.validate(raw_text)
@@ -434,7 +467,8 @@ _L1_SYSTEM_PROMPT = """你是企业智能办公助手的 L1 轻量分诊器。�
    - 目标工具所需的关键 ID/邮箱尚未在消息中提供，需要先查人再查业务（例如用户问“查李明的年假还剩几天/资产”，需先 `lookup_employee` 获取 `emp_id` 再查 `query_hr_balance_and_assets`，严禁只做前半段查询就交差！）；
    - 涉及写操作（发邮件/改台账/提审批/保存纪要/约会/导出文档/提工单）或规则比对/风险排查。
 4. 涉及公司制度、审批门槛、休假/报销/安全红线时，必须设 require_kb_grounding=true。
-5. args 中的参数键名必须严格对照目录 required=[...]（如 lookup_employee 必须传 {"query": "..."}）。"""
+5. args 中的参数键名必须严格对照目录 required=[...]（如 lookup_employee 必须传 {"query": "..."}）。
+6. 多域任务或升级 L2 时，target_domain 必须省略或填 null（严禁输出 "multi_domain" 等非目录枚举值）；严格只输出单个合法 JSON 对象。"""
 
 
 async def classify_l1(

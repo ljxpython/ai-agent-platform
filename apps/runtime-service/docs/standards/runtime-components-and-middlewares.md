@@ -199,7 +199,7 @@ middleware = [
 
 | 模块 | 职责与用法 |
 |---|---|
-| `runtime/modes.py` | 统一定义 `MODES`（`flash`、`standard`、`pro`、`ultra`）、`resolve_mode()` 与 `apply_reasoning()`（当前针对 `deepseek-v4` 家族显式控制 `thinking`/`reasoning_effort`，未知模型家族安全透传默认参数） |
+| `runtime/modes.py` | 统一定义 `MODES`（`flash`、`standard`、`pro`、`ultra`）、`resolve_mode()` 与 `apply_reasoning()`（`flash`/`standard` 显式关闭思考、`pro`/`ultra` 显式开启；覆盖 `deepseek-v4*`、`glm-5*` 与 `qwen3*` 家族，未知家族安全透传默认参数） |
 | `runtime/capabilities.py` | 聚合声明各注册图工具目录 `graph_tools()`/`tool_catalog()` 与对外能力声明 `graph_capabilities()`；新图接入时必须在此对齐声明 |
 | `runtime/sandbox_profiles.py` | 声明各图的沙箱镜像、保护标志与技能包路径 `SandboxGraphProfile` 与 `sandbox_graph_profile(graph_id)`，供 `workspace/` 与 `sandbox_node/` 统一读取，不再硬编码 `"dearflow_agent"` |
 | `runtime/http_pool.py` | **多租户安全隔离的全局异步 HTTP 连接池**：按 `(event_loop, scheme, netloc, trust_env, verify)` 弱引用分桶复用（`keepalive_expiry=45s`），内置 `_StatelessCookies` 物理禁用跨请求 Cookie、不存任何全局 `Authorization` 头；`fetch_model_bundle`、`build_model`（`ChatOpenAIWithReasoning` / `ChatDeepSeek` 覆盖全部正式图）及 L0 Embedder 已自动接入，并在 `webapp.py` shutdown 时清理当前 loop 连接 |

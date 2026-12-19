@@ -562,6 +562,31 @@ class ResilientModelCaller:
         err.model_error_code = classify_exception(last_exc)  # type: ignore[attr-defined]
         raise err from None
 
+    def with_response_format(
+        self, response_format: Mapping[str, Any]
+    ) -> ResilientModelCaller:
+        """Return a shallow caller binding response_format onto compatible chat models."""
+        from langchain_deepseek import ChatDeepSeek
+        from langchain_openai import ChatOpenAI
+
+        fmt = dict(response_format)
+
+        def _bind_fmt(m: Any) -> Any:
+            if m is not None and isinstance(m, (ChatOpenAI, ChatDeepSeek)):
+                return m.bind(response_format=fmt)
+            return m
+
+        return ResilientModelCaller(
+            primary_model=_bind_fmt(self.primary_model),
+            fallback_model=_bind_fmt(self.fallback_model),
+            policy=self.policy,
+            primary_model_id=self.primary_model_id,
+            pii_config=self.pii_config,
+            circuit_breaker=self.circuit_breaker,
+            run_budget=self.run_budget,
+            default_attempt_timeout=self.default_attempt_timeout,
+        )
+
     async def ainvoke(
         self,
         messages: Sequence[BaseMessage],

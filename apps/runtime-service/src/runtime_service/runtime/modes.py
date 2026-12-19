@@ -34,22 +34,44 @@ def resolve_mode(value: str | None) -> AgentMode:
     return MODES[value or "standard"]
 
 
-def apply_reasoning(model, mode: AgentMode):
-    """Only set parameters for an explicitly supported provider/model family."""
-    from langchain_deepseek import ChatDeepSeek
+def _apply_extra_body(model, applied: dict[str, object]):
+    return model.model_copy(
+        update={"extra_body": {**(getattr(model, "extra_body", None) or {}), **applied}}
+    ), {"reasoning": applied}
 
-    name = str(getattr(model, "model_name", "")).lower()
-    if mode.name == "standard":
-        return model, {"reasoning": "model_default"}
-    if isinstance(model, ChatDeepSeek) and name.startswith("deepseek-v4"):
-        applied = {
-            "thinking": {"type": "disabled" if mode.name == "flash" else "enabled"}
+
+def apply_reasoning(model, mode: AgentMode):
+    """Only set parameters for explicitly verified provider/model families."""
+    from langchain_deepseek import ChatDeepSeek
+    from langchain_openai import ChatOpenAI
+
+    if not isinstance(model, (ChatDeepSeek, ChatOpenAI)):
+        return model, {
+            "reasoning": "model_default",
+            "reason": "model_reasoning_control_not_supported",
         }
-        if mode.reasoning_effort:
+
+    name = str(
+        getattr(model, "model_name", None) or getattr(model, "model", "")
+    ).lower()
+    disable = mode.name in {"flash", "standard"}
+
+    if name.startswith("deepseek-v4"):
+        applied: dict[str, object] = {
+            "thinking": {"type": "disabled" if disable else "enabled"}
+        }
+        if not disable and mode.reasoning_effort:
             applied["reasoning_effort"] = mode.reasoning_effort
-        return model.model_copy(
-            update={"extra_body": {**(model.extra_body or {}), **applied}}
-        ), {"reasoning": applied}
+        return _apply_extra_body(model, applied)
+
+    if name.startswith("glm-5"):
+        applied = {"thinking": {"type": "disabled" if disable else "enabled"}}
+        return _apply_extra_body(model, applied)
+
+    if name.startswith("qwen3"):
+        applied = {"enable_thinking": not disable}
+        return _apply_extra_body(model, applied)
+
     return model, {
         "reasoning": "model_default",
         "reason": "model_reasoning_control_not_supported",

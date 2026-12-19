@@ -223,4 +223,25 @@ describe("useChatRunConfig", () => {
     dearflowConfig.resetPlanMode();
     expect(dearflowConfig.draftPlanMode.value).toBe(false);
   });
+
+  it("enables executionMode selection for enterprise_office_assistant and defaults to flash", () => {
+    const context = ref({});
+    const recursionLimit = ref(100);
+    const isModeLocked = computed(() => false);
+
+    const officeConfig = useChatRunConfig({
+      projectId: "proj-1",
+      graphId: "enterprise_office_assistant",
+      context,
+      recursionLimit,
+      isModeLocked,
+    });
+    expect(officeConfig.showExecutionMode.value).toBe(true);
+    expect(officeConfig.currentExecutionMode.value).toBe("flash");
+    expect(officeConfig.draftRunOptions.executionMode).toBe("flash");
+
+    officeConfig.draftRunOptions.executionMode = "pro";
+    expect(officeConfig.applyOptions()).toBe(true);
+    expect(context.value).toMatchObject({ execution_mode: "pro" });
+  });
 });

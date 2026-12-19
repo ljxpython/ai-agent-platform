@@ -200,7 +200,8 @@ async def maybe_roll_office_summary(
             [
                 SystemMessage(content="你是对话上下文压缩助手，只输出纯文本摘要。"),
                 HumanMessage(content="\n\n".join(prompt_parts)),
-            ]
+            ],
+            config={"tags": ["nostream", "langsmith:nostream"]},
         )
         new_summary = compact_text(message_text(resp), _SUMMARY_MAX_CHARS)
         if new_summary:

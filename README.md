@@ -195,7 +195,20 @@
   - 🩺 **AI 诊断分析师 (`eval_diagnosis`)**：面向评测失败归因与模型性能调优。内置确定性 Trace 清洗引擎（自动剥离敏感信息、生成 Span 耗时瀑布流、识别死循环段），支持跨微服务日志穿透检索、MLflow Trace 并发拉取、失败聚类分析、Head-to-Head PK 退化归因与可复制优化行动卡。
   - ⚡ **深度思考与缓存韧性**：双专家标配 Pro 深度思考、简体中文结论前置约束、单模型重试与四层防溢出自愈，并针对复杂长多轮全面加固 KV Cache 前缀。
 
-### 5. 企业级 20+ Skills 矩阵
+### 5. 企业智能办公生产级样板：`Enterprise Office Assistant` (`enterprise_office_assistant`)
+- **定位**：高并发企业智能办公与多 Agent 协同生产级参考实现，展示如何在本平台落地“低时延、强确定性、防幻觉、可审批”的企业业务助手。
+- **源码位置**：`apps/runtime-service/src/runtime_service/services/enterprise_office/`
+- **核心架构与工程特质**：
+  - 🚀 **零重编排静态图与全局连接池**：基于单次静态编译的 `Typed StateGraph` + `StaticRunDepsStore` 运行期依赖注入与 `runtime/http_pool.py` 多租户安全连接池，消除逐轮构图与 TCP/TLS 握手开销。
+  - 🎯 **L0 / L1 / L2 三级混合路由**：L0 词表与本地语义向量 0ms 短路直出；L1 分诊、L2 DAG 并发规划与 Critic 校验锁定 `Flash` 无思考模式 + `json_object` 约束与静态环路检查；支持前端与管理台按需切换 `Flash` / `Standard` / `Pro` / `Ultra`（控制面锁死快响，仅最终回复按需开启思考流）。
+  - 🛡️ **8 大垂直域并发 + LightRAG 接地 + HITL 门禁**：覆盖会议、邮件、文档、审批、数据、项目、HR/行政、知识 8 域；制度红线任务强校验 LightRAG 图知识库（MCP 懒加载，无证据直接 `kb_blocked` 拦截）；写操作暂存 `pending_writes`，经原生 `interrupt()` 人工批准后按 `idempotency_key` 幂等落库。
+  - 🧠 **KV 前缀工作记忆与根流式交付**：实体工作记忆 + 16 轮无磁盘滚动摘要通过 `inject_turn_context` 瞬态注入，保持 `SystemMessage` KV Cache 稳定；直接在根图 `namespace=[]` 调用 `ResilientModelCaller`（共享熔断/降级/PII 脱敏），实现实时流式思考与正文交付。
+
+> 🔗 **交互式网页体验：** [👉 打开企业智能办公助手架构图 (HTML)](docs/diagrams/arch-enterprise-office.html)（基于 Archify 生成，支持三大视角引导聚焦与深浅主题切换）
+
+![企业智能办公助手多 Agent 协同架构](docs/assets/arch-enterprise-office.png)
+
+### 6. 企业级 20+ Skills 矩阵
 已全量完成对齐与触发验证的生产级技能矩阵，开箱即用：
 
 | 领域分类 | 核心 Skills | 能力说明 |
@@ -211,15 +224,32 @@
 
 ## 二次开发指南：如何接入你的业务？
 
-### 扩展点代码速查
+平台沉淀了一套面向生产环境的 **双形态 Harness 装配与三档代码目录范式**，开发新业务前先按场景选对模式，避免过度设计或性能劣化（完整决策与装配细则见 [Agent 设计与开发指南](apps/runtime-service/docs/standards/runtime-agent-development-guide.md)）。
+
+### 1. 第一步：按交互形态选型与定目录（禁止过度建包）
+
+| 场景定位 | 推荐底层范式 | 目录档位 | 典型参考实现 |
+|---|---|---|---|
+| **轻量工具问答 / 单域助手** | `create_agent`（Loop 图） | 档位 A（单 `agent.py` + `tools.py` + `prompts.py`） | [platform_assistant](apps/runtime-service/src/runtime_service/services/platform_assistant/) |
+| **高频企业客服 / 多域协同工作流** | **静态 `Typed StateGraph` + `StaticRunDepsStore`**（零重编排） | 档位 B（分模块 `workflow.py` / `router.py` / `domains/`） | [enterprise_office](apps/runtime-service/src/runtime_service/services/enterprise_office/) |
+| **长程自主调研 / 沙箱编码任务** | `create_deep_agent`（规划 + 子代理委派） | 档位 C（`agent.py` + `subagents/` + `skills/`） | [dearflow_agent](apps/runtime-service/src/runtime_service/services/dearflow_agent/) |
+
+### 2. 第二步：装配六大生产支柱与缓存边界
+
+- **双形态容灾与防失控**：Loop 图直接挂载 `build_model_resilience_middlewares(...)`、`ExecutionBudgetMiddleware`、`LoopDetectionMiddleware`；自定义 `StateGraph` 节点统一调用 [ResilientModelCaller](apps/runtime-service/src/runtime_service/runtime/model_caller.py)（共享熔断器 + 重试/Fallback + 出站 PII 脱敏 + `RunBudget` 超时钳位）与 `SchemaAdapter`。
+- **5 层分层缓存与安全隔离**：严格区分 `http_pool.py` 传输连接池（禁用 Cookie、不存鉴权头）、静态编译图缓存（`StaticRunDepsStore`）、稳定 `SystemMessage` KV 前缀（`inject_turn_context` 瞬态注入工作记忆与滚动摘要）、只读工具结果与 MCP 120s TTL 缓存，严禁把租户凭证或用户状态塞进跨请求全局缓存（详见 [公共组件与中间件使用手册](apps/runtime-service/docs/standards/runtime-components-and-middlewares.md)）。
+- **思考模式（Thinking）开关准则**：内部控制面（意图分类、DAG 规划、结构化校验、摘要压缩）必须锁定 `flash`/`standard` 关闭思考并启用 JSON 约束；仅面向用户的复杂分析与开放推理交付按需启用 `pro`/`ultra`（跨协议家族控制见 [modes.py](apps/runtime-service/src/runtime_service/runtime/modes.py) 与 [思考控制设计决策](docs/decisions/20261219-thinking-control-and-effort-ui-design.md)）。
+
+### 3. 扩展点代码速查
 
 | 扩展需求 | 目标代码路径 | 开发说明 |
 |---|---|---|
-| **新增自定义 Agent 图** | `apps/runtime-service/src/runtime_service/graphs/` | 基于 LangGraph 编写 `StateGraph`，定义节点与边，并在统一入口注册 |
-| **新增自定义工具 (Tools)** | `apps/runtime-service/src/runtime_service/tools/` | 使用 `@tool` 装饰器编写纯 Python 函数，平台自动提取 JSON Schema 供模型调用 |
-| **接入第三方 MCP 服务** | `apps/runtime-service` 配置文件 | 标准 MCP 客户端开箱即用，通过配置快速挂载外部 FastMCP / 官方 MCP 工具服务 |
-| **扩展控制面 API** | `apps/platform-api/src/platform_api/` | 遵循 `apps/platform-api/docs/handbook/` 规范新增 REST 端点与数据模型 |
-| **管理台页面二次开发** | `apps/platform-web/src/modules/` | 遵循 `control-plane-page-standard.md` 页面标准，快速扩建控制台视图 |
+| **新增业务 Agent 服务** | `apps/runtime-service/src/runtime_service/services/` & `graphs/` | 按三档规模建包并挂载 `runtime/` 底座能力（静态图优先复用 `StaticRunDepsStore`），在 `graphs/` 与 `runtime/capabilities.py` 注册声明 |
+| **复用通用中间件 / 容灾底座** | `apps/runtime-service/src/runtime_service/middlewares/` & `runtime/` | Loop 图复用 `presets.py` 切片；静态图直接复用 `ResilientModelCaller`、`http_pool.py`、`working_memory.py` 与 `modes.py` |
+| **新增自定义工具 (Tools)** | `apps/runtime-service/src/runtime_service/tools/` 或各 Service `domains/` | 使用 `@tool` 装饰器编写纯 Python 函数，区分只读与高危写边界（写操作统一经 HITL 与幂等键保护） |
+| **接入第三方 / LightRAG MCP** | `apps/runtime-service` 运行时配置与 `tools/mcp.py` | 支持 HTTP/SSE/Stdio MCP，建议结合懒加载装配避免探测期和图初始化期阻塞远程握手 |
+| **扩展控制面 API** | `apps/platform-api/src/platform_api/` | 遵循 `apps/platform-api/docs/handbook/` 规范新增 REST 端点、权限范围与 `context_hash` 签名字段 |
+| **管理台页面二次开发** | `apps/platform-web/src/modules/` | 遵循 `control-plane-page-standard.md` 页面标准，复用 `useChatRunConfig` 与 `ReasoningCollapse` 等公共组件 |
 
 ---
 

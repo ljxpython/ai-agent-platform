@@ -67,6 +67,19 @@
 | **4. 5 层分层缓存** | `http_pool.py` + `turn_context.py`（KV 前缀） + `ReadOnlyToolCacheMiddleware` | `http_pool.py` + `STATIC_GRAPH`/`StaticRunDepsStore` + `inject_turn_context`（KV 前缀） + `InMemoryToolCacheStore`/MCP 120s TTL + `MLflow` 实验缓存 |
 | **5. 可观测与延迟成本** | `StartupDiagnostics`、`with_langfuse_tracing`、`runtime/modes.py`（Flash/Pro） | 同左 + 节点级真实 `route_trace`（含模型降级与耗时）、L0 0ms 词表短路 + `flash`/`pro` 分级、`TRACING_PROVIDER` 单选 |
 
+### 2.4 思考模式（Thinking / Reasoning）开启与关闭准则
+
+是否开启推理思考（`thinking` / `reasoning_effort`）直接决定首字时间（TTFT）、总延迟和 Token 成本，开发与装配时必须按“**控制面与交付面分离**”的原则严格区分：
+
+1. **必须关闭思考（`flash` / `standard`：`thinking={"type": "disabled"}` 或 `enable_thinking=False`）的场景**：
+   - **全部控制面与结构化输出节点**：意图路由/分诊（`l1_classify`）、DAG 任务编排（`l2_plan`）、结构化冲突校验（`critic_audit`）、对话滚动摘要与标题/追问建议等。此类调用只需吐出受 Schema 约束的 JSON 或精简摘要，开启思考会带来数秒至二十余秒的无效延时；建议同时绑定 `response_format={"type": "json_object"}` 降低格式校验重试。
+   - **高频低时延客服与确定性查询/建单主路径**：如 `enterprise_office_assistant` 默认 `execution_mode="flash"`，确保常规检索与单据办理秒级反馈。
+2. **建议按需开启思考（`pro` / `ultra`，`thinking={"type": "enabled"}`）的场景**：
+   - **开放式深度分析、跨文档综合推理、长程代码/架构排障**的最终生成阶段或自主 `deep_agent` 主循环。
+   - **控制面与交付面隔离铁律**：即使前端切换为 `pro` / `ultra`，也只应开启**最终面客生成节点**的思考流（在根图 `namespace=[]` 实时吐出供前端 `ReasoningCollapse` 折叠展示），内部 `l1`/`l2`/`critic`/摘要节点仍应锁定 `flash`。
+3. **跨协议与中转站适配验证**：
+   - 走 `openai-compatible` 中转站（`ChatOpenAIWithReasoning`）的模型同样经由 `runtime/modes.py:apply_reasoning()` 控制 `extra_body`。接入新推理模型或新代理站前，必须发一次探测请求核对 `reasoning_tokens == 0`，确认关思考参数确实生效，而不是静默退回默认慢思考。
+
 ## 3. 当前模块架构
 
 ```text
