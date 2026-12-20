@@ -291,7 +291,7 @@ def _detect_replan_need(
                     title = str(src.get("title") or "")
                     preview = str(src.get("preview") or "")
                     if ("DOA" in title or "授权" in title or "审批" in title) and (
-                        "..." in preview or "…" in preview or len(preview) >= 240
+                        "..." in preview or "…" in preview
                     ):
                         has_approval_rule_truncated = True
 

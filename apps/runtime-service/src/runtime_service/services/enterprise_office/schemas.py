@@ -37,7 +37,7 @@ ALL_OFFICE_DOMAINS: tuple[OfficeDomain, ...] = (
 class L1Decision(BaseModel):
     """Flash-level structured triage decision: handle simple single-domain or escalate."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     is_multi_intent: bool = Field(
         description="Whether the query contains multiple intents or cross-domain steps"
