@@ -176,6 +176,10 @@ Long-running tasks, code analysis, and deep research often fail from context ove
 
 > 🔗 **Interactive View:** [👉 Platform Assistant Architecture (HTML)](https://ljxpython.github.io/ai-agent-platform-docs/diagrams/arch-platform-assistant.html) · [👉 Platform Assistant Workflow (HTML)](https://ljxpython.github.io/ai-agent-platform-docs/diagrams/workflow-platform-assistant.html)
 
+![Platform Assistant Architecture](docs/assets/arch-platform-assistant.png)
+
+![Platform Assistant Workflow](docs/assets/workflow-platform-assistant.png)
+
 ### 4. Evaluation Dual Agents: `Eval Copilot` & `Eval Diagnosis`
 - **Location**: `apps/runtime-service/src/runtime_service/services/eval/`
 - **Roles**:
@@ -183,6 +187,10 @@ Long-running tasks, code analysis, and deep research often fail from context ove
   - **Diagnosis (`eval_diagnosis`)**: Cleans traces (PII stripping, span waterfalls, loop detection), pulls cross-service logs and MLflow traces, and explains Head-to-Head PK regressions.
 
 > 🔗 **Interactive View:** [👉 Evaluation System Architecture (HTML)](https://ljxpython.github.io/ai-agent-platform-docs/diagrams/arch-eval-system.html) · [👉 Eval Authoring & Run Workflow (HTML)](https://ljxpython.github.io/ai-agent-platform-docs/diagrams/workflow-eval-authoring-and-run.html)
+
+![Evaluation System Architecture](docs/assets/arch-eval-system.png)
+
+![Eval Authoring and Run Workflow](docs/assets/workflow-eval-authoring-and-run.png)
 
 ### 5. Enterprise Office Reference: `Enterprise Office Assistant` (`enterprise_office_assistant`)
 - **Location**: `apps/runtime-service/src/runtime_service/services/enterprise_office/`

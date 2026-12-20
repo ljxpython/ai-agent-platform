@@ -175,6 +175,10 @@
 
 > 🔗 **交互式网页体验：** [👉 平台助手系统架构图 (HTML)](https://ljxpython.github.io/ai-agent-platform-docs/diagrams/arch-platform-assistant.html) · [👉 平台助手排障工作流 (HTML)](https://ljxpython.github.io/ai-agent-platform-docs/diagrams/workflow-platform-assistant.html)
 
+![Platform Assistant 系统架构](docs/assets/arch-platform-assistant.png)
+
+![Platform Assistant 排障业务工作流](docs/assets/workflow-platform-assistant.png)
+
 ### 4. 评测双专家：`Eval Copilot` & `Eval Diagnosis`
 - **定位**：支撑评测中心运行的两个专用智能体。
 - **源码位置**：`apps/runtime-service/src/runtime_service/services/eval/`
@@ -183,6 +187,10 @@
   - **AI 诊断分析师 (`eval_diagnosis`)**：负责评测失败归因。内置 Trace 清洗器（剥离敏感信息、生成耗时瀑布流、识别死循环段），支持拉取跨服务日志与 MLflow Trace、分析 Head-to-Head PK 退化原因并输出优化建议。
 
 > 🔗 **交互式网页体验：** [👉 评测双专家与执行引擎架构图 (HTML)](https://ljxpython.github.io/ai-agent-platform-docs/diagrams/arch-eval-system.html) · [👉 需求转评测集与运行闭环图 (HTML)](https://ljxpython.github.io/ai-agent-platform-docs/diagrams/workflow-eval-authoring-and-run.html)
+
+![评测双专家与并发执行引擎系统架构](docs/assets/arch-eval-system.png)
+
+![Agent 需求转化可执行评测集与运行闭环](docs/assets/workflow-eval-authoring-and-run.png)
 
 ### 5. 企业智能办公样板：`Enterprise Office Assistant` (`enterprise_office_assistant`)
 - **定位**：展示如何在平台落地“低延迟、强确定性、防幻觉、可审批”的企业内部办公助手。
