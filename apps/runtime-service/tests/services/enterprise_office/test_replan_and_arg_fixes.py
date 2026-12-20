@@ -106,6 +106,51 @@ def test_export_office_doc_inherits_unique_project_id_from_predecessor(
     asyncio.run(_run())
 
 
+def test_submit_approval_infers_project_id_and_project_change_payload(tmp_path) -> None:
+    async def _run() -> None:
+        registry = build_office_domain_registry()
+        plan = ExecutionPlan(
+            tasks=[
+                TaskNode(
+                    task_id="t1",
+                    domain="project",
+                    tool_name="query_project_tasks",
+                    action_kind="read",
+                    args={"project_id": "PRJ-Q4-PAY"},
+                ),
+                TaskNode(
+                    task_id="t2",
+                    domain="approval",
+                    tool_name="submit_approval",
+                    action_kind="write",
+                    args={
+                        "category": "project_change",
+                        "applicant_emp_id": "EMP-1003",
+                        "approver_emp_id": "EMP-1002",
+                        "reason": "关键任务阻塞 3 天",
+                    },
+                    depends_on=["t1"],
+                ),
+            ],
+            require_kb_grounding=False,
+            summary_goal="发起项目变更审批",
+        )
+        output = await execute_dag(
+            plan,
+            registry,
+            context={"thread_id": "t-approval-infer", "data_dir": str(tmp_path)},
+        )
+        assert len(output.pending_writes) == 1
+        args = output.pending_writes[0].args
+        assert args["project_id"] == "PRJ-Q4-PAY"
+        assert args["payload"]["project_id"] == "PRJ-Q4-PAY"
+        assert "TASK-PAY-03" in args["payload"]["blocked_tasks"]
+        assert args["payload"]["delay_days"] >= 3
+        assert args["payload"]["approver_emp_id"] == "EMP-1002"
+
+    asyncio.run(_run())
+
+
 def test_critic_triggers_needs_replan_only_when_allowed() -> None:
     async def _run() -> None:
         registry = build_office_domain_registry()

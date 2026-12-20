@@ -274,6 +274,43 @@ def _infer_unique_project_id(results: Mapping[str, Any]) -> str | None:
     return next(iter(found)) if len(found) == 1 else None
 
 
+def _infer_project_change_payload(
+    results: Mapping[str, Any], resolved_args: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """Build baseline project_change payload from predecessor blocked tasks when omitted."""
+    blocked_ids: list[str] = []
+    max_delay = 0
+    for out in results.values():
+        if not isinstance(out, Mapping) or out.get("status") != "ok":
+            continue
+        if out.get("domain") != "project":
+            continue
+        tasks = out.get("tasks")
+        if not isinstance(tasks, list):
+            continue
+        for item in tasks:
+            if not isinstance(item, Mapping):
+                continue
+            delay = int(item.get("delay_days") or 0)
+            if item.get("status") in {"blocked", "delayed"} or delay > 0:
+                tid = str(item.get("task_id") or "").strip()
+                if tid and tid not in blocked_ids:
+                    blocked_ids.append(tid)
+                if delay > max_delay:
+                    max_delay = delay
+    if not blocked_ids:
+        return None
+    payload: dict[str, Any] = {
+        "blocked_tasks": blocked_ids,
+        "delay_days": max_delay,
+    }
+    for key in ("project_id", "reason", "approver_emp_id"):
+        val = resolved_args.get(key)
+        if val not in (None, ""):
+            payload[key] = val
+    return payload
+
+
 async def execute_dag(
     plan: ExecutionPlan,
     registry: DomainRegistry,
@@ -451,12 +488,21 @@ async def execute_dag(
             if not isinstance(resolved_args, dict):
                 resolved_args = {}
             if (
-                task.tool_name == "export_office_doc"
+                task.tool_name
+                in {"export_office_doc", "submit_approval", "save_meeting_minutes"}
                 and not str(resolved_args.get("project_id") or "").strip()
             ):
                 inferred_pid = _infer_unique_project_id(results)
                 if inferred_pid:
                     resolved_args["project_id"] = inferred_pid
+            if (
+                task.tool_name == "submit_approval"
+                and str(resolved_args.get("category") or "").strip() == "project_change"
+                and not isinstance(resolved_args.get("payload"), Mapping)
+            ):
+                inferred_payload = _infer_project_change_payload(results, resolved_args)
+                if inferred_payload:
+                    resolved_args["payload"] = inferred_payload
             idem_key = compute_idempotency_key(thread_id, plan, task.task_id)
             pending_writes.append(
                 PendingWriteAction(

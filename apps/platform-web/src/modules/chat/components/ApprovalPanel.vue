@@ -112,6 +112,51 @@ const currentDecisionSummary = computed(() => {
   if (types.length > 0 && types.every((t) => t === "approve")) return "approve";
   return "pending";
 });
+
+const supportedActionCount = computed(() =>
+  props.reviews.reduce(
+    (sum, review) => sum + (review.supported ? review.actions.length : 0),
+    0,
+  ),
+);
+
+const canBatchApprove = computed(
+  () =>
+    supportedActionCount.value > 0 &&
+    props.reviews.every(
+      (review) =>
+        review.supported &&
+        review.actions.every((action) => action.allowed.includes("approve")),
+    ),
+);
+
+const canBatchReject = computed(
+  () =>
+    supportedActionCount.value > 0 &&
+    props.reviews.every(
+      (review) =>
+        review.supported &&
+        review.actions.every((action) => action.allowed.includes("reject")),
+    ),
+);
+
+function applyAndSubmitAll(decision: "approve" | "reject") {
+  if (props.disabled) return;
+  const next: Record<string, ReviewDraft[]> = {};
+  for (const review of props.reviews) {
+    if (!review.supported) return;
+    next[review.id] = review.actions.map((action, index) => {
+      const existing = drafts.value[review.id]?.[index];
+      return {
+        args: existing?.args ?? readable(action.args),
+        message: existing?.message,
+        type: decision,
+      };
+    });
+  }
+  drafts.value = next;
+  emit("submit", next);
+}
 </script>
 
 <template>
@@ -137,11 +182,33 @@ const currentDecisionSummary = computed(() => {
           </p>
         </div>
       </div>
-      <span
-        class="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-900/40 dark:text-amber-300"
-      >
-        等待决策
-      </span>
+      <div class="flex flex-wrap items-center gap-2">
+        <BaseButton
+          v-if="canBatchApprove"
+          size="sm"
+          variant="primary"
+          data-action="batch-approve"
+          :disabled="disabled"
+          @click="applyAndSubmitAll('approve')"
+        >
+          ✓ {{ supportedActionCount > 1 ? "全部批准" : "一键批准" }}
+        </BaseButton>
+        <BaseButton
+          v-if="canBatchReject"
+          size="sm"
+          variant="danger"
+          data-action="batch-reject"
+          :disabled="disabled"
+          @click="applyAndSubmitAll('reject')"
+        >
+          ✕ {{ supportedActionCount > 1 ? "全部拒绝" : "一键拒绝" }}
+        </BaseButton>
+        <span
+          class="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-900/40 dark:text-amber-300"
+        >
+          等待决策
+        </span>
+      </div>
     </div>
 
     <!-- 具体待审批项目列表 -->

@@ -116,7 +116,7 @@ class ExecutionPlan(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    tasks: list[TaskNode] = Field(min_length=1, max_length=12)
+    tasks: list[TaskNode] = Field(min_length=1, max_length=16)
     require_kb_grounding: bool = False
     summary_goal: str = Field(default="", max_length=300)
 
