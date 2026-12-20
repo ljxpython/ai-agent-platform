@@ -93,14 +93,14 @@ def get_assistant(
 
 
 @router.patch("/api/agents/{assistant_id}", response_model=AssistantItem)
-def update_assistant(
+async def update_assistant(
     request: Request,
     assistant_id: str,
     payload: UpdateAssistantCommand,
     actor: ActorContext = Depends(get_actor_context),
     service: AssistantsService = Depends(get_assistants_service),
 ) -> AssistantItem:
-    item = service.update_assistant(
+    item = await service.update_assistant(
         actor=actor,
         assistant_id=assistant_id,
         command=payload,
@@ -121,6 +121,23 @@ def delete_assistant(
         assistant_id=assistant_id,
     )
     return AckResponse()
+
+
+@router.get("/api/graphs/{graph_id}/capabilities")
+async def get_graph_capabilities(
+    request: Request,
+    graph_id: str,
+    actor: ActorContext = Depends(get_actor_context),
+    project: ProjectContext = Depends(get_project_context),
+    service: AssistantsService = Depends(get_assistants_service),
+) -> dict[str, object]:
+    if project.project_id:
+        request.state.audit_project_id = project.project_id
+    return await service.get_graph_capabilities(
+        actor=actor,
+        graph_id=graph_id,
+        project_id=project.project_id,
+    )
 
 
 @router.get("/api/graphs/{graph_id}/assistant-parameter-schema")

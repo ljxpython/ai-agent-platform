@@ -125,7 +125,7 @@ services/<service_name>/
 ├── capabilities.py    # 声明工具目录，供 runtime/capabilities.py 聚合
 └── README.md
 
-# 档位 B：高频静态工作流 / 多域协同（Typed StateGraph，参考 enterprise_office）
+# 档位 B：高频静态工作流 / Stage 2 纯静态 DAG（Typed StateGraph，参考 enterprise_office）
 services/<service_name>/
 ├── __init__.py
 ├── agent.py           # get_agent：鉴权、ResilientModelCaller、MCP 懒加载，绑定 StaticRunDepsStore
@@ -134,6 +134,22 @@ services/<service_name>/
 ├── router.py / planner.py / critic.py / dag_executor.py  # 路由、DAG 规划校验、并发执行、后置护栏
 ├── working_memory.py  # 领域实体正则锚点、KV Cache 安全的消息装配与无磁盘滚动摘要
 ├── domain_registry.py + domains/  # 垂直域工具表（多域超过 3 个工具模块时再拆目录）
+└── capabilities.py + prompts.py + README.md
+
+# 档位 B+：Stage 3 混合 DAG + 只读 Sub-Agent（生产级拆分范式，参考 enterprise_workflow_hybrid）
+services/<service_name>/
+├── __init__.py
+├── agent.py             # get_agent：鉴权、ResilientModelCaller + base_model、MCP 懒加载，绑定 StaticRunDepsStore
+├── workflow.py          # 模块级 STATIC_GRAPH = graph.compile(...)（仅装配图与依赖解析）
+├── nodes.py             # 原子化图节点函数（每个节点 <= 40 行）
+├── schemas.py           # TypedDict State + ExecutionPlan + SubAgentResult / SubAgentFact / ProposedWriteAction
+├── router.py / planner.py / critic.py
+├── dag_executor.py      # 直连与 Sub-Agent 混合拓扑波次并发调度
+├── subagent_runner.py   # 在静态图波次内拉起有界只读 create_agent（透传 callbacks/tags，共享熔断/循环/裁剪/预算/缓存/PII）
+├── hitl_parser.py + evidence.py + working_memory.py
+├── backends/            # DomainBackend 仓储协议（Mock 与真实实现解耦）
+├── domain_registry.py + domains/  # 区分 direct 域与 subagent 域（写工具统一外层注册执行）
+├── mock_store/          # 线程隔离本地测试仓储
 └── capabilities.py + prompts.py + README.md
 
 # 档位 C：复杂自主长程 Agent（create_deep_agent，参考 dearflow_agent / showcase_demo）
@@ -162,7 +178,7 @@ tests/services/<service_name>/   # 单元测试 + 组合校验 + 探测隔离 + 
 
 先读 [reference_agent/agent.py](../../src/runtime_service/services/reference_agent/agent.py)（普通静态/池化参考）与 [enterprise_office/workflow.py](../../src/runtime_service/services/enterprise_office/workflow.py)（静态单次编译 `StateGraph` 标准参考），再按需要读 `dearflow_agent` / `showcase_demo`。
 
-1. **区分探测与执行（`probe_only` / `operation != "run-create"`）。** 缺少 `langgraph_auth_user` 时返回不携带任何运行依赖的静态/探测图，节点入口必须在尝试执行时立即 `raise RuntimeAuthError("runtime.graph.probe_only")`；`threads.read` / `assistants.read` 等非执行请求不得拉取远程 MCP 或初始化 Embedding。
+1. **区分探测与执行（`probe_only` / `operation != "run-create"`）。** 缺少 `langgraph_auth_user` 时必须通过 `runtime/custom_graph_protocol.py:probe_copy(STATIC_GRAPH)` 返回保留完整节点与 State 通道的静态图拷贝，节点入口在尝试执行时由 `StaticRunDepsStore.resolve()` 立即 `raise RuntimeAuthError("runtime.graph.probe_only")`；**禁止构建仅含 `prepare` 的残缺 Probe 假图**，否则 `langhost` 在无用户鉴权态读取 `/threads/{id}/state` 重建中断时找不到 `hitl_gate`/`clarify` 节点会丢弃全部活跃中断；`threads.read` / `assistants.read` 等非执行请求不得拉取远程 MCP 或初始化 Embedding。
 2. **取得可信运行事实。** 使用现有身份/Context 解析与校验；不能从模型输入、客户端任意 configurable 或 Prompt 创建权限。
 3. **静态图怎么传递请求级依赖与装配 Harness（标准范式）。**
    - 保持 `STATIC_GRAPH = graph.compile(...)` 在模块级只编译一次；
@@ -184,31 +200,30 @@ Workflow 教学例的 `workflow.py:build_graph()` 目前仍显式使用 `InMemor
 
 Middleware 的顺序影响 before/after/wrap 行为。先定位现有装配测试，例如 [reference 顺序测试](../../tests/services/reference_agent/test_middleware_order.py)，再有针对性地调整；不要按名称随意排序，也不要给所有 Agent 机械复制同一个列表。
 
-## 6. 从设计到接入的具体步骤
+## 6. Capability-Driven 零硬编码接入规范
 
-| 步骤 | 改动位置 | 完成判断 |
-|---|---|---|
-| 1. 写设计与边界 | 新 Service README / 已有项目方案 | 第 1 节的问题都有答案；选定最小 Agent 类型和参考案例 |
-| 2. 实现业务单元 | 本 Service 的 tools/prompts/schemas/workflow | 输入有校验，输出有界，外部动作真实；业务单元先可独立验证 |
-| 3. 装配执行图 | `services/<service>/agent.py` | 优先复用 [公共组件与中间件使用手册](runtime-components-and-middlewares.md) 中的 `middlewares/presets.py` 切片与护栏；保留受信运行链路，探测与执行分开，工具/角色明确 |
-| 4. 导出和注册 | `graphs/<graph_id>.py`、选定的 `langgraph*.json` | 配置路径可导入，描述正确；学习图不因存在就自动进入正式配置 |
-| 5. 接通工具目录 | `runtime/capabilities.py:graph_tools()/tool_catalog()` | 新图工具能被目录列出，目录/默认工具/实际装配一致；项目授权单独验证 |
-| 6. 声明可用能力 | `graph_capabilities()` 及相关公共接入点 | 只声明真实支持的能力；配置注册、schema、执行与平台表现一致 |
-| 7. 按需接入高级能力 | 见下表 | 不需要的能力不加入；涉及对端契约时按根 AGENTS 升级改动级别 |
-| 8. 验证与交付 | 对应 Service 测试、配置测试、README | 不只测试正常答案；按第 9 节交付可复核结果 |
+**严禁跨端散弹枪式硬编码**：平台所有生产图的布尔/枚举能力（`plan_mode`、`message_queue`、`model_resilience`、`sync_durability`、`execution_modes`、`default_execution_mode`、`evaluable`、`workspace` 等）以 `apps/runtime-service/src/runtime_service/runtime/capabilities.py` 为**唯一事实源**。**严令禁止**在 `platform-api` 或 `platform-web` 新增任何业务 `graph_id` 白名单、判断分支或能力常量（两服务统一经由 `GET /internal/capabilities/graphs/{graph_id}` 与 `GET /api/graphs/{graph_id}/capabilities` 动态读取驱动）。
 
-`runtime/capabilities.py` 已归位为公共工具与能力聚合入口，集中收集各业务服务声明的工具目录并对外提供 `graph_capabilities()`；[DearFlow capabilities](../../src/runtime_service/services/dearflow_agent/capabilities.py) 仅作历史兼容重导出。新 Agent 只需在自己的 `capabilities.py` 中声明自身工具并在 `runtime/capabilities.py` 注册，不要反向依赖 DearFlow 的私有实现。
+新增正式生产图只需完成 **4 步注册 + 3 项守门验证**：
+
+1. **`services/<name>/capabilities.py`**：导出本服务工具清单元组（只读/Sub-Agent 入口/写工具）。
+2. **`runtime/capabilities.py`**：在单一事实源补全新图的全部能力矩阵并纳入 `REGISTERED_GRAPH_TOOLS` 映射表（`tool_catalog()` 自动遍历该映射，不再手写分支枚举）。
+3. **`graphs/<graph_id>.py` + `langgraph.json`**：暴露薄代理入口 `get_agent`（无 `langgraph_auth_user` 时返回静态零 I/O `probe` 图）并注册进部署清单；若服务包内含数据夹具目录，同步声明进 `pyproject.toml`。
+4. **边界与基线同步**：在 `tests/test_architecture_boundaries.py` 的 `ALLOWED_SHARED_SERVICE_IMPORTS["runtime/capabilities.py"]` 放行该服务 `capabilities.py`，在 `test_all_production_probe_graphs_compile` 补充探针验证，并更新 [test_r0_baseline.py](../../tests/test_r0_baseline.py) 正式图清单。
+
+**必跑守门测试（不得使用 `-k` 跳过）**：
+- `cd "apps/runtime-service" && uv run --frozen pytest -q "tests/test_r0_baseline.py" "tests/test_architecture_boundaries.py" "tests/runtime/test_tool_governance.py"`（含 `test_deployed_registry_matches_display_declarations` 与 `test_every_deployed_graph_declares_complete_capabilities`）
+- `cd "apps/platform-api" && uv run --frozen pytest -q "tests/test_capability_driven_gateway.py" "tests/test_agent_model_resilience.py" "tests/test_plan_mode_gateway.py"`
+- `cd "apps/platform-web" && pnpm exec vitest run "src/modules/chat/composables/useChatRunConfig.spec.ts" "src/modules/chat/composables/useChatSession.spec.ts" "src/services/threads/workspace.service.spec.ts" && pnpm exec vue-tsc --noEmit`
 
 | 需要的能力 | 额外检查什么 |
 |---|---|
-| Plan Mode | Runtime `runtime/planning.py:PLAN_GRAPHS`、[API planning](../../../platform-api/src/platform_api/modules/runtime_gateway/application/planning.py)、capability、只读工具实例和审批恢复；详见现行 Plan 规则 |
+| Plan Mode | `runtime/capabilities.py:graph_capabilities(graph_id)["plan_mode"]`、Runtime `runtime/planning.py:PLAN_GRAPHS`、只读工具实例和审批恢复（`platform-api` 与 `platform-web` 不另设硬编码白名单） |
 | 定时或后台完成接续 | 查看 DearFlow/Showcase 的 graphs 包装及 `runtime/scheduled.py`、`runtime/background_completion.py`；不要对所有新图无条件添加包装 |
 | 文件、附件、执行 | 公共 Workspace、FileRef、资源注册与清理；构图探测不初始化资源；local 与 Docker/remote 验证边界不同 |
 | 上下文治理/子 Agent | 当前 schema、摘要/输出预算、父子状态隔离和角色权限；不能只打开开关就宣称支持 |
 | 共享 Skills | 安装包资源与当前技能装配；检查 `pyproject.toml` package-data，不能只在源码目录里能读到 |
 | 平台可用 | 目录发现、项目授权、实际运行与所声明 UI 能力；只修改 JSON 不代表已完整接入 |
-
-新增 graph_id 会影响现有配置断言，例如 [test_r0_baseline.py](../../tests/test_r0_baseline.py) 对正式图集合的断言；应更新明确的预期并增加新图测试，不能删除断言来躲过检查。
 
 ## 7. 工具、Skills、子 Agent 和流程的规则
 
@@ -249,6 +264,7 @@ Middleware 的顺序影响 before/after/wrap 行为。先定位现有装配测�
 - [ ] Graph 注册、工具目录、能力声明、包内资源和实际装配一致。
 - [ ] 正常任务可完成；非法输入、越权、失败和空结果有明确结果。
 - [ ] schema 探测不触发外部副作用，也不能执行真实任务。
+- [ ] 自定义 `StateGraph` 已接入 `runtime/custom_graph_protocol.py`（全拓扑 `probe_copy`、内部调用 `with_internal_llm_tags`、工具证据配对投影、`build_reply_ai_message` 保留思考、`build_hitl_interrupt_payload`/`build_clarification_interrupt_payload` 标准载荷及子代理 `emit_subagent_progress`）。
 - [ ] 有审批时覆盖批准/拒绝/resume；有写操作时检查恢复不重复执行。
 - [ ] 子角色不能获得未声明权限；取消、预算或隐私失败不会被成功包装。
 - [ ] 使用 Workspace/数据库/外部 MCP 时补对应真实集成证据；需要平台使用时跑完整受管调用链。

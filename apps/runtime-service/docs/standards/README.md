@@ -5,13 +5,15 @@
 1. [Agent 设计与开发指南](runtime-agent-development-guide.md)：需求设计、选型、模块架构、目录、装配与交付。
 2. [开发范式与规则](runtime-service-development-standard.md)：现行必守约束及能力细节。
 3. [公共组件与中间件使用手册](runtime-components-and-middlewares.md)：`presets.py` 透明切片、防循环/熔断/工具超时/只读缓存/结构化输出守卫/体积观测用法及分层守门规则（**写新 Agent 或新中间件前必读**）。
-4. [案例与资料导航](runtime-service-reading-guide.md)：案例用途、源码/测试、按需专题、官方资料查询方法。
-5. [运行与验证](runtime-service-onboarding-and-verification.md)：本地环境与验证入口。
+4. [自定义 StateGraph 与混合编排开发范式](custom-stategraph-integration.md)：手写多节点 `StateGraph` / Stage 3 混合编排直接复用的协议底座、并发 Sub-Agent 实时追踪、证据规范化、Probe 同构与接入模板。
+5. [案例与资料导航](runtime-service-reading-guide.md)：案例用途、源码/测试、按需专题、官方资料查询方法。
+6. [运行与验证](runtime-service-onboarding-and-verification.md)：本地环境与验证入口。
 
 ## 按需专题
 
 - [平台助手实现与运维](../../../../docs/projects/20261116-platform-assistant/backend-operations.md)：单create_agent、只读查询、原生审批、持久历史，无助手执行沙箱；[前端交接](../../../../docs/projects/20261116-platform-assistant/frontend-handoff.md)。
 
+- [自定义 StateGraph 与混合编排开发范式](custom-stategraph-integration.md)：手写 `StateGraph` 协议底座、Sub-Agent 实时追踪、证据规范化与防踩坑模板。
 - [通用后台任务接入](background-task-integration.md)：受管 Docker、生命周期及正式启用边界。
 - [模型上下文隐私保护](model-context-privacy.md)：主/子模型、摘要及辅助调用的保护要求。
 - [项目知识 MCP](project-knowledge-mcp.md)：项目范围、来源契约、共享上传及维护。

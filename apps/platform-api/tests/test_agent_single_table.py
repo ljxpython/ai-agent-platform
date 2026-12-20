@@ -52,7 +52,8 @@ class AgentSingleTableTest(unittest.IsolatedAsyncioTestCase):
             service = AssistantsService(
                 session_factory=factory,
                 schema_provider=SimpleNamespace(
-                    build_schema=AsyncMock(return_value={})
+                    build_schema=AsyncMock(return_value={}),
+                    get_graph_capabilities=AsyncMock(return_value={}),
                 ),
             )
             created = await service.create_assistant(
@@ -62,7 +63,7 @@ class AgentSingleTableTest(unittest.IsolatedAsyncioTestCase):
                     name="Demo", graph_id="demo", context={"temperature": 0.2}
                 ),
             )
-            updated = service.update_assistant(
+            updated = await service.update_assistant(
                 actor=actor,
                 assistant_id=created.id,
                 command=UpdateAssistantCommand(

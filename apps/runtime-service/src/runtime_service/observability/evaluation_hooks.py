@@ -9,15 +9,6 @@ from typing import Any
 from runtime_service.observability.evaluation_target import assert_target, capabilities
 from runtime_service.observability.execution_evidence import record_execution
 
-EVALUABLE_GRAPHS: frozenset[str] = frozenset(
-    {
-        "dearflow_agent",
-        "showcase_demo",
-        "reference_agent",
-        "workflow_demo",
-    }
-)
-
 
 async def verify_evaluation_target(config: Mapping[str, Any], facts: Any) -> None:
     """Validate optional evaluation-target/v1 snapshot before graph execution."""

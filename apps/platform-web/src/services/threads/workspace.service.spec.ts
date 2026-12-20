@@ -16,6 +16,7 @@ import {
   downloadArtifactById,
   downloadWorkspaceZip,
   getArtifacts,
+  getGraphCapabilities,
   getWorkspaceCapabilities,
   getWorkspaceContentBlob,
   getWorkspacePreview,
@@ -51,6 +52,30 @@ describe("workspace.service", () => {
     expect(caps.terminal).toBe(true);
     expect(platformHttpClientMock.get).toHaveBeenCalledWith(
       "/api/langgraph/threads/thread-1/capabilities",
+      expect.objectContaining({
+        headers: { "x-project-id": "proj-1" },
+      }),
+    );
+  });
+
+  it("fetches graph capabilities correctly", async () => {
+    platformHttpClientMock.get.mockResolvedValueOnce({
+      data: {
+        workspace: false,
+        message_queue: true,
+        execution_modes: ["flash", "standard", "pro", "ultra"],
+        default_execution_mode: "flash",
+      },
+    });
+
+    const caps = await getGraphCapabilities(
+      "proj-1",
+      "enterprise_workflow_hybrid",
+    );
+    expect(caps.message_queue).toBe(true);
+    expect(caps.default_execution_mode).toBe("flash");
+    expect(platformHttpClientMock.get).toHaveBeenCalledWith(
+      "/api/graphs/enterprise_workflow_hybrid/capabilities",
       expect.objectContaining({
         headers: { "x-project-id": "proj-1" },
       }),

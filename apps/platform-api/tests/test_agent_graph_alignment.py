@@ -1,3 +1,4 @@
+import asyncio
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -77,12 +78,14 @@ class GraphAlignmentTest(unittest.TestCase):
             self.assertEqual(first.total, 1)
             item = first.items[0]
             self.assertEqual(item.graph_id, "demo")
-            service.update_assistant(
-                actor=actor,
-                assistant_id=item.id,
-                command=UpdateAssistantCommand(
-                    name="Custom", context={"temperature": 0.3}
-                ),
+            asyncio.run(
+                service.update_assistant(
+                    actor=actor,
+                    assistant_id=item.id,
+                    command=UpdateAssistantCommand(
+                        name="Custom", context={"temperature": 0.3}
+                    ),
+                )
             )
             self.assertEqual(read().items[0].id, item.id)
             self.assertEqual(read().items[0].context, {"temperature": 0.3})

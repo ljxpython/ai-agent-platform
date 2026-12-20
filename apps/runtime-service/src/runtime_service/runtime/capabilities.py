@@ -18,6 +18,9 @@ from runtime_service.services.dearflow_agent.capabilities import (
 from runtime_service.services.enterprise_office.capabilities import (
     LOCAL_TOOL_NAMES as ENTERPRISE_OFFICE_LOCAL_TOOLS,
 )
+from runtime_service.services.enterprise_workflow_hybrid.capabilities import (
+    LOCAL_TOOL_NAMES as ENTERPRISE_HYBRID_LOCAL_TOOLS,
+)
 from runtime_service.services.eval_copilot.capabilities import (
     DECLARED_GRAPH_TOOLS as EVAL_COPILOT_TOOLS,
 )
@@ -37,9 +40,59 @@ from runtime_service.workspace.artifact_refs import ARTIFACT_MIMES
 
 REFERENCE_TOOLS = ("read_reference", *PLAN_TOOL_NAMES)
 
+_RESILIENT_GRAPHS = frozenset(
+    {
+        "reference_agent",
+        "workflow_demo",
+        "showcase_demo",
+        "dearflow_agent",
+        "enterprise_office_assistant",
+        "enterprise_workflow_hybrid",
+    }
+)
+
+_SYNC_DURABILITY_GRAPHS = frozenset(
+    {
+        "reference_agent",
+        "showcase_demo",
+        "dearflow_agent",
+        "enterprise_office_assistant",
+        "enterprise_workflow_hybrid",
+    }
+)
+
+_MESSAGE_QUEUE_GRAPHS = frozenset(
+    {
+        "reference_agent",
+        "showcase_demo",
+        "dearflow_agent",
+        "platform_assistant",
+        "enterprise_office_assistant",
+        "enterprise_workflow_hybrid",
+    }
+)
+
+_EVALUABLE_GRAPHS = frozenset(
+    {
+        "dearflow_agent",
+        "showcase_demo",
+        "reference_agent",
+        "workflow_demo",
+    }
+)
+
+_GRAPH_EXECUTION_MODES: dict[str, tuple[list[str], str | None]] = {
+    "dearflow_agent": (["flash", "standard", "pro", "ultra"], "standard"),
+    "enterprise_office_assistant": (["flash", "standard", "pro", "ultra"], "flash"),
+    "enterprise_workflow_hybrid": (["flash", "standard", "pro", "ultra"], "flash"),
+}
+
 
 def graph_capabilities(graph_id: str) -> dict:
     """Return a fresh transport value; capabilities never grant permissions."""
+    execution_modes, default_execution_mode = _GRAPH_EXECUTION_MODES.get(
+        graph_id, ([], None)
+    )
     return {
         "schema_version": 1,
         "graph_id": graph_id,
@@ -55,19 +108,14 @@ def graph_capabilities(graph_id: str) -> dict:
         and os.name == "posix"
         and os.getenv("RUNTIME_TERMINAL_ENABLED", "0") == "1",
         "images": graph_id in {"showcase_demo", "dearflow_agent"},
-        "message_queue": graph_id
-        in {
-            "reference_agent",
-            "showcase_demo",
-            "dearflow_agent",
-            "platform_assistant",
-            "enterprise_office_assistant",
-        },
+        "message_queue": graph_id in _MESSAGE_QUEUE_GRAPHS,
+        "model_resilience": graph_id in _RESILIENT_GRAPHS,
+        "sync_durability": graph_id in _SYNC_DURABILITY_GRAPHS,
+        "evaluable": graph_id in _EVALUABLE_GRAPHS,
         "conversation_offloading": graph_id in {"showcase_demo", "dearflow_agent"}
         and os.environ.get("AGENT_CONTEXT_MANAGEMENT_ENABLED") == "1",
-        "execution_modes": ["flash", "standard", "pro", "ultra"]
-        if graph_id == "dearflow_agent"
-        else [],
+        "execution_modes": list(execution_modes),
+        "default_execution_mode": default_execution_mode,
         "clarification_field_types": [
             "text",
             "textarea",
@@ -117,7 +165,18 @@ SHOWCASE_TOOLS = (
 )
 
 
-def graph_tools(graph_id: str) -> tuple[str, ...]:
+def _graph_tools_map() -> dict[str, tuple[str, ...]]:
+    knowledge_mcp = tuple(
+        n
+        for n in configured_mcp_names()
+        if n
+        in {
+            KNOWLEDGE_TOOL,
+            KNOWLEDGE_GRAPH_TOOL,
+            KNOWLEDGE_LIST_DOCS_TOOL,
+            KNOWLEDGE_STATS_TOOL,
+        }
+    )
     return {
         "reference_agent": REFERENCE_TOOLS,
         "workflow_demo": REFERENCE_TOOLS,
@@ -128,32 +187,23 @@ def graph_tools(graph_id: str) -> tuple[str, ...]:
         "eval_diagnosis": EVAL_DIAGNOSIS_TOOLS,
         "enterprise_office_assistant": (
             *ENTERPRISE_OFFICE_LOCAL_TOOLS,
-            *(
-                n
-                for n in configured_mcp_names()
-                if n
-                in {
-                    KNOWLEDGE_TOOL,
-                    KNOWLEDGE_GRAPH_TOOL,
-                    KNOWLEDGE_LIST_DOCS_TOOL,
-                    KNOWLEDGE_STATS_TOOL,
-                }
-            ),
+            *knowledge_mcp,
         ),
-    }[graph_id]
+        "enterprise_workflow_hybrid": (
+            *ENTERPRISE_HYBRID_LOCAL_TOOLS,
+            *knowledge_mcp,
+        ),
+    }
+
+
+def graph_tools(graph_id: str) -> tuple[str, ...]:
+    return _graph_tools_map()[graph_id]
 
 
 def tool_catalog() -> dict:
     tools: dict[str, dict] = {}
-    for graph in (
-        "reference_agent",
-        "workflow_demo",
-        "showcase_demo",
-        "dearflow_agent",
-        "platform_assistant",
-        "enterprise_office_assistant",
-    ):
-        for name in graph_tools(graph):
+    for graph, declared in _graph_tools_map().items():
+        for name in declared:
             item = tools.setdefault(
                 name,
                 {

@@ -7,10 +7,6 @@ from datetime import datetime
 
 from platform_api.core.errors import BadRequestError, ConflictError, ForbiddenError
 
-PLAN_GRAPHS = frozenset(
-    ("reference_agent", "workflow_demo", "showcase_demo", "dearflow_agent")
-)
-
 
 def _snapshot_fields(raw: object) -> dict | None:
     if (

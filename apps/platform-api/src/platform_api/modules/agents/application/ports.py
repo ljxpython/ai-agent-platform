@@ -31,3 +31,11 @@ class AssistantParameterSchemaProviderProtocol(Protocol):
         actor: ActorContext,
         project_id: str,
     ) -> dict[str, Any]: ...
+
+    async def get_graph_capabilities(
+        self,
+        graph_id: str,
+        *,
+        actor: ActorContext,
+        project_id: str,
+    ) -> dict[str, Any]: ...

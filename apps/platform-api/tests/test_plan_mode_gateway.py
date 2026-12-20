@@ -37,7 +37,10 @@ def gateway(tmp_path):
         get_thread_run=AsyncMock(
             return_value={"run_id": "run-1", "status": "interrupted"}
         ),
-        get_graph_capabilities=AsyncMock(return_value={"plan_mode": True}),
+        get_graph_capabilities=AsyncMock(
+            side_effect=lambda gid: {"plan_mode": gid != "unregistered_agent"}
+        ),
+        touch_thread=AsyncMock(return_value={"status": "ok"}),
         update_thread=AsyncMock(),
         update_thread_state=AsyncMock(),
     )
@@ -45,7 +48,10 @@ def gateway(tmp_path):
         session_factory=build_session_factory(engine), upstream=upstream
     )
     service._load_thread = AsyncMock(
-        return_value={"metadata": {"graph_id": "reference_agent"}}
+        return_value={
+            "thread_id": "thread",
+            "metadata": {"graph_id": "reference_agent"},
+        }
     )
     service._project_default_model_id = Mock(return_value=None)
     service._assert_runtime_options_allowed = Mock()
@@ -366,6 +372,7 @@ def test_plan_start_rejects_unsupported_graph_and_capability(gateway):
         assert unsupported_error.value.code == "plan_mode_unsupported"
         assert upstream.create_thread_run.await_count == 0
 
+        upstream.get_graph_capabilities.side_effect = None
         upstream.get_graph_capabilities.return_value = {"plan_mode": False}
         with pytest.raises(BadRequestError) as capability_error:
             await service.send_thread_command(

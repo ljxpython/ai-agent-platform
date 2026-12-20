@@ -10,6 +10,7 @@ import {
 } from "vue";
 import { isAxiosError } from "axios";
 import type { Checkpoint, Run } from "@langchain/langgraph-sdk";
+import type { WorkspaceCapabilities } from "@/types/workspace";
 import { createLanggraphAuthorizedFetch } from "@/services/langgraph/client";
 import {
   createSessionService,
@@ -37,6 +38,11 @@ import {
   toOffloadDisplayState,
   type OffloadDisplayState,
 } from "../offload-status";
+import {
+  applySubagentProgressEvent,
+  parseSubagentProgressEvent,
+  type LiveSubagentTask,
+} from "../subagent-progress";
 import { safeExtractBudgetSafetyError } from "../budget/view-model";
 import { useThreadStopControl } from "./useThreadStopControl";
 import { errorRingBuffer } from "@/services/observability/error-buffer";
@@ -153,6 +159,7 @@ export function useChatSession(options: {
   context: Ref<AgentContext>;
   canWrite: Ref<boolean>;
   visible?: Ref<boolean | undefined>;
+  capabilities?: Ref<WorkspaceCapabilities | null | undefined>;
   onThread: (id: string) => void;
   onRefresh: () => void;
   onReconnect: () => void;
@@ -259,6 +266,11 @@ export function useChatSession(options: {
 
   const offloadState = ref<OffloadDisplayState | null>(null);
   let offloadDismissTimer: ReturnType<typeof setTimeout> | undefined;
+  const liveSubagentTasks = ref<LiveSubagentTask[]>([]);
+
+  function clearSubagentProgress() {
+    liveSubagentTasks.value = [];
+  }
 
   const isOffloading = computed(() => {
     return (
@@ -285,12 +297,8 @@ export function useChatSession(options: {
 
   useChannelEffect(stream, ["custom"], {
     onEvent(event) {
-      const parsed = parseOffloadCustomEvent(event);
-      if (!parsed || disposed) return;
-
-      // 核心防线：
-      // 1. 如果当前已知最新 run 处于非活跃终态（如 success/error/interrupted），且当前并未处于新的流式传输中，
-      //    说明会话完全处于已完结状态，所有到来的 started 事件均为历史重放（Replay），一律丢弃！
+      if (disposed) return;
+      // 核心防线：非活跃终态且不在流式传输中的历史 replay 事件一律忽略
       if (
         run.value &&
         !active(run.value) &&
@@ -300,8 +308,26 @@ export function useChatSession(options: {
         return;
       }
 
-      // 2. 如果事件携带明确的 run_id，且与当前会话跟踪的活跃 run_id 不匹配，说明是过去回合的历史事件，忽略
       const currentRunId = run.value?.run_id ?? actions.current.value?.runId;
+      const subagentProgress = parseSubagentProgressEvent(event);
+      if (subagentProgress) {
+        if (
+          subagentProgress.run_id &&
+          currentRunId &&
+          subagentProgress.run_id !== currentRunId
+        ) {
+          return;
+        }
+        liveSubagentTasks.value = applySubagentProgressEvent(
+          liveSubagentTasks.value,
+          subagentProgress,
+        );
+        return;
+      }
+
+      const parsed = parseOffloadCustomEvent(event);
+      if (!parsed) return;
+
       if (parsed.run_id && currentRunId && parsed.run_id !== currentRunId) {
         return;
       }
@@ -345,6 +371,7 @@ export function useChatSession(options: {
       const next = normalizeThreadId(rawNext);
       if (next && next !== threadId.value) {
         clearOffloadState();
+        clearSubagentProgress();
         pendingDiscoveredRunIds.value = [];
         threadId.value = next;
         unconfirmedStopRunId.value = null;
@@ -794,6 +821,9 @@ export function useChatSession(options: {
             if (offloadState.value?.status === "started") {
               clearOffloadState();
             }
+            if (liveSubagentTasks.value.length > 0) {
+              clearSubagentProgress();
+            }
             // 核心性能优化：仅当该会话存在已完成的 run 且尚未提取快照时，拉取权威快照实现秒级水合
             if (run.value && !active(run.value) && !terminalSnapshot.value) {
               try {
@@ -846,13 +876,9 @@ export function useChatSession(options: {
     return p;
   }
 
-  const supportsQueue = [
-    "dearflow_agent",
-    "dear_agent",
-    "reference_agent",
-    "showcase_demo",
-    "enterprise_office_assistant",
-  ].includes(options.graphId);
+  const supportsQueue = computed(() =>
+    Boolean(options.capabilities?.value?.message_queue),
+  );
   const receipts = ref<MessageReceipt[]>([]);
   const pendingMessage = ref<{
     payload: {
@@ -906,7 +932,7 @@ export function useChatSession(options: {
   let receiptDeadline = 0;
   async function refreshReceipts(restart = true) {
     clearTimeout(receiptTimer);
-    if (!supportsQueue || disposed || document.hidden || !threadId.value)
+    if (!supportsQueue.value || disposed || document.hidden || !threadId.value)
       return;
     if (restart) receiptDeadline = Date.now() + 30000;
     receiptController?.abort();
@@ -956,7 +982,7 @@ export function useChatSession(options: {
     queueOptions?: { allowFallbackSend?: boolean },
   ): Promise<boolean> {
     if (
-      !supportsQueue ||
+      !supportsQueue.value ||
       !canComment.value ||
       connectionState.value === "paused" ||
       !threadId.value ||
@@ -1118,6 +1144,7 @@ export function useChatSession(options: {
     },
   ): Promise<boolean> {
     clearOffloadState();
+    clearSubagentProgress();
     if (!canSend.value) return false;
     error.value = "";
     unconfirmedStopRunId.value = null;
@@ -1177,7 +1204,7 @@ export function useChatSession(options: {
           active(run.value) ||
           actions.current.value?.status === "submitting")
       ) {
-        if (sendOptions?.fromQueue || supportsQueue) {
+        if (sendOptions?.fromQueue || supportsQueue.value) {
           return false;
         }
         throw new Error("当前回合正在执行中，请等待完成或停止后再发送");
@@ -1606,6 +1633,7 @@ export function useChatSession(options: {
       return false;
     }
     clearOffloadState();
+    clearSubagentProgress();
     error.value = "";
     if (!verified.value) checking.value = true;
     streamInFlight.value = true;
@@ -1901,5 +1929,7 @@ export function useChatSession(options: {
     clearOffloadState,
     offloadConversation,
     isOffloading,
+    liveSubagentTasks,
+    clearSubagentProgress,
   };
 }

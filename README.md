@@ -205,7 +205,22 @@
 
 ![企业智能办公助手多 Agent 协同架构](docs/assets/arch-enterprise-office.png)
 
-### 6. 内置 Skills 矩阵
+### 6. Stage 3 混合编排生产标杆：`Enterprise Workflow Hybrid` (`enterprise_workflow_hybrid`)
+- **定位**：在 `enterprise_office_assistant` 基础上，面向多域并发、长文本隔离检索与强审计场景的 Stage 3 混合架构标杆（**混合 DAG + 有界只读 Sub-Agent + 外层硬门控**）。
+- **源码位置**：`apps/runtime-service/src/runtime_service/services/enterprise_workflow_hybrid/`
+- **核心设计**：
+  - **静态 9 节点图与零信任组合根**：基于单次静态编译的 `STATIC_HYBRID_GRAPH` 与 `StaticRunDepsStore`（`HYBRID_DEPS_STORE`）隔离运行期依赖（`HybridRunDeps`），内置 `ResilientModelCaller` 双模型容灾（`flash_caller` / `pro_caller`）、`PiiRedactionConfig` 脱敏与 `RunBudget` 预算守卫。
+  - **L0 / L1 / L2 分级路由与 Kahn 混合波次执行**：`L0` 规则/向量短路与 `L1` 分诊快速收口；进入 `L2` 后先做 Kahn 判环 DAG 规划，顶层 Planner 仅见 5 个直调业务域与 2 个 Sub-Agent 入口（`HybridDomainRegistry`），按拓扑波次并发推进（每波不超过 4 并发）。
+  - **有界只读 Sub-Agent 隔离域**：将合规特批 DOA（`compliance_approval`）与长合同跨版本法务审计（`contract_audit`）下沉为受限内部只读循环（`max_model_calls=20`、`max_tool_calls=24`），禁止 Sub-Agent 直接落库，写动作仅能以提案上交外层白名单校验；依托 `runtime/custom_graph_protocol.py` 将内部步骤与证据实时投影至前端双层可折叠追踪面板。
+  - **外层 Critic 4 路裁判与幂等 HITL**：串联 `LightRAG` 制度红线懒加载核查（无依据直接触发 `kb_blocked` 阻断）、参数歧义触发 `clarify -> l2_plan` 澄清重规划、跨系统事实冲突与利益回避自审，并通过 `interrupt()` 审批门按幂等键确认落库。
+
+> 🔗 **交互式网页体验：** [👉 打开 Stage 3 系统架构图 (HTML)](docs/diagrams/arch-enterprise-workflow-hybrid.html) · [👉 打开 Stage 3 全链路业务工作流图 (HTML)](docs/diagrams/workflow-enterprise-workflow-hybrid.html)
+
+![enterprise_workflow_hybrid 系统架构图](docs/assets/arch-enterprise-workflow-hybrid.png)
+
+![enterprise_workflow_hybrid 全链路业务工作流图](docs/assets/workflow-enterprise-workflow-hybrid.png)
+
+### 7. 内置 Skills 矩阵
 仓库自带 20+ 常用技能包，按需挂载即可使用：
 
 | 领域分类 | 核心 Skills | 能力说明 |
@@ -226,6 +241,7 @@
 ### 1. 第一步：先选对图结构，别一上来就写复杂多智能体
 - **单域问答 / 工具助手**：用单循环图（`create_agent`），一个目录放 `agent.py` + `tools.py` + `prompts.py` 即可（参考 [platform_assistant](apps/runtime-service/src/runtime_service/services/platform_assistant/)）。
 - **固定流程 / 高频多域业务**：用静态编译的 `Typed StateGraph` + `StaticRunDepsStore`，拆成 `workflow.py` / `router.py` / `domains/`，消除每轮重新构图的开销（参考 [enterprise_office](apps/runtime-service/src/runtime_service/services/enterprise_office/)）。
+- **复杂跨域审计 / 混合工作流（Stage 3）**：在静态 `StateGraph` 波次 DAG 之上将复杂域封装为有界只读 Sub-Agent，外层做提案白名单校验、Critic 审计与 HITL 审批，并通过 `runtime/custom_graph_protocol.py` 对齐前端双层步骤追踪与同 ID 流式交付（参考 [enterprise_workflow_hybrid](apps/runtime-service/src/runtime_service/services/enterprise_workflow_hybrid/) 与 [自定义 StateGraph 接入规范](apps/runtime-service/docs/standards/custom-stategraph-integration.md)）。
 - **长程调研 / 沙箱写代码**：用带规划和子智能体委派的 `create_deep_agent`（参考 [dearflow_agent](apps/runtime-service/src/runtime_service/services/dearflow_agent/)）。
 
 ### 2. 第二步：怎么装上下文和记忆？

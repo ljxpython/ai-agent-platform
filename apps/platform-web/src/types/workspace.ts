@@ -13,6 +13,10 @@ export interface WorkspaceCapabilities {
   plan_mode?: boolean;
   background_tasks?: boolean;
   background_tasks_start_enabled?: boolean;
+  message_queue?: boolean;
+  model_resilience?: boolean;
+  execution_modes?: string[];
+  default_execution_mode?: string | null;
 }
 
 export interface WorkspaceEntry {

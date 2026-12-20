@@ -351,3 +351,59 @@
 - **错误：** 一方面直接复用缓存的 `ToolMessage` 会携带旧请求的 `tool_call_id` 导致 LangGraph 报消息配对错位；另一方面测试或调用方误以为 `ToolMessage(content={"k": 1})` 会保持 `dict` 类型，实际上 LangChain Pydantic 校验会将非多模态块列表的 `dict` 自动转成字符串。
 - **正确：** 缓存只存序列化内容、`artifact` 与 `additional_kwargs` 并设 `tool_cache_hit=True`，命中时通过 `copy.deepcopy` 构造全新 `ToolMessage` 并强制重写为当前 `tool_call_id`；需要校验多模态块深拷贝隔离时使用 `[{"type": "text", "text": "..."}]` 结构测试。
 - **日期：** 2026-12-18；用户批准沉淀，证据见[企业级运行时组件治理专题 04](../projects/20261218-runtime-enterprise-component-hardening/04-tool-cache-eval-gates-and-web-alignment.md)。
+
+---
+
+## [坑] LangGraph 节点参数误写成 `_config` 会触发位置参数缺失异常
+
+- **场景：** 在自定义 `StateGraph`（如 `enterprise_workflow_hybrid/nodes.py`）中定义纯路由/审计节点函数 `async def l0_route(state, _config: RunnableConfig)`，为避开 unused 参数告警而在 `config` 前加下划线。
+- **错误：** LangGraph 按形参名精确识别注入关键字 `config`（或 `store`、`writer`）；`_config` 不会被识别为保留注入参数，运行时调用触发 `TypeError: ... missing 1 required positional argument: '_config'`。
+- **正确：** 节点函数若需要 `RunnableConfig`，形参名必须精确写为 `config: RunnableConfig`；无需配置时直接省略该参数（仅签名为 `(state)`）。
+- **日期：** 2026-12-20；用户批准沉淀，证据见[混合工作流专题 02](../projects/20261220-enterprise-workflow-hybrid/02-hybrid-orchestrator-core-and-subagent-contract.md)。
+
+---
+
+## [坑] 静态图内嵌套 Sub-Agent 必须透传脱敏 `RunnableConfig` 且 `InMemoryToolCacheStore.set` 接收 `_CacheEntry`
+
+- **场景：** 在 `StateGraph` 波次内通过 `create_agent` 拉起有界只读 Sub-Agent（`subagent_runner.py`），并在外层 `dag_executor` 复用共享 `InMemoryToolCacheStore` 缓存只读工具输出。
+- **错误：** 若子图直接裸调 `.ainvoke(...)` 不传父图 `callbacks`/`metadata`/`tags`，`RuntimeUsageCallback` 计费账本与 Langfuse/MLflow 子 Span 会断链形成“黑洞消耗”，而若整包透传 `configurable` 则会泄漏 `_hybrid_dep_key` 与 `RUN_BUDGET_KEY` 触发身份或预算校验错乱；此外 `InMemoryToolCacheStore.set()` 只接收 `_CacheEntry(content=..., expires_at=...)`，传 `ttl_seconds=` 关键字会直接 `TypeError`。
+- **正确：** 构造脱敏 `child_config` 复制父图 `callbacks`/`metadata`/`tags`（并设 `run_name=f"subagent:{domain}"`），剥离私有依赖键与 `RUN_BUDGET_KEY`，无条件向上重抛 `CancelledError` / `GraphBubbleUp` / `TokenBudgetExceededError` / `TokenBudgetUnverifiableError`；读写共享缓存时统一构造 `_CacheEntry(..., expires_at=store.clock() + ttl)`。
+- **日期：** 2026-12-20；用户批准沉淀，证据见[混合工作流专题 02](../projects/20261220-enterprise-workflow-hybrid/02-hybrid-orchestrator-core-and-subagent-contract.md) 与 [专题 05 对照基线](../projects/20261220-enterprise-workflow-hybrid/implementation/stage2-vs-stage3-benchmark.md)。
+
+---
+
+## [坑] 无鉴权 Probe 图若裁减节点会致 `/threads/{id}/state` 丢弃 `hitl_gate`/`clarify` 中断
+
+- **场景：** 为 `enterprise_workflow_hybrid` 编写零信任 `get_agent(config)`，在 `langgraph_auth_user` 缺失时单独编译了一个只有 `["__start__", "prepare"]` 两个节点的精简 `_STATIC_PROBE_GRAPH`。
+- **错误：** `langhost` 响应前端 `GET /threads/{id}/state` 时传给 `get_agent` 的 `config` 不含 `langgraph_auth_user`，拿到残缺 Probe 图后 `Pregel.aget_state()` 因找不到 `hitl_gate`/`clarify` 节点返回 `next=[], tasks=[], interrupts=[]`，进而触发前端 SDK `hydrate()` 与 `syncAuthoritativeInterrupts()` 把实时及历史 HITL 审批面板全部清除。
+- **正确：** 自定义 `StateGraph` 无 `langgraph_auth_user` 时统一使用 `runtime/custom_graph_protocol.py:probe_copy(STATIC_GRAPH)` 返回保留完整拓扑和 State 通道的静态图浅拷贝（执行入口仍由 `StaticRunDepsStore.resolve()` 抛出 `RuntimeAuthError("runtime.graph.probe_only")`），并在 `tests/test_architecture_boundaries.py` 断言 Probe 节点全集与 `STATIC_GRAPH` 一致。
+- **日期：** 2026-12-20；用户批准沉淀，证据见[自定义图协议底座变更](../changes/20261220-custom-graph-protocol-base.md)。
+
+---
+
+## [坑] JSON 结构化 Sub-Agent 与 `SoftToolCallBudgetMiddleware` 阈值过低会打碎输出
+
+- **场景：** 为输出 `SubAgentResult`（受 `StructuredOutputGuardMiddleware` 保护）的只读子代理挂载 `SoftToolCallBudgetMiddleware(run_limit=14, warning_calls=3)` 处理多版本长合同审计。
+- **错误：** 第 11 次工具调用起，中间件即向模型注入“立即用简体中文输出完整结论报告”的收尾提示，第 14 次直接禁用 tool schema 并强迫输出中文报告，与 `StructuredOutputGuardMiddleware` 的 JSON Schema 约束直接冲突，导致 `run_contract_audit` 报错 `<root>: Invalid JSON`。
+- **正确：** 对受 `StructuredOutputGuardMiddleware` 约束的复杂 Sub-Agent 合理放宽预算上限并减小提前介入边界（如 `max_model_calls=20, max_tool_calls=24, warning_calls=2`），并在子代理 Prompt 约束优先使用高信息密度 Diff 接口并发检索、禁止逐章通读套话。
+- **日期：** 2026-12-20；用户批准沉淀，证据见[混合工作流 Benchmark 第 4 节](../projects/20261220-enterprise-workflow-hybrid/implementation/stage2-vs-stage3-benchmark.md) 与 [自定义图协议底座变更](../changes/20261220-custom-graph-protocol-base.md)。
+
+---
+
+## [坑] 自定义图终态 `AIMessage` 换新 ID 与流式 `lc_run--*` 分裂致下一轮开始时旧轮正文错位重现
+
+- **场景：** 自定义 `StateGraph` 终态节点 `synthesize` 流式输出回复时，LangChain 回调以 `lc_run--<uuid>` 为消息 ID 向前端推送增量文本；随后节点构造新 `AIMessage` 写入 Checkpoint `values`。
+- **错误：** 若新建 `AIMessage` 时未保留原 `outcome_message.id`，SDK 的 `reconcileMessagesFromValues` 会因 `values` 中出现全新 UUID 而把流式 `lc_run--*` 保留在 `stream.messages` 末尾；空闲时虽被 `useTranscriptMessages` 隐藏，但下一轮发送新消息使 `stream.isLoading` 变为 `true` 后，旧轮 `lc_run--*` 立刻被追加到最新提问正下方，直到新回合彻底完成才消失。
+- **正确：** 后端统一通过 [custom_graph_protocol.py](../../apps/runtime-service/src/runtime_service/runtime/custom_graph_protocol.py) `build_reply_ai_message()` 透传 `outcome_message.id` 与 `usage_metadata` 实现同 ID 覆盖；前端 [useTranscriptMessages.ts](../../apps/platform-web/src/modules/chat/composables/useTranscriptMessages.ts) 同步记录并永久过滤已完成或已推进轮次的未落盘流式孤儿 ID（`staleRootStreamIds`），形成前后端双保险。
+- **日期：** 2026-12-20；线上实测排查与单元回归沉淀，见[自定义 StateGraph 开发范式](../../apps/runtime-service/docs/standards/custom-stategraph-integration.md)。
+
+---
+
+## [坑] 并发 Sub-Agent 共享递增 `step_index` 串号，且自由 `sources` 缺 `preview` 致前端显示“未知来源”或空证据
+
+- **场景：** 在工作流节点内使用 `astream(..., stream_mode=["updates", "values"])` 运行多工具并发调用的 Sub-Agent，并将 `SubAgentResult.sources` 直接写入工具证据投影。
+- **错误：**
+  1. 同一模型轮次并发发出多个 tool call 时共享 `step_index`，后序工具返回读到最新计数，造成 `#1 运行中...` 与 `#2` 重复返回串号。
+  2. Sub-Agent 输出的自由格式来源（如 `type`/`ref`/`detail`）或仅填 `source_ref` + `title`、把具体对比值写在 `facts` 里的结构，在前端默认 `EvidenceSourceItem` 解析下全部退化为“未知来源”或底部无正文内容。
+- **正确：** 统一调用 [custom_graph_protocol.py](../../apps/runtime-service/src/runtime_service/runtime/custom_graph_protocol.py) 提供的 `stream_subagent_with_progress()`（按 `call_id -> step_index` 精确绑定并透传 `step_args` 与返回值摘要）、`extract_subagent_steps()`（提取 `args`+`output` 供前端按步折叠展开）与 `normalize_evidence_sources()`（对齐字段并从 `facts`/步骤输出回填正文）。
+- **日期：** 2026-12-20；线上联调沉淀，范式见[自定义 StateGraph 开发范式](../../apps/runtime-service/docs/standards/custom-stategraph-integration.md)。

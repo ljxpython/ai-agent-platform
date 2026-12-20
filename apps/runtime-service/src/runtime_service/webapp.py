@@ -453,12 +453,11 @@ async def graph_capability(
     ):
         raise HTTPException(403, "graph scope denied")
     result = graph_capabilities(graph_id)
-    from runtime_service.observability.evaluation_hooks import (
-        EVALUABLE_GRAPHS,
-        read_evaluation_capabilities,
-    )
+    if result.get("evaluable"):
+        from runtime_service.observability.evaluation_hooks import (
+            read_evaluation_capabilities,
+        )
 
-    if graph_id in EVALUABLE_GRAPHS:
         scope = facts["runtime_scope"]
         result = {
             **result,

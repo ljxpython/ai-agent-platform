@@ -102,19 +102,17 @@ middleware = [
 
 > **顺序提醒：** 修改中间件顺序前，先对照 [test_middleware_order.py](../../tests/services/reference_agent/test_middleware_order.py) 与各图组合测试，确保重试/错误处理包在模型超时外层、消息队列与输出裁剪在尾部正确生效。
 
-### 2.2 双形态能力对照总表（Loop 图 vs 静态 `StateGraph`）
+### 2.2 双形态能力对照总表（Loop 图 vs 静态 `StateGraph` vs 混合内嵌 Sub-Agent）
 
-同一能力在两类架构中的标准接法如下，避免“写 `StateGraph` 时不知道怎么接底座”或重复造轮子：
-
-| 核心能力 | `create_agent` / `create_deep_agent` 接法 | 静态 `Typed StateGraph` 接法（`enterprise_office` 样板） |
-|---|---|---|
-| **模型容灾 / 熔断 / Fallback** | `build_model_resilience_middlewares(...)` | `runtime/model_caller.py:ResilientModelCaller`（与中间件共享同一 `default_model_circuit_breaker()`） |
-| **PII 出站脱敏** | `PiiRedactionMiddleware`（`head/tail` 切片内置） | `ResilientModelCaller(..., pii_config=pii)` 自动调用 `runtime/pii.py:redact_messages()` |
-| **实体工作记忆锚点** | `WorkingMemoryMiddleware`（自动提取并按轮注入） | 在节点更新后调 `extract_working_memory()` 写入 `State`，经 `inject_turn_context()` 轮前注入 |
-| **上下文压缩 / 裁剪** | `InMemorySummarizationMiddleware` / `ConversationOffloadingMiddleware` + `ToolOutputPruningMiddleware` | 轻量“无磁盘滚动摘要”（写入 `State.conversation_summary`）+ 结构化产物分级压缩；超深会话工具剪枝可复用 `prune_messages_for_model()` |
-| **KV Cache 静态前缀保护** | `CurrentDateMiddleware` + `inject_turn_context()` | 保持 `SystemMessage`（Prompt+工具目录+Schema）全程静态，摘要与实体锚点经 `inject_turn_context()` 置入末条真人类消息之前 |
-| **只读工具缓存 & 超时** | `ReadOnlyToolCacheMiddleware` + `ToolTimeoutMiddleware` | `execute_dag` 显式读写 `InMemoryToolCacheStore`（60s）+ `async with asyncio.timeout(...)` 受 `RunBudget` 剩余预算钳位 |
-| **State 体积观测** | `StateSizeAlertMiddleware` | 在最终汇总出口调用 `measure_state_bytes(state)` 对比 `resolve_state_size_warn_bytes()`（fail-soft 仅记日志告警） |
+| 企业级底座能力 | Loop 图（`create_agent`）接法 | 静态 `StateGraph`（`ResilientModelCaller`）接法 | Stage 3 混合图内 Sub-Agent（`subagent_runner.py`）接法 |
+|---|---|---|---|
+| **模型容灾 / 熔断 / 重试 / Fallback** | `build_model_resilience_middlewares(...)` | `ResilientModelCaller(..., circuit_breaker=default_model_circuit_breaker())` | 给 `create_agent` 传入 `flash_base_model` 并挂载 `build_model_resilience_middlewares(..., scope="subagent", delegated=True, circuit_breaker=deps.circuit_breaker)` |
+| **循环与重复失败保护** | `build_loop_detection_middlewares(...)` | DAG 拓扑无环校验（Kahn）+ `critic` 有界重规划（`<= 1` 轮） | 挂载 `build_loop_detection_middlewares(..., scope="subagent")` + `ExecutionBudgetMiddleware` + `SoftToolCallBudgetMiddleware` 防止多步分支失控 |
+| **只读缓存 / 上下文裁剪 / 超时** | `ReadOnlyToolCacheMiddleware` + `ToolOutputPruningMiddleware` + `ToolTimeoutMiddleware` | `deps.cache_store`（`InMemoryToolCacheStore`）+ `RunBudget` | 通过 `ReadOnlyToolCacheMiddleware(allowed_tools=..., store=deps.cache_store)` 与外层共享同一缓存池；挂载 `ToolOutputPruningMiddleware` 与 `ToolTimeoutMiddleware(budget=deps.run_budget)`，外层再设 `min(45.0, max(2.0, remaining - 5.0))` 硬超时 |
+| **PII 脱敏 & 结构化输出守卫** | `PiiRedactionMiddleware` + `StructuredOutputGuardMiddleware` | `ResilientModelCaller(pii_config=...)` + `SchemaAdapter` | 挂载 `PiiRedactionMiddleware(deps.pii_config)` + `StructuredOutputGuardMiddleware(SubAgentResult, max_repairs=2, fallback_factory=...)` |
+| **实体工作记忆与滚动摘要** | `WorkingMemoryMiddleware` + `InMemorySummarizationMiddleware` | 节点更新后调 `extract_working_memory()` 写入 `State` + 无磁盘滚动摘要 | 由外层把 `working_memory` / `goal` 作为只读背景注入 `task_args`，不把万字长文本直接灌入外层记忆 |
+| **KV Cache 静态前缀与 State 观测** | `CurrentDateMiddleware` + `inject_turn_context()` + `StateSizeAlertMiddleware` | 保持 `SystemMessage` 静态 + 汇总出口 `measure_state_bytes(state)` | Sub-Agent 内部提示词固定静态，外层 `State` 仅收纳 `SubAgentResult`（`<= 800` 字 + `facts`），导出出口做大小告警 |
+| **计费 / Trace 透传与异常传播** | 框架原生透传 | 节点参数接收 `config: RunnableConfig` | **必须构造脱敏 `child_config`**：复制父图 `callbacks`/`metadata`/`tags`，设置 `run_name=f"subagent:{domain}"`，**剥离 `_hybrid_dep_key` 与 `RUN_BUDGET_KEY`**；无条件重抛 `(asyncio.CancelledError, GraphBubbleUp, TokenBudgetExceededError, TokenBudgetUnverifiableError)` |
 
 ---
 
@@ -204,6 +202,7 @@ middleware = [
 | `runtime/sandbox_profiles.py` | 声明各图的沙箱镜像、保护标志与技能包路径 `SandboxGraphProfile` 与 `sandbox_graph_profile(graph_id)`，供 `workspace/` 与 `sandbox_node/` 统一读取，不再硬编码 `"dearflow_agent"` |
 | `runtime/http_pool.py` | **多租户安全隔离的全局异步 HTTP 连接池**：按 `(event_loop, scheme, netloc, trust_env, verify)` 弱引用分桶复用（`keepalive_expiry=45s`），内置 `_StatelessCookies` 物理禁用跨请求 Cookie、不存任何全局 `Authorization` 头；`fetch_model_bundle`、`build_model`（`ChatOpenAIWithReasoning` / `ChatDeepSeek` 覆盖全部正式图）及 L0 Embedder 已自动接入，并在 `webapp.py` shutdown 时清理当前 loop 连接 |
 | `runtime/static_deps.py` | **静态图运行期依赖注入表 `StaticRunDepsStore`**：线程安全 + 有界 LRU（512）+ TTL（3600s），供模块级单次编译的 `StateGraph` 通过短随机 Key 递送不可序列化的模型/工具注册表等活体对象，缺失或过期时 fail-closed 抛 `RuntimeAuthError("runtime.graph.probe_only")` |
+| `runtime/custom_graph_protocol.py` | **自定义 `StateGraph` 协议底座**：统一提供 `emit_tool_evidence_messages`（工具卡片配对投影）、`with_internal_llm_tags` / `build_reply_ai_message`（内部 `nostream` 隔离 + 原 ID/`reasoning_content`/`usage` 留存）、`emit_subagent_progress` / `stream_subagent_with_progress` / `extract_subagent_steps`（`custom` 通道并发保序推流与可展开步骤提取）、`normalize_evidence_sources`（证据来源对齐与正文回填）、`build_hitl_interrupt_payload` / `build_clarification_interrupt_payload` 及 `probe_copy`（Probe 全拓扑同构），接入范式见 [自定义 StateGraph 开发范式](custom-stategraph-integration.md) |
 | `runtime/model_caller.py` | **面向 `StateGraph` 的统一容灾调用器 `ResilientModelCaller`（与 `ModelCircuitBreaker` / 瞬态错误分类共享实现）**：为自定义节点提供出站 PII 脱敏（`redact_messages`）、共享滑窗熔断、有界重试、Fallback 故障转移与 `RunBudget` 超时钳位，彻底消除无工具 `create_agent` 空壳 |
 
 ### 4.3 五层分层缓存体系与隔离红线

@@ -608,6 +608,7 @@ it("unknown queue retry freezes original payload and key and clears draft only o
       threadId: "t",
       context: ref({}),
       canWrite: ref(true),
+      capabilities: ref({ workspace: false, message_queue: true }),
       onThread: vi.fn(),
       onRefresh: vi.fn(),
       onReconnect: vi.fn(),
@@ -766,6 +767,7 @@ it("receipt before POST ACK confirms once, and disposed sessions ignore late rec
       threadId: "t",
       context: ref({}),
       canWrite: ref(true),
+      capabilities: ref({ workspace: false, message_queue: true }),
       onThread: vi.fn(),
       onRefresh: vi.fn(),
       onReconnect: vi.fn(),
@@ -1188,6 +1190,7 @@ it.each([useChatSession, useDearAgentSession])(
         threadId: "t-heal",
         context: ref({}),
         canWrite: ref(true),
+        capabilities: ref({ workspace: false, message_queue: true }),
         onThread: vi.fn(),
         onRefresh: vi.fn(),
         onReconnect: vi.fn(),
@@ -2963,12 +2966,14 @@ describe("F05 Agent 模型上下文 PII 脱敏错误消费与界面回归", () =
         status: "queued",
       });
 
+      const caps = ref({ workspace: false, message_queue: true });
       const scope = effectScope();
       const session = scope.run(() =>
         useChatSession({
           projectId: "p-office",
           graphId: "enterprise_office_assistant",
           threadId: "t-office-queue",
+          capabilities: caps,
           context: ref({}),
           canWrite: ref(true),
           onThread: vi.fn(),
@@ -2980,6 +2985,11 @@ describe("F05 Agent 模型上下文 PII 脱敏错误消费与界面回归", () =
       await flushPromises();
       const queued = await session.queueMessage("顺便检查预算数据");
       expect(queued).toBe(true);
+      expect(mocks.enqueue).toHaveBeenCalledTimes(1);
+
+      caps.value = { workspace: false, message_queue: false };
+      const blocked = await session.queueMessage("被能力关闭拦截");
+      expect(blocked).toBe(false);
       expect(mocks.enqueue).toHaveBeenCalledTimes(1);
       scope.stop();
     });

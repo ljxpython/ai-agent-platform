@@ -404,6 +404,7 @@ export type EvidenceSourceItem = {
   document_id?: string;
   chunk_id?: string;
   source_url?: string;
+  source_ref?: string;
   title?: string;
   kind?: string;
   content_hash?: string;
@@ -416,15 +417,139 @@ export type EvidenceSourceItem = {
   locator?: KnowledgeLocator;
 };
 
+const pickNonEmptyText = (...candidates: unknown[]): string | undefined => {
+  for (const c of candidates) {
+    if (typeof c === "string" && c.trim()) return c.trim();
+  }
+  return undefined;
+};
+
+const extractEvidenceTokens = (text: string): string[] => {
+  const tokens: string[] = [];
+  if (!text) return tokens;
+  const matches =
+    text.match(
+      /[A-Za-z0-9_-]+#[A-Za-z0-9._-]+|#[0-9]+(?:\.[0-9]+)+|[A-Z]{2,}-[A-Z0-9-]+|\b[0-9]+\.[0-9]+\b/g,
+    ) ?? [];
+  for (const raw of matches) {
+    if (!tokens.includes(raw)) tokens.push(raw);
+    const hashIdx = raw.indexOf("#");
+    if (hashIdx >= 0) {
+      const sec = raw.slice(hashIdx + 1);
+      if (sec && !tokens.includes(sec)) tokens.push(sec);
+    }
+  }
+  return tokens;
+};
+
+const resolveSourceFallbackPreview = (
+  sourceRef: string | undefined,
+  title: string | undefined,
+  res: Record<string, unknown>,
+): string | undefined => {
+  const tokens = extractEvidenceTokens(`${sourceRef ?? ""} ${title ?? ""}`);
+  const facts = Array.isArray(res.facts) ? res.facts : [];
+  const matchedFacts: string[] = [];
+  for (const fact of facts) {
+    if (!fact || typeof fact !== "object") continue;
+    const f = fact as Record<string, unknown>;
+    const fRef = typeof f.source_ref === "string" ? f.source_ref.trim() : "";
+    const fField = typeof f.field === "string" ? f.field.trim() : "";
+    const fValue = typeof f.value === "string" ? f.value.trim() : "";
+    if (!fValue) continue;
+    const exact = Boolean(sourceRef && fRef === sourceRef);
+    const tokenHit = tokens.some(
+      (tok) =>
+        fRef.includes(tok) || fField.includes(tok) || fValue.includes(tok),
+    );
+    if (exact || tokenHit) {
+      const text = fField ? `${fField}：${fValue}` : fValue;
+      if (!matchedFacts.includes(text)) matchedFacts.push(text);
+    }
+  }
+  if (matchedFacts.length > 0) {
+    return matchedFacts.join("；").slice(0, 500);
+  }
+
+  const steps = Array.isArray(res.subagent_steps) ? res.subagent_steps : [];
+  if (tokens.length > 0) {
+    for (const step of steps) {
+      if (!step || typeof step !== "object") continue;
+      const s = step as Record<string, unknown>;
+      const rawOut = pickNonEmptyText(s.output, s.preview, s.summary);
+      if (!rawOut) continue;
+      if (!tokens.some((tok) => rawOut.includes(tok))) continue;
+      try {
+        const parsed = JSON.parse(rawOut);
+        if (parsed && typeof parsed === "object") {
+          for (const key of [
+            "diffs",
+            "redlines",
+            "clauses",
+            "results",
+            "items",
+          ]) {
+            const arr = (parsed as Record<string, unknown>)[key];
+            if (Array.isArray(arr)) {
+              for (const row of arr) {
+                if (row && typeof row === "object") {
+                  const rowStr = JSON.stringify(row);
+                  if (tokens.some((tok) => rowStr.includes(tok))) {
+                    return rowStr.slice(0, 380);
+                  }
+                }
+              }
+            }
+          }
+        }
+      } catch {
+        // ignore JSON parse failure, return raw slice
+      }
+      return rawOut.slice(0, 380);
+    }
+  }
+  return undefined;
+};
+
 const evidenceSources = computed<EvidenceSourceItem[]>(() => {
   const list: EvidenceSourceItem[] = [];
+  const res = result.value;
   const addEvidence = (item: unknown) => {
     if (!item || typeof item !== "object") return;
     if (Array.isArray(item)) {
       item.forEach(addEvidence);
       return;
     }
-    const ev = item as EvidenceSourceItem;
+    const raw = item as Record<string, unknown>;
+    const sourceRef = pickNonEmptyText(raw.source_ref);
+    const title = pickNonEmptyText(
+      raw.title,
+      raw.ref,
+      raw.label,
+      sourceRef,
+      raw.name,
+      raw.tool,
+    );
+    const preview =
+      pickNonEmptyText(
+        raw.preview,
+        raw.detail,
+        raw.summary,
+        raw.description,
+        raw.snippet,
+        raw.excerpt,
+        raw.content,
+        raw.quote,
+        raw.evidence_text,
+        raw.value,
+      ) ?? resolveSourceFallbackPreview(sourceRef, title, res);
+    const ev: EvidenceSourceItem = {
+      ...(raw as EvidenceSourceItem),
+      ...(sourceRef ? { source_ref: sourceRef } : {}),
+      title,
+      preview,
+      kind: pickNonEmptyText(raw.kind, raw.type),
+    };
     // 严格杜绝仅按 title 粗暴去重：优先使用 source_id / chunk_id / content_hash
     if (
       !list.some((existing) => {
@@ -440,6 +565,12 @@ const evidenceSources = computed<EvidenceSourceItem[]>(() => {
         if (ev.source_url && existing.source_url) {
           return existing.source_url === ev.source_url;
         }
+        if (ev.title && existing.title) {
+          return (
+            existing.title === ev.title &&
+            (existing.preview || "") === (ev.preview || "")
+          );
+        }
         return false;
       })
     ) {
@@ -451,7 +582,6 @@ const evidenceSources = computed<EvidenceSourceItem[]>(() => {
   if (artifactObj.sources) addEvidence(artifactObj.sources);
   if (artifactObj.evidence) addEvidence(artifactObj.evidence);
 
-  const res = result.value;
   if (res.sources) addEvidence(res.sources);
   if (res.evidence) addEvidence(res.evidence);
 
@@ -538,12 +668,93 @@ function getSourceKindBadge(source: EvidenceSourceItem): {
         "bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 border-blue-200 dark:border-blue-800",
     };
   }
+  if (kind === "diff") {
+    return {
+      label: "版本比对",
+      class:
+        "bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800",
+    };
+  }
+  if (kind === "redline") {
+    return {
+      label: "法务红线",
+      class:
+        "bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border-rose-200 dark:border-rose-800",
+    };
+  }
+  if (kind === "compliance") {
+    return {
+      label: "合规核验",
+      class:
+        "bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 border-amber-200 dark:border-amber-800",
+    };
+  }
+  if (kind === "precondition" || kind === "subagent_fact") {
+    return {
+      label: "内部核查",
+      class:
+        "bg-teal-50 text-teal-700 dark:bg-teal-950/40 dark:text-teal-300 border-teal-200 dark:border-teal-800",
+    };
+  }
   return {
     label: "证据来源",
     class:
       "bg-gray-50 text-gray-700 dark:bg-gray-800 dark:text-gray-300 border-gray-200 dark:border-gray-700",
   };
 }
+
+function formatSubagentPayload(raw: unknown): string {
+  if (raw === null || raw === undefined) return "";
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+      try {
+        return JSON.stringify(JSON.parse(trimmed), null, 2);
+      } catch {
+        return raw;
+      }
+    }
+    return raw;
+  }
+  try {
+    return JSON.stringify(raw, null, 2);
+  } catch {
+    return readable(raw);
+  }
+}
+
+const subagentSteps = computed(() => {
+  const raw = result.value?.subagent_steps;
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is Record<string, unknown> =>
+      Boolean(item && typeof item === "object"),
+    )
+    .map((item, idx) => {
+      const argsObj =
+        item.args &&
+        typeof item.args === "object" &&
+        Object.keys(item.args as object).length > 0
+          ? item.args
+          : typeof item.args === "string" && item.args.trim()
+            ? item.args
+            : undefined;
+      const summaryOrPreview =
+        pickNonEmptyText(item.summary, item.preview) ??
+        (argsObj ? JSON.stringify(argsObj) : "");
+      const fullOutput =
+        pickNonEmptyText(item.output, item.preview, item.summary) ?? "";
+      return {
+        index: idx + 1,
+        callId: typeof item.call_id === "string" ? item.call_id : undefined,
+        tool: typeof item.tool === "string" ? item.tool : `step_${idx + 1}`,
+        status: typeof item.status === "string" ? item.status : "ok",
+        args: argsObj,
+        detail: summaryOrPreview,
+        fullOutput,
+      };
+    });
+});
 </script>
 
 <template>
@@ -999,7 +1210,7 @@ $ {{ input.command }}</pre
             'mcp_get_project_knowledge_ingest_job',
           ].includes(tool.name)
         "
-        class="max-h-96 overflow-auto"
+        :class="subagentSteps.length ? '' : 'max-h-96 overflow-auto'"
       >
         <p class="mb-2 text-xs text-gray-500">结果</p>
         <template v-if="tool.status === 'error'">
@@ -1016,6 +1227,125 @@ $ {{ input.command }}</pre
             >
           </div>
         </template>
+        <div v-else-if="subagentSteps.length" class="space-y-2.5">
+          <div
+            class="rounded-xl border border-indigo-200/80 bg-indigo-50/40 p-2.5 text-xs dark:border-indigo-900/50 dark:bg-indigo-950/20"
+            data-testid="tool-subagent-steps"
+          >
+            <div class="mb-2 flex items-center justify-between gap-2">
+              <div
+                class="flex items-center gap-1.5 font-semibold text-indigo-800 dark:text-indigo-200"
+              >
+                <span
+                  class="rounded bg-indigo-100 px-1.5 py-0.5 font-mono text-[10px] dark:bg-indigo-900/60"
+                >
+                  {{ result.domain || "subagent" }}
+                </span>
+                <span>子智能体内部执行步骤</span>
+              </div>
+              <span
+                class="text-[11px] text-indigo-600/80 dark:text-indigo-300/80"
+              >
+                共 {{ subagentSteps.length }} 步
+              </span>
+            </div>
+            <p
+              v-if="typeof result.summary === 'string' && result.summary.trim()"
+              class="mb-2 text-[11px] leading-relaxed text-gray-700 dark:text-dark-200"
+            >
+              {{ result.summary }}
+            </p>
+            <div class="space-y-1.5">
+              <details
+                v-for="step in subagentSteps"
+                :key="`${step.callId || step.index}:${step.tool}`"
+                class="group/substep rounded-lg border border-indigo-100/70 bg-white/90 px-2.5 py-1.5 text-[11px] dark:border-indigo-900/40 dark:bg-dark-900/75"
+              >
+                <summary
+                  class="flex cursor-pointer list-none items-start justify-between gap-2"
+                >
+                  <div class="min-w-0 flex-1 space-y-0.5">
+                    <div
+                      class="flex items-center gap-1.5 font-mono font-medium text-gray-800 dark:text-gray-100"
+                    >
+                      <span class="text-[10px] text-gray-400"
+                        >#{{ step.index }}</span
+                      >
+                      <span class="truncate">{{ step.tool }}</span>
+                    </div>
+                    <p
+                      v-if="step.detail"
+                      class="truncate font-mono text-[10px] text-gray-500 dark:text-dark-400 group-open/substep:hidden"
+                      :title="step.detail"
+                    >
+                      {{ step.detail }}
+                    </p>
+                  </div>
+                  <div class="flex shrink-0 items-center gap-1.5">
+                    <span
+                      class="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                      :class="
+                        step.status === 'error'
+                          ? 'bg-red-50 text-red-600 dark:bg-red-950/50 dark:text-red-300'
+                          : 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-300'
+                      "
+                    >
+                      {{ step.status === "error" ? "失败" : "已返回" }}
+                    </span>
+                    <span
+                      class="text-[10px] text-indigo-500/80 dark:text-indigo-300/80"
+                    >
+                      详情 ▾
+                    </span>
+                  </div>
+                </summary>
+                <div
+                  class="mt-2 space-y-2 border-t border-gray-100 pt-2 dark:border-dark-800"
+                >
+                  <div v-if="step.args !== undefined" class="space-y-1">
+                    <p
+                      class="text-[10px] font-medium text-gray-500 dark:text-dark-400"
+                    >
+                      调用参数
+                    </p>
+                    <pre
+                      class="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md bg-gray-50 p-2 font-mono text-[10px] leading-relaxed text-gray-700 select-text dark:bg-dark-950/70 dark:text-dark-200"
+                      >{{ formatSubagentPayload(step.args) }}</pre
+                    >
+                  </div>
+                  <div v-if="step.fullOutput" class="space-y-1">
+                    <p
+                      class="text-[10px] font-medium text-gray-500 dark:text-dark-400"
+                    >
+                      返回内容
+                    </p>
+                    <pre
+                      class="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md bg-gray-50 p-2 font-mono text-[10px] leading-relaxed text-gray-700 select-text dark:bg-dark-950/70 dark:text-dark-200"
+                      >{{ formatSubagentPayload(step.fullOutput) }}</pre
+                    >
+                  </div>
+                  <p v-else class="text-[10px] text-gray-400">暂无详细输出</p>
+                </div>
+              </details>
+            </div>
+          </div>
+          <details
+            class="rounded-lg border border-gray-100 p-2 text-xs dark:border-dark-800"
+          >
+            <summary
+              class="cursor-pointer text-gray-500 hover:text-gray-700 dark:text-dark-400"
+            >
+              查看完整结构化输出与原始数据
+            </summary>
+            <div class="mt-2 max-h-96 overflow-auto break-all">
+              <MessageContent
+                :blocks="output"
+                :project-id="projectId"
+                :thread-id="threadId"
+              />
+            </div>
+          </details>
+        </div>
         <div v-else class="break-all">
           <MessageContent
             :blocks="output"
@@ -1131,10 +1461,10 @@ $ {{ input.command }}</pre
                     {{ getSourceKindBadge(src).label }}
                   </span>
                   <span
-                    v-if="formatLocator(src.locator)"
+                    v-if="formatLocator(src.locator) || src.source_ref"
                     class="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-700 dark:border-dark-700 dark:bg-dark-900/60 dark:text-dark-200"
                   >
-                    {{ formatLocator(src.locator) }}
+                    {{ formatLocator(src.locator) || src.source_ref }}
                   </span>
                   <a
                     v-if="
@@ -1184,7 +1514,7 @@ $ {{ input.command }}</pre
               <!-- 摘要 / 正文预览 -->
               <p
                 v-if="src.preview"
-                class="leading-relaxed text-gray-600 dark:text-dark-300 line-clamp-4 whitespace-pre-wrap bg-gray-50/70 dark:bg-dark-900/60 p-2 rounded text-[11px]"
+                class="leading-relaxed text-gray-600 dark:text-dark-300 whitespace-pre-wrap break-words bg-gray-50/70 dark:bg-dark-900/60 p-2 rounded text-[11px]"
               >
                 {{ src.preview }}
               </p>
@@ -1201,7 +1531,11 @@ $ {{ input.command }}</pre
                   }}
                 </span>
                 <span class="font-mono text-[10px] text-gray-400">
-                  来源凭据不可下载 · 仅供正文引用核实
+                  {{
+                    src.source_url && !src.source_url.startsWith("asset:")
+                      ? "来源凭据不可下载 · 仅供正文引用核实"
+                      : "内部核查凭据 · 仅供当前核对引用"
+                  }}
                 </span>
               </div>
             </div>

@@ -1,0 +1,215 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Stage 3 混合多智能体系统架构 (enterprise_workflow_hybrid)",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "zero-trust-core",
+        "label": "零信任组合根与协议底座",
+        "focus": ["web", "api", "agent_root", "custom_proto", "synth_mem"],
+        "note": "Delegation JWT、Context Hash 验签、probe_copy 全拓扑探针及自定义图协议底座。"
+      },
+      {
+        "id": "hybrid-orchestration",
+        "label": "9 节点静态 StateGraph 混合编排",
+        "focus": ["route_plane", "dag_exec", "subagent_eng", "critic_gate", "synth_mem"],
+        "note": "L0/L1/L2 分级分诊 + 波次并发 DAG + 有界 Sub-Agent 内循环 + Critic 与 HITL 审批门。"
+      },
+      {
+        "id": "domains-and-guardrails",
+        "label": "7 大业务域与安全隔离层",
+        "focus": ["dag_exec", "subagent_eng", "direct_domains", "complex_subagents", "lightrag_mcp"],
+        "note": "5 个直调域并发读缓存、2 个复杂只读 Sub-Agent 写提案白名单校验，以及 LightRAG 制度接地。"
+      }
+    ]
+  },
+  "layout": {
+    "mode": "grid",
+    "origin": [40, 40],
+    "cols": 4,
+    "gapX": 120,
+    "gapY": 115,
+    "cellW": 175,
+    "cellH": 70
+  },
+  "components": [
+    {
+      "id": "web",
+      "type": "frontend",
+      "label": "Platform Web",
+      "sublabel": "根流式 + 双层折叠 Sub-Agent",
+      "tag": "custom + values",
+      "size": [175, 70],
+      "row": 0,
+      "col": 0
+    },
+    {
+      "id": "api",
+      "type": "security",
+      "label": "Platform API 网关",
+      "sublabel": "Delegation JWT + 网关预算",
+      "tag": "60s 委托令牌",
+      "size": [175, 70],
+      "row": 0,
+      "col": 1
+    },
+    {
+      "id": "agent_root",
+      "type": "security",
+      "label": "零信任组合根 (agent.py)",
+      "sublabel": "双模型容灾 + RunBudget",
+      "tag": "probe_copy / StaticDeps",
+      "size": [175, 70],
+      "row": 0,
+      "col": 2
+    },
+    {
+      "id": "route_plane",
+      "type": "backend",
+      "label": "分级路由与 L2 规划",
+      "sublabel": "prepare -> L0 -> L1 -> Kahn DAG",
+      "tag": "Flash 关思考 JSON",
+      "size": [175, 70],
+      "row": 0,
+      "col": 3
+    },
+    {
+      "id": "synth_mem",
+      "type": "backend",
+      "label": "Synthesize & 工作记忆",
+      "sublabel": "实体锚定 + 16轮摘要 + Pro思考",
+      "tag": "KV 前缀稳定",
+      "size": [175, 70],
+      "row": 1,
+      "col": 0
+    },
+    {
+      "id": "critic_gate",
+      "type": "security",
+      "label": "Critic 审计 & HITL 门",
+      "sublabel": "冲突裁决 / 澄清 / 人工中断",
+      "tag": "interrupt() + 幂等键",
+      "size": [175, 70],
+      "row": 1,
+      "col": 1
+    },
+    {
+      "id": "subagent_eng",
+      "type": "backend",
+      "label": "有界只读 Sub-Agent 引擎",
+      "sublabel": "Budget + Timeout + Guard",
+      "tag": "call_id 并发追踪",
+      "size": [175, 70],
+      "row": 1,
+      "col": 2
+    },
+    {
+      "id": "dag_exec",
+      "type": "messagebus",
+      "label": "DAG 波次并发执行器",
+      "sublabel": "Wave 并发(<=4) + 只读缓存",
+      "tag": "ExecutionPlan",
+      "size": [175, 70],
+      "row": 1,
+      "col": 3
+    },
+    {
+      "id": "custom_proto",
+      "type": "cloud",
+      "label": "自定义图协议底座",
+      "sublabel": "工具投影 / 同ID / 进度 / 证据",
+      "tag": "custom_graph_protocol",
+      "size": [175, 70],
+      "row": 2,
+      "col": 0
+    },
+    {
+      "id": "lightrag_mcp",
+      "type": "external",
+      "label": "LightRAG 知识中台 MCP",
+      "sublabel": "制度红线懒加载 + kb_blocked",
+      "tag": "非可信内容围栏",
+      "size": [175, 70],
+      "row": 2,
+      "col": 1
+    },
+    {
+      "id": "complex_subagents",
+      "type": "cloud",
+      "label": "2 个复杂 Sub-Agent 域",
+      "sublabel": "合规特批 DOA + 长合同审计",
+      "tag": "写提案白名单二次校验",
+      "size": [175, 70],
+      "row": 2,
+      "col": 2
+    },
+    {
+      "id": "direct_domains",
+      "type": "database",
+      "label": "5 个直调业务域",
+      "sublabel": "HR / 会议 / 邮件 / 数据 / 知识",
+      "tag": "只读并发 + 待写暂存",
+      "size": [175, 70],
+      "row": 2,
+      "col": 3
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "security-group",
+      "label": "静态单次编译 9 节点 StateGraph + ResilientModelCaller 容灾层",
+      "wraps": ["route_plane", "dag_exec", "subagent_eng", "critic_gate", "synth_mem"]
+    },
+    {
+      "kind": "region",
+      "label": "协议底座、7 大垂直业务域隔离层 & 外部知识中台 (DomainBackend Protocol)",
+      "wraps": ["custom_proto", "lightrag_mcp", "complex_subagents", "direct_domains"]
+    }
+  ],
+  "connections": [
+    { "id": "web-api", "from": "web", "to": "api", "label": "HTTPS / SSE", "variant": "emphasis" },
+    { "id": "api-root", "from": "api", "to": "agent_root", "label": "JWT + Context 验签", "variant": "security" },
+    { "id": "root-route", "from": "agent_root", "to": "route_plane", "label": "RunDeps 绑定", "variant": "emphasis" },
+    { "id": "route-dag", "from": "route_plane", "to": "dag_exec", "label": "DAG 计划", "variant": "emphasis", "fromSide": "bottom", "toSide": "top", "labelDy": 60 },
+    { "id": "dag-subagent", "from": "dag_exec", "to": "subagent_eng", "label": "委派复杂域", "variant": "emphasis" },
+    { "id": "subagent-critic", "from": "subagent_eng", "to": "critic_gate", "label": "事实 + 写提案", "variant": "emphasis" },
+    { "id": "critic-synth", "from": "critic_gate", "to": "synth_mem", "label": "放行 / 审批结果", "variant": "emphasis" },
+    { "id": "synth-web", "from": "synth_mem", "to": "web", "label": "根流式同ID交付", "variant": "emphasis", "fromSide": "top", "toSide": "bottom", "labelDy": -46 },
+    { "id": "proto-synth", "from": "custom_proto", "to": "synth_mem", "label": "协议适配器", "variant": "dashed", "fromSide": "top", "toSide": "bottom", "labelDy": -38 },
+    { "id": "critic-kb", "from": "critic_gate", "to": "lightrag_mcp", "label": "制度接地核查", "variant": "security", "fromSide": "bottom", "toSide": "top", "labelDy": 26 },
+    { "id": "subagent-complex", "from": "subagent_eng", "to": "complex_subagents", "label": "有界工具循环", "fromSide": "bottom", "toSide": "top", "labelDy": 26 },
+    { "id": "dag-direct", "from": "dag_exec", "to": "direct_domains", "label": "并发读写工具", "fromSide": "bottom", "toSide": "top", "labelDy": 26 }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "分层鉴权与协议底座",
+      "items": [
+        "缺鉴权返回 probe_copy 全拓扑静态图，恢复期精确重建中断",
+        "StaticRunDepsStore 隔离运行期依赖，剥离私有 Key 与 RunBudget",
+        "custom_graph_protocol 统一工具配对、同ID回复、进度与证据规范化"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "混合 DAG + 只读 Sub-Agent",
+      "items": [
+        "L0 短路 -> L1 分诊 -> L2 Kahn 判环规划（<=8 节点 / 深度<=3）",
+        "5 个确定性域与 2 个复杂 Sub-Agent 域按拓扑波次并发（<=4）",
+        "Sub-Agent 内部只读 + 6 重中间件护栏，写操作仅能以提案上交"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "外层硬门控与跨系统审计",
+      "items": [
+        "Critic 核对 LightRAG 制度接地（kb_blocked）、冲突与利益回避",
+        "写提案二次白名单校验 + 人工 interrupt() 审批 + 幂等键落库",
+        "非可信文本统一围栏隔离，预算/取消异常无条件透传禁止吞错"
+      ]
+    }
+  ]
+}

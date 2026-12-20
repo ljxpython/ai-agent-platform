@@ -36,7 +36,6 @@ from platform_api.modules.agents.domain import (
 )
 from platform_api.modules.agents.domain.models import (
     MODEL_RESILIENCE_KEY,
-    RESILIENT_GRAPH_IDS,
     ModelResilienceSettings,
     model_resilience_from_context,
 )
@@ -133,7 +132,7 @@ class AssistantsService:
         *,
         session: Session,
         project_id: str,
-        graph_id: str,
+        supports_model_resilience: bool,
         context: dict[str, Any],
         settings: ModelResilienceSettings | None,
     ) -> dict[str, Any]:
@@ -142,7 +141,7 @@ class AssistantsService:
         }
         if settings is None or not settings.enabled:
             return result
-        if graph_id not in RESILIENT_GRAPH_IDS:
+        if not supports_model_resilience:
             raise BadRequestError(
                 code="model_resilience_not_supported",
                 message="Graph does not support model resilience",
@@ -218,9 +217,11 @@ class AssistantsService:
             ),
         )
         user_context = _normalize_agent_context(command.context, project_id)
-        await self.get_parameter_schema(
+        schema = await self.get_parameter_schema(
             actor=actor, graph_id=command.graph_id, project_id=project_id
         )
+        capabilities = schema.get("capabilities") or {}
+        supports_resilience = bool(capabilities.get("model_resilience"))
 
         try:
 
@@ -231,7 +232,7 @@ class AssistantsService:
                     stored_context = self._with_model_resilience(
                         session=session,
                         project_id=project_id,
-                        graph_id=command.graph_id.strip(),
+                        supports_model_resilience=supports_resilience,
                         context=user_context,
                         settings=command.model_resilience,
                     )
@@ -278,7 +279,7 @@ class AssistantsService:
             )
             return self._assistant_item(item)
 
-    def update_assistant(
+    async def update_assistant(
         self,
         *,
         actor: ActorContext,
@@ -288,73 +289,91 @@ class AssistantsService:
         session_factory = self._require_session_factory()
         actor_user_id = parse_actor_user_id(actor)
         assistant_uuid = parse_uuid(assistant_id, code="invalid_assistant_id")
-        with session_scope(session_factory) as session:
-            repository = SqlAlchemyAssistantsRepository(session)
-            current = repository.get_assistant_by_id(assistant_uuid)
-            if current is None:
-                raise NotFoundError(
-                    message="Assistant not found",
-                    code="assistant_not_found",
+
+        def load_and_authorize() -> StoredAssistantAggregate:
+            with session_scope(session_factory) as session:
+                repository = SqlAlchemyAssistantsRepository(session)
+                current = repository.get_assistant_by_id(assistant_uuid)
+                if current is None:
+                    raise NotFoundError(
+                        message="Assistant not found",
+                        code="assistant_not_found",
+                    )
+                self._policy_engine.require(
+                    actor=actor,
+                    authorization=AuthorizationRequest(
+                        permission=PermissionCode.PROJECT_ASSISTANT_WRITE,
+                        project_id=str(current.project_id),
+                    ),
                 )
-            project_id = str(current.project_id)
-            self._policy_engine.require(
-                actor=actor,
-                authorization=AuthorizationRequest(
-                    permission=PermissionCode.PROJECT_ASSISTANT_WRITE,
+                return current
+
+        current = await run_in_threadpool(load_and_authorize)
+        project_id = str(current.project_id)
+        fields_set = command.model_fields_set
+        next_graph_id = current.graph_id
+        next_name = (
+            command.name.strip()
+            if "name" in fields_set and isinstance(command.name, str)
+            else current.name
+        )
+        next_description = (
+            command.description.strip()
+            if "description" in fields_set and isinstance(command.description, str)
+            else current.description
+        )
+        next_status = (
+            command.status.value
+            if "status" in fields_set and command.status is not None
+            else current.status
+        )
+        next_context = _normalize_agent_context(
+            command.context
+            if "context" in fields_set
+            else {
+                key: value
+                for key, value in current.context.items()
+                if key != MODEL_RESILIENCE_KEY
+            },
+            project_id,
+        )
+        target_resilience = (
+            command.model_resilience
+            if "model_resilience" in fields_set
+            else model_resilience_from_context(current.context)
+        )
+        supports_resilience = False
+        if target_resilience is not None and target_resilience.enabled:
+            caps = await self.get_graph_capabilities(
+                actor=actor, graph_id=next_graph_id, project_id=project_id
+            )
+            supports_resilience = bool(caps.get("model_resilience"))
+
+        def persist() -> AssistantItem:
+            with session_scope(session_factory) as session:
+                repository = SqlAlchemyAssistantsRepository(session)
+                resolved_context = self._with_model_resilience(
+                    session=session,
                     project_id=project_id,
-                ),
-            )
+                    supports_model_resilience=supports_resilience,
+                    context=next_context,
+                    settings=target_resilience,
+                )
+                repository.update_assistant_runtime_fields(
+                    assistant_id=assistant_uuid,
+                    graph_id=next_graph_id,
+                    name=next_name,
+                    description=next_description,
+                )
+                item = repository.update_assistant_configuration(
+                    assistant_id=assistant_uuid,
+                    status=next_status,
+                    context=resolved_context,
+                    actor_user_id=actor_user_id,
+                )
+                return self._assistant_item(item)
 
-            fields_set = command.model_fields_set
-            next_graph_id = current.graph_id
-            next_name = (
-                command.name.strip()
-                if "name" in fields_set and isinstance(command.name, str)
-                else current.name
-            )
-            next_description = (
-                command.description.strip()
-                if "description" in fields_set and isinstance(command.description, str)
-                else current.description
-            )
-            next_status = (
-                command.status.value
-                if "status" in fields_set and command.status is not None
-                else current.status
-            )
-            next_context = _normalize_agent_context(
-                command.context
-                if "context" in fields_set
-                else {
-                    key: value
-                    for key, value in current.context.items()
-                    if key != MODEL_RESILIENCE_KEY
-                },
-                project_id,
-            )
-            next_context = self._with_model_resilience(
-                session=session,
-                project_id=project_id,
-                graph_id=next_graph_id,
-                context=next_context,
-                settings=command.model_resilience
-                if "model_resilience" in fields_set
-                else model_resilience_from_context(current.context),
-            )
-
-            repository.update_assistant_runtime_fields(
-                assistant_id=assistant_uuid,
-                graph_id=next_graph_id,
-                name=next_name,
-                description=next_description,
-            )
-            item = repository.update_assistant_configuration(
-                assistant_id=assistant_uuid,
-                status=next_status,
-                context=next_context,
-                actor_user_id=actor_user_id,
-            )
-            return self._assistant_item(item)
+        return await run_in_threadpool(persist)
 
     def delete_assistant(
         self,
@@ -382,6 +401,38 @@ class AssistantsService:
             )
             repository.delete_assistant(assistant_id=assistant_uuid)
             return project_id
+
+    async def get_graph_capabilities(
+        self,
+        *,
+        actor: ActorContext,
+        graph_id: str,
+        project_id: str | None,
+    ) -> dict[str, Any]:
+        normalized_graph_id = graph_id.strip()
+        if not normalized_graph_id:
+            raise BadRequestError(
+                code="invalid_graph_id",
+                message="Graph id is invalid",
+            )
+        if not project_id:
+            raise BadRequestError(
+                code="project_scope_required",
+                message="project_id is required for assistant capability access",
+            )
+        self._policy_engine.require(
+            actor=actor,
+            authorization=AuthorizationRequest(
+                permission=PermissionCode.PROJECT_ASSISTANT_READ,
+                project_id=project_id,
+            ),
+        )
+        caps = await self._schema_provider.get_graph_capabilities(
+            normalized_graph_id,
+            actor=actor,
+            project_id=project_id,
+        )
+        return dict(caps) if isinstance(caps, dict) else {}
 
     async def get_parameter_schema(
         self,
@@ -416,15 +467,22 @@ class AssistantsService:
             actor=actor,
             project_id=project_id,
         )
+        capabilities = await self._schema_provider.get_graph_capabilities(
+            normalized_graph_id,
+            actor=actor,
+            project_id=project_id,
+        )
+        caps_dict = dict(capabilities) if isinstance(capabilities, dict) else {}
         return {
             **schema,
+            "capabilities": caps_dict,
             "sections": [
                 *schema.get("sections", []),
                 {
                     "key": "model_resilience",
                     "type": "object",
                     "required": False,
-                    "supported": normalized_graph_id in RESILIENT_GRAPH_IDS,
+                    "supported": bool(caps_dict.get("model_resilience")),
                     "default": ModelResilienceSettings.disabled().model_dump(
                         mode="json"
                     ),

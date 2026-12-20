@@ -676,4 +676,259 @@ describe("ToolResult.vue", () => {
       expect(wrapper.text()).toContain("架构设计论文");
     }
   });
+
+  it("renders structured subagent_steps timeline when result carries subagent_steps", async () => {
+    const tool: ToolItem = {
+      key: "sub-steps-1",
+      id: "call-sub-steps-1",
+      name: "run_contract_audit",
+      input: { contract_id: "CTR-CLOUD-2026" },
+      output: JSON.stringify({
+        task_id: "t1",
+        domain: "contract_audit",
+        mode: "subagent",
+        status: "ok",
+        summary: "识别 2 条高危违约修订",
+        subagent_steps: [
+          {
+            tool: "diff_contract_versions",
+            status: "ok",
+            summary: "7.3 赔偿下调",
+          },
+          {
+            tool: "verify_clause_compliance",
+            status: "error",
+            summary: "违反 LAW-RED-04",
+          },
+        ],
+      }),
+      status: "finished",
+    };
+
+    const wrapper = mount(ToolResult, {
+      props: { tool },
+      global: {
+        stubs: {
+          SubagentCard: true,
+          MessageContent: true,
+          BaseIcon: true,
+        },
+      },
+    });
+
+    await wrapper.find("button").trigger("click");
+    const panel = wrapper.find('[data-testid="tool-subagent-steps"]');
+    expect(panel.exists()).toBe(true);
+    expect(panel.text()).toContain("contract_audit");
+    expect(panel.text()).toContain("共 2 步");
+    expect(panel.text()).toContain("diff_contract_versions");
+    expect(panel.text()).toContain("verify_clause_compliance");
+    expect(panel.text()).toContain("违反 LAW-RED-04");
+  });
+
+  it("renders all 15 subagent_steps without outer max-h-96 clipping", async () => {
+    const steps = Array.from({ length: 15 }, (_, idx) => ({
+      tool: `step_tool_${idx + 1}`,
+      status: "ok",
+      summary: `步骤 ${idx + 1} 结果`,
+    }));
+    const tool: ToolItem = {
+      key: "sub-steps-15",
+      id: "call-sub-steps-15",
+      name: "run_contract_audit",
+      input: { contract_id: "CTR-CLOUD-2026" },
+      output: JSON.stringify({
+        task_id: "t1",
+        domain: "contract_audit",
+        mode: "subagent",
+        status: "ok",
+        summary: "共 15 步执行完成",
+        subagent_steps: steps,
+      }),
+      status: "finished",
+    };
+
+    const wrapper = mount(ToolResult, {
+      props: { tool },
+      global: {
+        stubs: {
+          SubagentCard: true,
+          MessageContent: true,
+          BaseIcon: true,
+        },
+      },
+    });
+
+    await wrapper.find("button").trigger("click");
+    const panel = wrapper.find('[data-testid="tool-subagent-steps"]');
+    expect(panel.exists()).toBe(true);
+    expect(panel.text()).toContain("共 15 步");
+    expect(panel.text()).toContain("#15");
+    expect(panel.text()).toContain("step_tool_15");
+    expect(
+      wrapper
+        .findAll(".max-h-96")
+        .filter((el) =>
+          el.find('[data-testid="tool-subagent-steps"]').exists(),
+        ),
+    ).toHaveLength(0);
+  });
+
+  it("renders expandable args & output inside subagent_steps and normalizes legacy subagent sources", async () => {
+    const tool: ToolItem = {
+      key: "sub-steps-detail-1",
+      id: "call-sub-detail-1",
+      name: "run_contract_audit",
+      input: { contract_id: "CTR-CLOUD-2026" },
+      output: JSON.stringify({
+        task_id: "t1",
+        domain: "contract_audit",
+        mode: "subagent",
+        status: "ok",
+        summary: "核查完成",
+        sources: [
+          {
+            type: "diff",
+            ref: "diff_contract_versions(CTR-CLOUD-2026, v2→v3)",
+            detail: "changed_count=3",
+          },
+          {
+            type: "redline",
+            ref: "search_legal_redlines(赔偿 红线)",
+            detail: "LAW-RED-04 / LAW-RED-09",
+          },
+        ],
+        subagent_steps: [
+          {
+            call_id: "call_1",
+            tool: "diff_contract_versions",
+            status: "ok",
+            args: {
+              contract_id: "CTR-CLOUD-2026",
+              base_version: "v2",
+              target_version: "v3",
+            },
+            preview: '{"status":"ok","changed_count":3}',
+            output: JSON.stringify({
+              status: "ok",
+              changed_count: 3,
+              diffs: [{ section_no: "7.3", change: "200万 -> 20万" }],
+            }),
+          },
+        ],
+      }),
+      status: "finished",
+    };
+
+    const wrapper = mount(ToolResult, {
+      props: { tool },
+      global: {
+        stubs: {
+          SubagentCard: true,
+          MessageContent: true,
+          BaseIcon: true,
+        },
+      },
+    });
+
+    await wrapper.find("button").trigger("click");
+    const stepDetails = wrapper.find(
+      '[data-testid="tool-subagent-steps"] details',
+    );
+    expect(stepDetails.exists()).toBe(true);
+    expect(stepDetails.text()).toContain("调用参数");
+    expect(stepDetails.text()).toContain("返回内容");
+    expect(stepDetails.text()).toContain('"base_version": "v2"');
+    expect(stepDetails.text()).toContain('"section_no": "7.3"');
+
+    // Expand sources section and verify normalized ref/detail render instead of "未知来源"
+    const sourcesToggle = wrapper
+      .findAll(".cursor-pointer")
+      .find((el) => el.text().includes("核实的证据来源"));
+    expect(sourcesToggle).toBeTruthy();
+    await sourcesToggle!.trigger("click");
+    expect(wrapper.text()).not.toContain("未知来源");
+    expect(wrapper.text()).toContain("版本比对");
+    expect(wrapper.text()).toContain("法务红线");
+    expect(wrapper.text()).toContain(
+      "diff_contract_versions(CTR-CLOUD-2026, v2→v3)",
+    );
+    expect(wrapper.text()).toContain("changed_count=3");
+    expect(wrapper.text()).toContain("内部核查凭据");
+  });
+
+  it("backfills concrete evidence preview from facts and subagent_steps when source only carries source_ref & title", async () => {
+    const tool: ToolItem = {
+      key: "sub-sources-backfill-1",
+      id: "call-sub-backfill-1",
+      name: "run_contract_audit",
+      input: { contract_id: "CTR-CLOUD-2026" },
+      output: JSON.stringify({
+        task_id: "t1",
+        domain: "contract_audit",
+        mode: "subagent",
+        status: "ok",
+        summary: "核查完成",
+        facts: [
+          {
+            entity_id: "CTR-CLOUD-2026",
+            field: "v3#7.3 数据出境赔偿上限",
+            value: "旧值 v2：200万元；新值 v3：20万元，违反 LAW-RED-04。",
+            source_ref: "v3#7.3",
+          },
+        ],
+        sources: [
+          {
+            source_ref: "v3#7.3",
+            title: "v3 第7.3条 数据出境赔偿上限",
+            kind: "subagent_fact",
+          },
+          {
+            source_ref: "LAW-RED-09",
+            title: "法务红线 LAW-RED-09 禁止无审批次级转包",
+            kind: "subagent_fact",
+          },
+        ],
+        subagent_steps: [
+          {
+            tool: "search_legal_redlines",
+            status: "ok",
+            output: JSON.stringify({
+              status: "ok",
+              redlines: [
+                {
+                  redline_id: "LAW-RED-09",
+                  rule_text: "严禁供应商单方次级转包任何云服务或数据处理责任",
+                },
+              ],
+            }),
+          },
+        ],
+      }),
+      status: "finished",
+    };
+
+    const wrapper = mount(ToolResult, {
+      props: { tool },
+      global: {
+        stubs: {
+          SubagentCard: true,
+          MessageContent: true,
+          BaseIcon: true,
+        },
+      },
+    });
+
+    await wrapper.find("button").trigger("click");
+    const sourcesToggle = wrapper
+      .findAll(".cursor-pointer")
+      .find((el) => el.text().includes("核实的证据来源"));
+    expect(sourcesToggle).toBeTruthy();
+    await sourcesToggle!.trigger("click");
+    expect(wrapper.text()).toContain("旧值 v2：200万元；新值 v3：20万元");
+    expect(wrapper.text()).toContain(
+      "严禁供应商单方次级转包任何云服务或数据处理责任",
+    );
+    expect(wrapper.text()).toContain("LAW-RED-09");
+  });
 });

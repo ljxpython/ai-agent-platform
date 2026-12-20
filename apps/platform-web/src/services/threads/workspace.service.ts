@@ -47,6 +47,25 @@ export async function getWorkspaceCapabilities(
   }
 }
 
+export async function getGraphCapabilities(
+  projectId: string,
+  graphId: string,
+  signal?: AbortSignal,
+): Promise<WorkspaceCapabilities> {
+  try {
+    const res = await platformHttpClient.get<WorkspaceCapabilities>(
+      `/api/graphs/${encodeURIComponent(graphId)}/capabilities`,
+      {
+        headers: { "x-project-id": projectId },
+        signal,
+      },
+    );
+    return res.data;
+  } catch (err) {
+    throw await unwrapWorkspaceError(err);
+  }
+}
+
 export async function getWorkspaceTree(
   projectId: string,
   threadId: string,

@@ -40,6 +40,10 @@
     "enterprise_office_assistant": {
       "path": "./src/runtime_service/graphs/enterprise_office_assistant.py:get_agent",
       "description": "Enterprise office assistant: L0/L1/L2 cascade routing, DAG concurrent domains, Critic guardrails, LightRAG MCP, and HITL approvals."
+    },
+    "enterprise_workflow_hybrid": {
+      "path": "./src/runtime_service/graphs/enterprise_workflow_hybrid.py:get_agent",
+      "description": "Enterprise workflow hybrid assistant: Stage 3 orchestrator mixing direct domains with bounded read-only sub-agents, Critic guardrails, and unified HITL approvals."
     }
   },
   "env": ".env",

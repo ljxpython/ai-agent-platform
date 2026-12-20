@@ -174,28 +174,19 @@ describe("useChatRunConfig", () => {
     const recursionLimit = ref(100);
     const isModeLocked = computed(() => false);
 
-    // 1. 白名单图在新会话中默认支持
-    const dearflowConfig = useChatRunConfig({
+    // 1. 无 capabilities 时不依赖硬编码白名单，一律按 false 处理
+    const noCapsConfig = useChatRunConfig({
       projectId: "proj-1",
       graphId: "dearflow_agent",
       context,
       recursionLimit,
       isModeLocked,
     });
-    expect(dearflowConfig.planModeSupported.value).toBe(true);
+    expect(noCapsConfig.planModeSupported.value).toBe(false);
+    expect(noCapsConfig.showExecutionMode.value).toBe(false);
 
-    // 2. 非白名单图默认不支持
-    const simpleConfig = useChatRunConfig({
-      projectId: "proj-1",
-      graphId: "unknown_custom_graph",
-      context,
-      recursionLimit,
-      isModeLocked,
-    });
-    expect(simpleConfig.planModeSupported.value).toBe(false);
-
-    // 3. 服务端显式 capabilities 具有权威覆盖权
-    const serverSupported = ref({ plan_mode: true });
+    // 2. 服务端显式 capabilities 具有权威驱动权（plan_mode / execution_modes）
+    const serverSupported = ref({ workspace: false, plan_mode: true });
     const dynamicConfig = useChatRunConfig({
       projectId: "proj-1",
       graphId: "unknown_custom_graph",
@@ -206,42 +197,49 @@ describe("useChatRunConfig", () => {
     });
     expect(dynamicConfig.planModeSupported.value).toBe(true);
 
-    serverSupported.value = { plan_mode: false };
+    serverSupported.value = { workspace: false, plan_mode: false };
     expect(dynamicConfig.planModeSupported.value).toBe(false);
 
-    // 4. planMode 操作方法测试
-    dearflowConfig.setPlanMode(true);
-    expect(dearflowConfig.draftPlanMode.value).toBe(true);
-    expect(dearflowConfig.draftRunOptions.planMode).toBe(true);
+    // 3. planMode 操作方法测试
+    serverSupported.value = { workspace: false, plan_mode: true };
+    dynamicConfig.setPlanMode(true);
+    expect(dynamicConfig.draftPlanMode.value).toBe(true);
+    expect(dynamicConfig.draftRunOptions.planMode).toBe(true);
 
-    dearflowConfig.togglePlanMode();
-    expect(dearflowConfig.draftPlanMode.value).toBe(false);
+    dynamicConfig.togglePlanMode();
+    expect(dynamicConfig.draftPlanMode.value).toBe(false);
 
-    dearflowConfig.togglePlanMode();
-    expect(dearflowConfig.draftPlanMode.value).toBe(true);
+    dynamicConfig.togglePlanMode();
+    expect(dynamicConfig.draftPlanMode.value).toBe(true);
 
-    dearflowConfig.resetPlanMode();
-    expect(dearflowConfig.draftPlanMode.value).toBe(false);
+    dynamicConfig.resetPlanMode();
+    expect(dynamicConfig.draftPlanMode.value).toBe(false);
   });
 
-  it("enables executionMode selection for enterprise_office_assistant and defaults to flash", () => {
+  it("enables executionMode selection and default_execution_mode strictly from capabilities", () => {
     const context = ref({});
     const recursionLimit = ref(100);
     const isModeLocked = computed(() => false);
+    const capabilities = ref({
+      workspace: false,
+      execution_modes: ["flash", "standard", "pro", "ultra"],
+      default_execution_mode: "flash",
+    });
 
-    const officeConfig = useChatRunConfig({
+    const hybridConfig = useChatRunConfig({
       projectId: "proj-1",
-      graphId: "enterprise_office_assistant",
+      graphId: "enterprise_workflow_hybrid",
+      capabilities,
       context,
       recursionLimit,
       isModeLocked,
     });
-    expect(officeConfig.showExecutionMode.value).toBe(true);
-    expect(officeConfig.currentExecutionMode.value).toBe("flash");
-    expect(officeConfig.draftRunOptions.executionMode).toBe("flash");
+    expect(hybridConfig.showExecutionMode.value).toBe(true);
+    expect(hybridConfig.currentExecutionMode.value).toBe("flash");
+    expect(hybridConfig.draftRunOptions.executionMode).toBe("flash");
 
-    officeConfig.draftRunOptions.executionMode = "pro";
-    expect(officeConfig.applyOptions()).toBe(true);
+    hybridConfig.draftRunOptions.executionMode = "pro";
+    expect(hybridConfig.applyOptions()).toBe(true);
     expect(context.value).toMatchObject({ execution_mode: "pro" });
   });
 });

@@ -708,3 +708,137 @@ it("preserves prior turn text when next turn starts streaming and stream message
     scope.stop();
   }
 });
+
+it("never resurfaces prior turn orphan streamed message after turn 2 starts", () => {
+  const turn1User = new HumanMessage({ id: "u-1", content: "核对合同" });
+  const turn1Streamed = new AIMessage({
+    id: "lc_run--turn1",
+    content: "第一轮合同核对正文",
+  });
+  const turn1Committed = new AIMessage({
+    id: "ai-1",
+    content: "第一轮合同核对正文",
+  });
+  const turn2User = new HumanMessage({
+    id: "u-2",
+    content: "第 3 处非红线变更是什么",
+  });
+
+  const stream = {
+    messages: shallowRef<BaseMessage[]>([
+      turn1User,
+      turn1Committed,
+      turn1Streamed,
+    ]),
+    values: shallowRef({ messages: [turn1User, turn1Committed] }),
+    isLoading: shallowRef(false),
+    subgraphs: shallowRef(new Map()),
+    subagents: shallowRef(new Map()),
+  };
+  const scope = effectScope();
+  try {
+    const rootMessages = scope.run(() =>
+      useTranscriptMessages(stream as unknown as AnyStream),
+    )!;
+
+    hooks.onEvent({
+      method: "messages",
+      params: {
+        namespace: [],
+        data: { event: "message-start", id: "lc_run--turn1" },
+      },
+    });
+    hooks.onEvent({
+      method: "values",
+      params: {
+        namespace: [],
+        data: { messages: [turn1User, turn1Committed] },
+      },
+    });
+    expect(rootMessages.value.map((m) => m.id)).toEqual(["u-1", "ai-1"]);
+
+    // User sends Turn 2: isLoading flips true before Turn 2 reply arrives
+    stream.isLoading.value = true;
+    stream.messages.value = [
+      turn1User,
+      turn1Committed,
+      turn2User,
+      turn1Streamed,
+    ];
+    hooks.onEvent({
+      method: "values",
+      params: {
+        namespace: [],
+        data: { messages: [turn1User, turn1Committed, turn2User] },
+      },
+    });
+
+    expect(rootMessages.value.map((m) => m.id)).toEqual(["u-1", "ai-1", "u-2"]);
+  } finally {
+    scope.stop();
+  }
+});
+
+it("drops replayed prior-turn unowned stream message once next human turn lands in values", () => {
+  const turn1User = new HumanMessage({ id: "u-1", content: "核对合同" });
+  const turn1Committed = new AIMessage({
+    id: "ai-1",
+    content: "第一轮合同核对正文",
+  });
+  const turn1ReplayedStream = new AIMessage({
+    id: "lc_run--turn1-replay",
+    content: "第一轮合同核对正文",
+  });
+  const turn2User = new HumanMessage({
+    id: "u-2",
+    content: "第 3 处非红线变更是什么",
+  });
+
+  const stream = {
+    messages: shallowRef<BaseMessage[]>([turn1User, turn1Committed]),
+    values: shallowRef({ messages: [turn1User, turn1Committed] }),
+    isLoading: shallowRef(false),
+    subgraphs: shallowRef(new Map()),
+    subagents: shallowRef(new Map()),
+  };
+  const scope = effectScope();
+  try {
+    const rootMessages = scope.run(() =>
+      useTranscriptMessages(stream as unknown as AnyStream),
+    )!;
+    hooks.onEvent({
+      method: "values",
+      params: {
+        namespace: [],
+        data: { messages: [turn1User, turn1Committed] },
+      },
+    });
+
+    // Turn 2 submit triggers deferred seq=0 replay of prior run's lc_run stream chunk
+    stream.isLoading.value = true;
+    hooks.onEvent({
+      method: "messages",
+      params: {
+        namespace: [],
+        data: { event: "message-start", id: "lc_run--turn1-replay" },
+      },
+    });
+    stream.messages.value = [
+      turn1User,
+      turn1Committed,
+      turn2User,
+      turn1ReplayedStream,
+    ];
+    hooks.onEvent({
+      method: "values",
+      params: {
+        namespace: [],
+        data: { messages: [turn1User, turn1Committed, turn2User] },
+      },
+    });
+
+    expect(rootMessages.value.map((m) => m.id)).toEqual(["u-1", "ai-1", "u-2"]);
+  } finally {
+    scope.stop();
+  }
+});

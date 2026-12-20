@@ -18,6 +18,19 @@ class GraphParameterSchemaProvider:
     def __init__(self, catalog: RuntimeCatalogService) -> None:
         self._catalog = catalog
 
+    async def get_graph_capabilities(
+        self,
+        graph_id: str,
+        *,
+        actor: ActorContext,
+        project_id: str,
+    ) -> dict[str, Any]:
+        return await self._catalog.get_graph_capabilities(
+            actor=actor,
+            project_id=project_id,
+            graph_id=graph_id,
+        )
+
     async def build_schema(
         self,
         graph_id: str,

@@ -1,4 +1,4 @@
-import { computed, shallowReactive, shallowRef } from "vue";
+import { computed, shallowReactive, shallowRef, watch } from "vue";
 import { useChannelEffect, useMessages, type AnyStream } from "@langchain/vue";
 import {
   coerceMessageLikeToMessage,
@@ -230,7 +230,36 @@ export function useTranscriptMessages(
   const sources = shallowReactive(new Map<string, readonly string[]>());
   const scopedSnapshot = shallowRef<readonly BaseMessage[]>([]);
   const liveReasonings = shallowReactive(new Map<string, string>());
+  const staleRootStreamIds = shallowReactive(new Set<string>());
+  const unownedRootStreamIds = new Set<string>();
+  let lastValuesHumanId: string | undefined;
   let activeMessageId: string | undefined;
+
+  const isExactNamespace = (ns: readonly string[]) =>
+    ns.length === namespace.length &&
+    namespace.every((part, index) => ns[index] === part);
+
+  watch(
+    () => stream.isLoading.value,
+    (loading, wasLoading) => {
+      if (loading && !wasLoading) {
+        const snapshotIds = new Set(
+          scopedSnapshot.value.map((m) => m.id).filter(Boolean),
+        );
+        for (const msg of messages.value) {
+          if (
+            msg.id &&
+            getMsgType(msg) !== "human" &&
+            !snapshotIds.has(msg.id) &&
+            isExactNamespace(sources.get(msg.id) ?? namespace)
+          ) {
+            staleRootStreamIds.add(msg.id);
+          }
+        }
+      }
+    },
+    { flush: "sync" },
+  );
 
   useChannelEffect(stream, ["messages", "values"], {
     target: { namespace },
@@ -246,15 +275,42 @@ export function useTranscriptMessages(
           }
         }
         // Only this exact scope owns the snapshot; a descendant must not replace it.
-        if (
-          event.params.namespace.length === namespace.length &&
-          namespace.every(
-            (part, index) => event.params.namespace[index] === part,
-          )
-        ) {
+        if (isExactNamespace(event.params.namespace)) {
           if (Array.isArray(value?.messages)) {
-            scopedSnapshot.value = coerce(value.messages);
+            const nextSnapshot = coerce(value.messages);
+            scopedSnapshot.value = nextSnapshot;
+            const nextValueIds = new Set(
+              nextSnapshot
+                .map((m) => m.id)
+                .filter((id): id is string => Boolean(id)),
+            );
+            const nextLastHuman = [...nextSnapshot]
+              .reverse()
+              .find((m) => getMsgType(m) === "human");
+            const nextLastHumanId = nextLastHuman?.id;
+            const humanAdvanced =
+              Boolean(nextLastHumanId) &&
+              lastValuesHumanId !== undefined &&
+              nextLastHumanId !== lastValuesHumanId;
+
+            if (humanAdvanced) {
+              for (const id of [...unownedRootStreamIds]) {
+                if (!nextValueIds.has(id)) {
+                  staleRootStreamIds.add(id);
+                  unownedRootStreamIds.delete(id);
+                }
+              }
+            }
+            if (nextLastHumanId) {
+              lastValuesHumanId = nextLastHumanId;
+            }
             if (!stream.isLoading.value) {
+              for (const id of [...unownedRootStreamIds]) {
+                if (!nextValueIds.has(id)) {
+                  staleRootStreamIds.add(id);
+                  unownedRootStreamIds.delete(id);
+                }
+              }
               liveReasonings.clear();
               activeMessageId = undefined;
             }
@@ -270,6 +326,9 @@ export function useTranscriptMessages(
         const entry = item as Record<string, unknown>;
         const id = typeof entry.id === "string" ? entry.id : undefined;
         if (id && !sources.has(id)) sources.set(id, event.params.namespace);
+        if (id && isExactNamespace(event.params.namespace)) {
+          unownedRootStreamIds.add(id);
+        }
         if (entry.event === "message-start" && id) {
           activeMessageId = id;
         }
@@ -370,6 +429,7 @@ export function useTranscriptMessages(
     // 5. 过滤与管道最终输出
     return merged.filter((message) => {
       if (message.id && owned.has(message.id)) return true;
+      if (message.id && staleRootStreamIds.has(message.id)) return false;
       if (message.id && supersededRetryIds.has(message.id)) return false;
 
       const source = message.id ? sources.get(message.id) : undefined;

@@ -81,3 +81,12 @@
 - **错误：** 将特定字段规则 `(key == "safe_error_summary" and ...)` 与通用标识规则 `or re.fullmatch(...)` 并列，导致含敏感前缀且不含空格的恶意串（如 `https://...`）在左侧校验失败后短路命中右侧通用正则被误放行。
 - **正确：** 按字段名编写互斥分支守卫函数（`if key == ...: return ...` 后再走默认标识校验），绝不用 `or` 拼接不同安全域的字段规则。
 - **日期：** 2026-11-29；用户批准沉淀，证据见[平台助手工业级改造](../projects/20261129-platform-assistant-industrial-upgrade/verification.md)。
+
+---
+
+## [坑] 清除跨端图名硬编码后网关单测需同步 Mock `_assert_runtime_options_allowed`
+
+- **场景：** 执行 2B 根治移除 `platform-api` 中 `RESILIENT_GRAPH_IDS` / `PLAN_GRAPHS` / 队列集合 / `sync` 集合并改为动态读取 `get_graph_capabilities` 后，为 `RuntimeGatewayService.launch_runtime_run` 编写纯内存单元回归测试。
+- **错误：** 未往内存数据库种表配置项目启用的模型时，仅 Mock `_assert_runtime_target_allowed` 会继续进入 `_assert_runtime_options_allowed` 与 `_sign_runtime_model_reference` 检查，触发 `ForbiddenError: Model is not enabled for this project`。
+- **正确：** 非 DB 集成的能力网关单测中需同步 Mock `service._assert_runtime_options_allowed = Mock()`，并在不测试模型重签路径的用例中将 `_project_default_model_id` 设为 `None`（留空 `context.model_id`）或显式注入已完成项目授权的测试模型记录。
+- **日期：** 2026-12-20；用户批准沉淀，证据见[混合工作流专题 01](../projects/20261220-enterprise-workflow-hybrid/01-capability-driven-registry-and-drift-fix.md)。

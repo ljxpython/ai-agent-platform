@@ -1041,6 +1041,31 @@ class RuntimeCatalogService:
             ),
         )
 
+    async def get_graph_capabilities(
+        self,
+        *,
+        actor: ActorContext,
+        project_id: str,
+        graph_id: str,
+    ) -> dict[str, Any]:
+        await run_in_threadpool(
+            self._prepare_project_scope,
+            actor=actor,
+            project_id=project_id,
+            permission=PermissionCode.PROJECT_RUNTIME_READ,
+        )
+        payload = await self._upstream.require_json(
+            "GET",
+            f"/internal/capabilities/graphs/{quote(graph_id, safe='')}",
+            forwarded_headers=await run_in_threadpool(
+                self._runtime_headers,
+                actor=actor,
+                project_id=project_id,
+                assistant_id=graph_id,
+            ),
+        )
+        return dict(payload) if isinstance(payload, Mapping) else {}
+
     def list_graphs(
         self,
         *,

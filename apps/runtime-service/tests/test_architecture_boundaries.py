@@ -49,6 +49,7 @@ ALLOWED_SHARED_SERVICE_IMPORTS: dict[str, set[str]] = {
         "runtime_service.services.eval_diagnosis.capabilities",
         "runtime_service.services.platform_assistant.capabilities",
         "runtime_service.services.enterprise_office.capabilities",
+        "runtime_service.services.enterprise_workflow_hybrid.capabilities",
     },
 }
 
@@ -204,6 +205,9 @@ def test_all_production_probe_graphs_compile() -> None:
     from runtime_service.graphs.enterprise_office_assistant import (
         get_agent as get_enterprise_office,
     )
+    from runtime_service.graphs.enterprise_workflow_hybrid import (
+        get_agent as get_enterprise_hybrid,
+    )
     from runtime_service.graphs.eval_copilot import get_agent as get_copilot
     from runtime_service.graphs.eval_diagnosis import get_agent as get_diagnosis
     from runtime_service.graphs.platform_assistant import get_agent as get_assistant
@@ -217,6 +221,17 @@ def test_all_production_probe_graphs_compile() -> None:
         get_assistant,
         get_reference,
         get_enterprise_office,
+        get_enterprise_hybrid,
     ):
         compiled = asyncio.run(loader(probe_cfg))
         assert compiled is not None
+
+    from runtime_service.services.enterprise_workflow_hybrid.workflow import (
+        STATIC_HYBRID_GRAPH,
+    )
+
+    hybrid_probe = asyncio.run(get_enterprise_hybrid(probe_cfg))
+    office_probe = asyncio.run(get_enterprise_office(probe_cfg))
+    assert set(hybrid_probe.nodes) == set(STATIC_HYBRID_GRAPH.nodes)
+    assert {"hitl_gate", "clarify"}.issubset(set(hybrid_probe.nodes))
+    assert {"clarify"}.issubset(set(office_probe.nodes))

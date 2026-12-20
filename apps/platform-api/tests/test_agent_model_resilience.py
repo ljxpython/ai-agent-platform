@@ -61,7 +61,12 @@ class AgentModelResilienceTest(unittest.IsolatedAsyncioTestCase):
                         "schema_version": "remote-v1",
                         "sections": [{"key": "context"}],
                     }
-                )
+                ),
+                get_graph_capabilities=AsyncMock(
+                    side_effect=lambda gid, **_: {
+                        "model_resilience": gid != "other_graph"
+                    }
+                ),
             ),
         )
         self.policies = RuntimePolicyOverlayService(
@@ -117,8 +122,8 @@ class AgentModelResilienceTest(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
-    def update(self, item, **values):
-        return self.agents.update_assistant(
+    async def update(self, item, **values):
+        return await self.agents.update_assistant(
             actor=self.actor_admin_1,
             assistant_id=item.id,
             command=UpdateAssistantCommand(**values),
@@ -128,14 +133,14 @@ class AgentModelResilienceTest(unittest.IsolatedAsyncioTestCase):
         item = await self.create(self.policy)
         self.assertEqual(item.model_resilience, self.policy)
         self.assertNotIn(MODEL_RESILIENCE_KEY, item.context)
-        updated = self.update(item, context={"temperature": 0.4})
+        updated = await self.update(item, context={"temperature": 0.4})
         self.assertEqual(updated.model_resilience, self.policy)
         self.assertEqual(updated.context, {"temperature": 0.4})
         self.assertEqual(
-            self.update(item, name="renamed").model_resilience, self.policy
+            (await self.update(item, name="renamed")).model_resilience, self.policy
         )
         self.assertFalse(
-            self.update(item, model_resilience=None).model_resilience.enabled
+            (await self.update(item, model_resilience=None)).model_resilience.enabled
         )
         with self.factory() as session:
             self.assertNotIn(
@@ -144,6 +149,7 @@ class AgentModelResilienceTest(unittest.IsolatedAsyncioTestCase):
         for graph, supported in (
             ("reference_agent", True),
             ("enterprise_office_assistant", True),
+            ("enterprise_workflow_hybrid", True),
             ("other_graph", False),
         ):
             schema = await self.agents.get_parameter_schema(
@@ -151,6 +157,7 @@ class AgentModelResilienceTest(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(schema["sections"][0]["key"], "context")
             self.assertEqual(schema["sections"][-1]["supported"], supported)
+            self.assertEqual(schema["capabilities"]["model_resilience"], supported)
         for invalid in (
             {"enabled": 1},
             {"max_attempts": True},
@@ -169,20 +176,22 @@ class AgentModelResilienceTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValidationError):
             UpdateAssistantCommand(model_resilience={"enabled": True})
         with self.assertRaises(BadRequestError):
-            self.update(item, context={MODEL_RESILIENCE_KEY: self.policy.model_dump()})
+            await self.update(
+                item, context={MODEL_RESILIENCE_KEY: self.policy.model_dump()}
+            )
 
     async def test_candidates_share_catalog_delegation_and_save_authorization(self):
         item = await self.create()
         for candidate in (self.foreign.id, str(uuid4())):
             with self.subTest(candidate=candidate), self.assertRaises(ForbiddenError):
-                self.update(
+                await self.update(
                     item,
                     model_resilience=self.policy.model_copy(
                         update={"fallback_model_id": candidate}
                     ),
                 )
         with self.assertRaises(BadRequestError):
-            self.update(
+            await self.update(
                 item,
                 model_resilience=self.policy.model_copy(
                     update={"fallback_model_id": self.primary.id}
@@ -214,7 +223,7 @@ class AgentModelResilienceTest(unittest.IsolatedAsyncioTestCase):
             command=UpsertRuntimeModelPolicyCommand(is_enabled=False),
         )
         with self.assertRaises(ForbiddenError):
-            self.update(item, model_resilience=self.policy)
+            await self.update(item, model_resilience=self.policy)
 
     async def test_signed_bundle_redeems_both_and_revocation_fails_closed(self):
         await self.create(self.policy)
@@ -290,7 +299,7 @@ class AgentModelResilienceTest(unittest.IsolatedAsyncioTestCase):
         self.upstream.create_thread_run.side_effect = TimeoutError("lost response")
         with self.assertRaises(TimeoutError):
             await submit()
-        self.update(item, model_resilience=None)
+        await self.update(item, model_resilience=None)
         self.upstream.create_thread_run.side_effect = None
         record, _ = await submit()
         sent = self.upstream.create_thread_run.call_args.args[1]
@@ -342,7 +351,7 @@ class AgentModelResilienceTest(unittest.IsolatedAsyncioTestCase):
             upstream_payload=payload,
             idempotency_key="parent",
         )
-        self.update(item, model_resilience=None)
+        await self.update(item, model_resilience=None)
         self.upstream.get_thread_state = AsyncMock(
             return_value={
                 "metadata": {"run_id": created["run_id"]},
@@ -423,7 +432,7 @@ class AgentModelResilienceTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(denied["allowed"])
         self.assertEqual(denied["error_code"], "runtime_model_denied")
-        self.update(item, model_resilience=None)
+        await self.update(item, model_resilience=None)
         current = authorize_execution(
             self.factory,
             self.gateway,

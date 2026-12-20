@@ -80,6 +80,34 @@ def test_deployed_registry_matches_display_declarations():
         assert len(graph_tools(graph)) == len(set(graph_tools(graph)))
 
 
+def test_every_deployed_graph_declares_complete_capabilities():
+    from runtime_service.runtime.capabilities import graph_capabilities
+    from runtime_service.runtime.planning import PLAN_GRAPHS
+
+    registry = json.loads(
+        (Path(__file__).resolve().parents[2] / "langgraph.json").read_text()
+    )["graphs"]
+    required_bool_keys = (
+        "plan_mode",
+        "message_queue",
+        "model_resilience",
+        "sync_durability",
+        "evaluable",
+    )
+    for graph_id in registry:
+        caps = graph_capabilities(graph_id)
+        for key in required_bool_keys:
+            assert isinstance(caps.get(key), bool), f"{graph_id}.{key} must be bool"
+        assert caps["plan_mode"] is (graph_id in PLAN_GRAPHS)
+        modes = caps.get("execution_modes")
+        default_mode = caps.get("default_execution_mode")
+        assert isinstance(modes, list)
+        if modes:
+            assert default_mode in modes
+        else:
+            assert default_mode is None
+
+
 def test_mcp_declarations_reject_malformed_names_and_shapes(monkeypatch):
     from runtime_service.runtime.mcp_config import configured_mcp_names
 

@@ -171,7 +171,11 @@ async def _build_agent(config: RunnableConfig, startup: StartupDiagnostics) -> P
                     if n not in facts.policy.denied_tool_names
                 )
                 mcp_tools = await load_mcp_tools(
-                    config, facts.principal, requested, SHOWCASE_TOOLS
+                    config,
+                    facts.principal,
+                    requested,
+                    SHOWCASE_TOOLS,
+                    metadata_cache_ttl=120.0,
                 )
         with startup.phase("factory.model_connection"):
             bundle = await fetch_model_bundle(

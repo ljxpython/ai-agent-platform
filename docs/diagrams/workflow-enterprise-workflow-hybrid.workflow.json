@@ -1,0 +1,213 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Stage 3 混合多智能体全链路工作流",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "tiered-dag-flow",
+        "label": "三级路由与混合 DAG 主链路",
+        "focus": ["auth_prepare", "l0_route", "l1_classify", "l2_plan", "dag_execute", "critic_audit", "synthesize"],
+        "note": "覆盖零信任准备、L0/L1/L2 分级分诊、DAG 波次执行到 Critic 审计与最终流式交付。"
+      },
+      {
+        "id": "subagent-isolation",
+        "label": "有界只读 Sub-Agent 内循环",
+        "focus": ["dag_execute", "subagent_loop", "subagent_validate", "critic_audit"],
+        "note": "复杂域由受限 Sub-Agent 内部并发读取与提案校验，通过 custom 通道实时追踪并回传事实。"
+      },
+      {
+        "id": "safety-gates",
+        "label": "Critic 拦截、澄清与 HITL 审批回路",
+        "focus": ["critic_audit", "kb_blocked", "clarify", "l2_plan", "hitl_gate", "synthesize"],
+        "note": "涵盖制度未接地拦截 (kb_blocked)、缺参澄清重规划回路、与幂等人工审批门。"
+      }
+    ]
+  },
+  "lanes": [
+    { "id": "entry", "label": "接入与交付" },
+    { "id": "routing_exec", "label": "规划并发与审批" },
+    { "id": "subagent", "label": "只读 Sub-Agent" },
+    { "id": "audit_gate", "label": "澄清与制度拦截", "variant": "exception" }
+  ],
+  "phases": [
+    { "id": "intake", "label": "零信任接入与分级分诊", "fromCol": 0, "toCol": 1 },
+    { "id": "plan-exec", "label": "Kahn 规划与混合波次并发", "fromCol": 2, "toCol": 4, "variant": "emphasis" },
+    { "id": "audit-deliver", "label": "审批门、阻断与交付收口", "fromCol": 5, "toCol": 5, "variant": "dashed" }
+  ],
+  "groups": [
+    { "id": "fast_triage", "label": "Flash 分诊与规划", "lane": "routing_exec", "fromCol": 1, "toCol": 2, "variant": "emphasis" },
+    { "id": "subagent_sandbox", "label": "只读护栏与提案校验", "lane": "subagent", "fromCol": 3, "toCol": 4, "variant": "dashed" },
+    { "id": "exception_gates", "label": "澄清回流与未接地拦截", "lane": "audit_gate", "fromCol": 2, "toCol": 5, "variant": "security" }
+  ],
+  "mainPath": ["auth_prepare", "l0_route", "l1_classify", "l2_plan", "dag_execute", "critic_audit", "hitl_gate", "synthesize"],
+  "nodes": [
+    {
+      "id": "auth_prepare",
+      "lane": "entry",
+      "col": 0,
+      "type": "security",
+      "label": "Prepare 零信任",
+      "sublabel": "JWT / 记忆注入",
+      "tag": "probe_copy / Budget",
+      "width": 134
+    },
+    {
+      "id": "l0_route",
+      "lane": "entry",
+      "col": 1,
+      "type": "backend",
+      "label": "L0 快速路由",
+      "sublabel": "词表 + 本地向量",
+      "tag": "0ms 短路直出",
+      "width": 134
+    },
+    {
+      "id": "l1_classify",
+      "lane": "routing_exec",
+      "col": 1,
+      "type": "backend",
+      "label": "L1 意图分诊",
+      "sublabel": "Flash 关思考识别",
+      "tag": "L1_direct / 转 L2",
+      "width": 134
+    },
+    {
+      "id": "l2_plan",
+      "lane": "routing_exec",
+      "col": 2,
+      "type": "backend",
+      "label": "L2 DAG 规划",
+      "sublabel": "Kahn 判环(<=8点)",
+      "tag": "仅见 Sub-Agent 入口",
+      "width": 134
+    },
+    {
+      "id": "clarify",
+      "lane": "audit_gate",
+      "col": 2,
+      "type": "security",
+      "label": "Clarify 澄清",
+      "sublabel": "interrupt() v1",
+      "tag": "回流 l2_plan 重规划",
+      "width": 134
+    },
+    {
+      "id": "dag_execute",
+      "lane": "routing_exec",
+      "col": 3,
+      "type": "messagebus",
+      "label": "Wave 并发执行",
+      "sublabel": "并发<=4 + 写暂存",
+      "tag": "${t1.data} 解析",
+      "width": 134
+    },
+    {
+      "id": "subagent_loop",
+      "lane": "subagent",
+      "col": 3,
+      "type": "cloud",
+      "label": "只读 Sub-Agent",
+      "sublabel": "Budget + Guard",
+      "tag": "call_id 实时推流",
+      "width": 134
+    },
+    {
+      "id": "critic_audit",
+      "lane": "routing_exec",
+      "col": 4,
+      "type": "security",
+      "label": "外层 Critic 审计",
+      "sublabel": "KB接地 / 冲突 / 回避",
+      "tag": "4 路条件裁判",
+      "width": 134
+    },
+    {
+      "id": "subagent_validate",
+      "lane": "subagent",
+      "col": 4,
+      "type": "security",
+      "label": "提案白名单校验",
+      "sublabel": "禁越权写 + 强制工号",
+      "tag": "normalize_sources",
+      "width": 134
+    },
+    {
+      "id": "hitl_gate",
+      "lane": "routing_exec",
+      "col": 5,
+      "type": "security",
+      "label": "HITL 审批门",
+      "sublabel": "approve / edit / reject",
+      "tag": "idempotency_key",
+      "width": 134
+    },
+    {
+      "id": "kb_blocked",
+      "lane": "audit_gate",
+      "col": 5,
+      "type": "security",
+      "label": "制度阻断拦截",
+      "sublabel": "LightRAG 未接地拒答",
+      "tag": "kb_blocked 守门",
+      "width": 134
+    },
+    {
+      "id": "synthesize",
+      "lane": "entry",
+      "col": 5,
+      "type": "backend",
+      "label": "Synthesize 交付",
+      "sublabel": "证据配对 + 16轮摘要",
+      "tag": "同ID + Pro思考流",
+      "width": 134
+    }
+  ],
+  "edges": [
+    { "id": "e-prep-l0", "from": "auth_prepare", "to": "l0_route", "variant": "emphasis" },
+    { "id": "e-l0-l1", "from": "l0_route", "to": "l1_classify", "label": "未命中", "variant": "default", "fromSide": "bottom", "toSide": "left", "via": [[277, 172], [195, 172], [195, 253]] },
+    { "id": "e-l0-synth", "from": "l0_route", "to": "synthesize", "label": "L0 短路", "variant": "dashed" },
+    { "id": "e-l1-l2", "from": "l1_classify", "to": "l2_plan", "label": "复杂跨域", "variant": "emphasis" },
+    { "id": "e-l1-synth", "from": "l1_classify", "to": "synthesize", "label": "L1 直答", "variant": "dashed" },
+    { "id": "e-l2-dag", "from": "l2_plan", "to": "dag_execute", "label": "拓扑波次", "variant": "emphasis" },
+    { "id": "e-dag-sa", "from": "dag_execute", "to": "subagent_loop", "label": "委派复杂域", "variant": "emphasis" },
+    { "id": "e-sa-val", "from": "subagent_loop", "to": "subagent_validate", "label": "结构化输出", "variant": "default" },
+    { "id": "e-val-critic", "from": "subagent_validate", "to": "critic_audit", "label": "facts + 提案", "variant": "emphasis", "fromSide": "top", "toSide": "bottom" },
+    { "id": "e-dag-critic", "from": "dag_execute", "to": "critic_audit", "label": "直调 + 待写", "variant": "default" },
+    { "id": "e-critic-clarify", "from": "critic_audit", "to": "clarify", "label": "歧义澄清", "variant": "security", "role": "branch", "fromSide": "right", "toSide": "bottom", "via": [[944, 253], [944, 574], [467.4, 574]], "labelAt": [710, 565] },
+    { "id": "e-clarify-l2", "from": "clarify", "to": "l2_plan", "label": "补参重规划", "variant": "dashed", "role": "return" },
+    { "id": "e-critic-kb", "from": "critic_audit", "to": "kb_blocked", "label": "kb_blocked", "variant": "security", "role": "error", "fromSide": "right", "toSide": "bottom", "via": [[966, 253], [966, 574], [1053, 574]], "labelAt": [1010, 565] },
+    { "id": "e-kb-synth", "from": "kb_blocked", "to": "synthesize", "label": "拒答收口", "variant": "dashed", "fromSide": "right", "toSide": "right" },
+    { "id": "e-critic-hitl", "from": "critic_audit", "to": "hitl_gate", "label": "待写审批", "variant": "security" },
+    { "id": "e-critic-synth", "from": "critic_audit", "to": "synthesize", "label": "只读通过", "variant": "emphasis" },
+    { "id": "e-hitl-synth", "from": "hitl_gate", "to": "synthesize", "label": "批准幂等落库", "variant": "emphasis", "fromSide": "top", "toSide": "bottom" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "三级路由与规划门禁",
+      "items": [
+        "L0 短路 -> L1 分诊 -> L2 Kahn DAG（<=8 点 / <=3 层）",
+        "Planner 仅见 Sub-Agent 入口，隔离内部工具噪声"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "波次并发与有界 Sub-Agent",
+      "items": [
+        "每波 <=4 并发；${t1.data.field} 安全注入下游参数",
+        "Sub-Agent 只读 + 6 重护栏，call_id 推流与提案校验"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Critic 4 路裁判与幂等 HITL",
+      "items": [
+        "无证据 kb_blocked；缺参 clarify(<2轮) 回流重规划",
+        "跨系统冲突与回避自审；interrupt() 审批后幂等落库"
+      ]
+    }
+  ]
+}

@@ -203,6 +203,20 @@ Long-running tasks, code analysis, and deep research often fail from context ove
 
 ![Enterprise Office Multi-Agent Architecture](docs/assets/arch-enterprise-office.png)
 
+### 6. Stage 3 Hybrid Orchestration Benchmark: `Enterprise Workflow Hybrid` (`enterprise_workflow_hybrid`)
+- **Location**: `apps/runtime-service/src/runtime_service/services/enterprise_workflow_hybrid/`
+- **Key Design**:
+  - **Static 9-Node Graph & Zero-Trust Root**: Uses statically compiled `STATIC_HYBRID_GRAPH` with `StaticRunDepsStore` (`HYBRID_DEPS_STORE`) to inject per-run dependencies (`HybridRunDeps`), dual-model resilience (`flash_caller` / `pro_caller`), `PiiRedactionConfig`, and `RunBudget`.
+  - **Tiered Routing & Kahn Wave DAG**: L0/L1 short-circuits simple paths; L2 validates cycle-free DAGs via Kahn topological waves while exposing only direct tools and 2 high-level Sub-Agent entrypoints (`HybridDomainRegistry`).
+  - **Bounded Read-Only Sub-Agents & Protocol Adapter**: Isolates DOA compliance (`compliance_approval`) and multi-version contract audit (`contract_audit`) inside bounded read-only loops (`max_model_calls=20`, `max_tool_calls=24`), submitting structured write proposals for outer allowlist checks and projecting nested step traces via `runtime/custom_graph_protocol.py`.
+  - **Outer Critic & Idempotent HITL**: Enforces LightRAG policy grounding (`kb_blocked`), limited clarification replanning (`clarify -> l2_plan`), cross-domain conflict checks, and `interrupt()` approval with `idempotency_key`.
+
+> 🔗 **Interactive Views:** [👉 System Architecture (HTML)](docs/diagrams/arch-enterprise-workflow-hybrid.html) · [👉 End-to-End Business Workflow (HTML)](docs/diagrams/workflow-enterprise-workflow-hybrid.html)
+
+![enterprise_workflow_hybrid System Architecture](docs/assets/arch-enterprise-workflow-hybrid.png)
+
+![enterprise_workflow_hybrid Business Workflow](docs/assets/workflow-enterprise-workflow-hybrid.png)
+
 ---
 
 <a id="secondary-development"></a>
@@ -214,6 +228,7 @@ Follow these four steps to plug in a new business agent (full details in [Agent 
 ### 1. Pick the Right Graph Pattern
 - **Single-domain Q&A / tool assistant**: Use `create_agent` (single loop) with `agent.py`, `tools.py`, and `prompts.py` (see `platform_assistant`).
 - **Fixed workflow / multi-domain business assistant**: Use a statically compiled `Typed StateGraph` + `StaticRunDepsStore` with `workflow.py`, `router.py`, and `domains/` (see `enterprise_office`).
+- **Complex cross-domain audit / Stage 3 hybrid workflow**: Combine outer wave DAG planning with bounded read-only Sub-Agents, write-proposal allowlist validation, outer Critic/HITL gates, and `runtime/custom_graph_protocol.py` for real-time nested step streaming (see `enterprise_workflow_hybrid` and [Custom StateGraph Integration Standard](apps/runtime-service/docs/standards/custom-stategraph-integration.md)).
 - **Long-horizon research / sandbox coding**: Use `create_deep_agent` with planning and subagents (see `dearflow_agent`).
 
 ### 2. Wire Up Context & Memory

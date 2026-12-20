@@ -16,15 +16,6 @@ class AssistantStatus(StrEnum):
 
 
 MODEL_RESILIENCE_KEY = "_platform_model_resilience"
-RESILIENT_GRAPH_IDS = frozenset(
-    {
-        "reference_agent",
-        "showcase_demo",
-        "dearflow_agent",
-        "workflow_demo",
-        "enterprise_office_assistant",
-    }
-)
 
 
 class ModelResilienceSettings(BaseModel):

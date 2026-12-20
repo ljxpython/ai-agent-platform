@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- 新增 Stage 3 混合编排生产样板智能体「企业混合工作流助手」（`enterprise_workflow_hybrid`，本地全栈真实模型与浏览器联调通过，未部署生产）：在静态编译外层 9 节点 `StateGraph` 内融合直连确定性域与 2 个有界只读 Sub-Agent（`compliance_approval` 动态分支穿透、`contract_audit` 长合同多版 Diff 噪声隔离），支持外部数据防注入隔离、跨系统事实冲突校验、重名结构化澄清、按需 LightRAG MCP 懒加载、统一单次批量 HITL（批准/改参/拒绝/自审拦截/幂等恢复）与 `pro` 模式外层推理隔离；同步完成三端 Capability-Driven 单一事实源改造，全面移除 `platform-api` 与 `platform-web` 中残留的图名硬编码并升级 `apps/runtime-service/docs/standards/` 开发指南。
+- 沉淀自定义 `StateGraph` 通用协议底座（`runtime/custom_graph_protocol.py`）并上线只读子智能体前端实时进度与步骤时间线（本地已验证，未部署生产）：统一收口工具证据配对、内部 `nostream` 隔离、`reasoning_content` 持久化留存、标准 HITL/澄清载荷与全拓扑 Probe 拷贝；`subagent_runner` 通过 `custom` 通道向聊天工作台实时推送 `subagent_progress` 步骤流，完成后在工具卡片内直接渲染子智能体步骤时间线。
+
 ## [0.7.0] - 2026-12-19
 
 ### Changed

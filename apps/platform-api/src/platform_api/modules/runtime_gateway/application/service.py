@@ -70,7 +70,6 @@ from platform_api.modules.runtime_gateway.application.knowledge_bindings import 
     build_knowledge_binding,
 )
 from platform_api.modules.runtime_gateway.application.planning import (
-    PLAN_GRAPHS,
     execution_id,
     interrupt_entries,
     project_agent_plan,
@@ -759,6 +758,7 @@ class RuntimeGatewayService:
         project_id: str,
         payload: dict[str, Any],
         default_model_id: str | None = None,
+        default_execution_mode: str | None = None,
     ) -> dict[str, Any]:
         # Check the two submitted locations before defaults merge them.
         _runtime_context_snapshot({"params": payload})
@@ -809,8 +809,8 @@ class RuntimeGatewayService:
             agent_defaults=profile_defaults,
             requested=combined_requested,
         )
-        if assistant_id == "dearflow_agent" and merged.get("execution_mode") is None:
-            merged["execution_mode"] = "standard"
+        if default_execution_mode and merged.get("execution_mode") is None:
+            merged["execution_mode"] = default_execution_mode
 
         next_payload = dict(payload)
         next_payload["context"] = merged
@@ -1166,6 +1166,33 @@ class RuntimeGatewayService:
             metadata.pop("shared_actions", None)
         return {**thread, "metadata": metadata}
 
+    async def _static_graph_capabilities(
+        self,
+        *,
+        project_id: str,
+        graph_id: str,
+        thread_id: str | None = None,
+    ) -> dict[str, Any]:
+        if not graph_id:
+            return {}
+        upstream = self._upstream
+        if self._delegation_headers_factory:
+            upstream = upstream.with_forwarded_headers(
+                await run_in_threadpool(
+                    self._delegation_headers_factory,
+                    project_id=project_id,
+                    agent_key=graph_id,
+                    thread_id=thread_id,
+                    context_hash=empty_runtime_context_hash(),
+                    operation="read",
+                )
+            )
+        getter = getattr(upstream, "get_graph_capabilities", None)
+        if getter is None:
+            return {}
+        caps = await getter(graph_id)
+        return dict(caps) if isinstance(caps, Mapping) else {}
+
     async def enqueue_thread_message(
         self,
         *,
@@ -1188,12 +1215,12 @@ class RuntimeGatewayService:
             action="comment",
         )
         agent_key = _require_thread_graph_id(thread)
-        if agent_key not in {
-            "reference_agent",
-            "showcase_demo",
-            "dearflow_agent",
-            "enterprise_office_assistant",
-        }:
+        capabilities = await self._static_graph_capabilities(
+            project_id=project_id,
+            graph_id=agent_key,
+            thread_id=thread_id,
+        )
+        if capabilities.get("message_queue") is not True:
             raise ConflictError(
                 code="queue_not_supported",
                 message="Graph does not support queued messages",
@@ -2168,6 +2195,7 @@ class RuntimeGatewayService:
         completion_config: dict[str, Any] | None = None,
         model_resilience_snapshot: ModelResilienceSettings | None = None,
         evaluation_target: dict[str, Any] | None = None,
+        graph_capabilities: Mapping[str, Any] | None = None,
     ) -> tuple[StoredRunRequest, Any]:
         """Persist submission identity; Agent Server owns execution and concurrency."""
         thread_action = (
@@ -2208,12 +2236,21 @@ class RuntimeGatewayService:
             raise BadRequestError(
                 code="invalid_stream_version", message="version must be v2 or v3"
             )
-        if upstream_payload.get("assistant_id") in {
-            "reference_agent",
-            "showcase_demo",
-            "dearflow_agent",
-            "enterprise_office_assistant",
-        }:
+        agent_key = clean_str(upstream_payload.get("assistant_id"))
+        if not agent_key:
+            raise BadRequestError(
+                code="assistant_id_required", message="assistant_id is required"
+            )
+        caps = (
+            dict(graph_capabilities)
+            if graph_capabilities is not None
+            else await self._static_graph_capabilities(
+                project_id=project_id,
+                graph_id=agent_key,
+                thread_id=thread_id,
+            )
+        )
+        if caps.get("sync_durability") is True:
             upstream_payload = {**upstream_payload, "durability": "sync"}
         key = _normalize_idempotency_key(idempotency_key)
         actor_id = (
@@ -2224,11 +2261,6 @@ class RuntimeGatewayService:
         if not actor_id:
             raise ForbiddenError(
                 code="actor_required", message="Authenticated identity required"
-            )
-        agent_key = clean_str(upstream_payload.get("assistant_id"))
-        if not agent_key:
-            raise BadRequestError(
-                code="assistant_id_required", message="assistant_id is required"
             )
         _execution_config(upstream_payload)
         digest = _request_digest(
@@ -2288,7 +2320,10 @@ class RuntimeGatewayService:
                 config["configurable"] = configurable
                 upstream_payload = {**upstream_payload, "config": config}
             next_context["plan_execution_id"] = execution_id(project_id, thread_id, key)
-            if next_context.get("plan_mode") is True and agent_key not in PLAN_GRAPHS:
+            if (
+                next_context.get("plan_mode") is True
+                and caps.get("plan_mode") is not True
+            ):
                 raise BadRequestError(
                     code="plan_mode_unsupported",
                     message="Graph does not support planning",
@@ -2374,11 +2409,6 @@ class RuntimeGatewayService:
                         raise BadRequestError(
                             code="plan_mode_scheduled_forbidden",
                             message="Unattended runs cannot request planning",
-                        )
-                    if agent_key not in PLAN_GRAPHS:
-                        raise BadRequestError(
-                            code="plan_mode_unsupported",
-                            message="Graph does not support planning",
                         )
                     capabilities = await planning_upstream.get_graph_capabilities(
                         agent_key
@@ -4198,19 +4228,29 @@ class RuntimeGatewayService:
         next_payload = self._inject_project_scope(
             project_id=project_id, payload=payload
         )
+        assistant_id = clean_str(next_payload.get("assistant_id")) or ""
+        caps = (
+            await self._static_graph_capabilities(
+                project_id=project_id,
+                graph_id=assistant_id,
+                thread_id=thread_id,
+            )
+            if assistant_id
+            else {}
+        )
         next_payload = await run_in_threadpool(
             self._inject_project_default_model,
             project_id=project_id,
             payload=next_payload,
+            default_execution_mode=caps.get("default_execution_mode"),
         )
         next_payload = self._inject_thread_access_policy(
             thread=thread, payload=next_payload, actor=actor
         )
-        assistant_id = clean_str(next_payload.get("assistant_id"))
         await run_in_threadpool(
             self._assert_runtime_target_allowed,
             project_id=project_id,
-            assistant_id=assistant_id or "",
+            assistant_id=assistant_id,
             thread=thread,
         )
         # New Run requests default to v3; explicit v2 remains compatible.
@@ -4228,6 +4268,7 @@ class RuntimeGatewayService:
             upstream_payload=next_payload,
             idempotency_key=idempotency_key or str(uuid4()),
             evaluation_target=evaluation_target,
+            graph_capabilities=caps if assistant_id else None,
         )
         return result
 
@@ -4291,11 +4332,23 @@ class RuntimeGatewayService:
         )
         raw_payload = _normalize_payload(payload)
         raw_params = ensure_dict(raw_payload.get("params"))
+        run_caps: Mapping[str, Any] | None = None
         if raw_payload.get("method") == "run.start":
+            assistant_id = clean_str(raw_params.get("assistant_id")) or ""
+            run_caps = (
+                await self._static_graph_capabilities(
+                    project_id=project_id,
+                    graph_id=assistant_id,
+                    thread_id=thread_id,
+                )
+                if assistant_id
+                else {}
+            )
             raw_params = await run_in_threadpool(
                 self._inject_project_default_model,
                 project_id=project_id,
                 payload=raw_params,
+                default_execution_mode=run_caps.get("default_execution_mode"),
             )
             raw_params = self._inject_thread_access_policy(
                 thread=thread, payload=raw_params, actor=actor
@@ -4331,6 +4384,7 @@ class RuntimeGatewayService:
                 command=payload,
                 upstream_payload=promoted_payload,
                 idempotency_key=_normalize_idempotency_key(idempotency_key),
+                graph_capabilities=run_caps if assistant_id else None,
             )
             run_id = _run_id_from_command_result(result)
             return {

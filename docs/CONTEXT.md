@@ -18,7 +18,7 @@ Task23当前批准的双机迁移、单并发连续容量及合并后联合读�
 
 用户于2026-11-21批准沉淀OOM经验：Runtime内部CHAIN采集去重写入本仓经验库；有界取证、软内存阈值与Loki标签治理写入关联EvalFlow经验库，索引已更新。该知识提交仅文档；随后Task22的正式加载与生产验收单独留证。
 
-> **最后更新：** 2026-12-19（已完成 `runtime/modes.py` 全家族与 `standard` 模式思考开关治理：`flash`/`standard` 统一显式关闭思考、仅 `pro`/`ultra` 开启思考，按中转站实测兼容 `deepseek-v4*`/`glm-5*`（`thinking`）与 `qwen3*`（`enable_thinking`），不安全模型保持默认透传；同步完成 `enterprise_office` 客服级延迟优化与前后端开关对齐。）
+> **最后更新：** 2026-12-20（将并发 Sub-Agent 实时推流 `stream_subagent_with_progress`、可展开步骤提取 `extract_subagent_steps` 与证据来源归一化回填 `normalize_evidence_sources` 下沉到公共底座 `runtime/custom_graph_protocol.py`，修复双 ID 分裂跨轮正文错位与前端实时/完成态双层折叠及证据展示，并沉淀 [自定义 StateGraph 开发范式](../apps/runtime-service/docs/standards/custom-stategraph-integration.md) 与 `docs/lessons/runtime-service.md`；本地栈 5 服务保持运行。）
 > **AI 读取规则：** 每次新会话开始前主动读此文件；改动完成后更新对应行。
 > **维护规则（渐进式快照）：**
 > - 「最近改动」只保留最新一条完整描述；新条目写入时将上一条折叠进「本月归并」
@@ -186,6 +186,8 @@ EvalFlow全链路专项在本仓仅追加通知同origin判定、旧评测工作
 2026-10-22 | **工业级可观测性与指标大盘全栈落地与前端方案 B 内嵌**：建立 Langfuse + Prometheus 双轨制架构；彻底重构 Platform API 内存锁计数器，引入标准 prometheus-client 并提供防内存泄漏的路径归一化；在 API (2142) 与 Runtime (8123) 暴露标准 /metrics 接口；生产主机 sshmy1 成功部署 Prometheus (19.59MB) 与 Grafana (50.5MB)，常驻内存总增量仅 70.09MB，双抓取 Targets 100% UP；实装前端方案 B 内嵌大盘（`ObservabilityDashboardPage.vue`，Kiosk 沉浸式无边框、深浅色主题双向联动、全屏与独立窗口跳转、系统探测快速直达），远端 Grafana 容器安全配置 `GF_SECURITY_ALLOW_EMBEDDING=true` 与免密只读已平滑热生效，前端全量 906 项单测及构建 100% 绿灯。
 
 ## 活跃项目
+
+- [企业工作流混合编排助手（`enterprise_workflow_hybrid` · Stage 3 演进样板与能力治理）](projects/20261220-enterprise-workflow-hybrid/README.md)：部分完成（partial — **专题 01–04 已完成（done）**：完成跨三端 Capability-Driven 单一事实源 2B 根治、自包含 Stage 3 混合 DAG + 只读 Sub-Agent（`compliance_approval` + `contract_audit`）、`DomainBackend` 仓储解耦与 `apps/runtime-service/docs/standards/` 方法论升级；**专题 05**：三端确定性回归全绿 [`runtime-service` 54 passed + Stage 2 44 passed、`platform-api` 94 passed/24 subtests、`platform-web` 73 passed/`vue-tsc`/`vite build`、`check_docs.py` 通过] 且已产出 [对照基线](projects/20261220-enterprise-workflow-hybrid/implementation/stage2-vs-stage3-benchmark.md)，剩余 Task 5.3 本地栈真实模型 + 浏览器 5 大剧本联调待启动服务执行）。
 
 - [企业智能办公助手（多 Agent 协同编排样板）](projects/20261219-enterprise-office-assistant/README.md)：部分完成（partial — **专题 01–04 已完成（done）**：已完成跨服务一等公民对齐与知识 MCP 加固、9 节点 `StateGraph` 编排内核、Mock SQLite + 6 份制度套件及全部 8 个垂直域（`hr_admin`/`knowledge`/`meeting`/`project`/`approval`/`email`/`document`/`data`），`runtime-service` 回归 `77 passed`；专题 05 真机/浏览器与 `LightRAG` 外部仓联调待推进）。
 

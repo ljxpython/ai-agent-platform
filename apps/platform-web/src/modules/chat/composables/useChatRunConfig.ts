@@ -4,6 +4,7 @@ import {
   onScopeDispose,
   reactive,
   ref,
+  watch,
   type ComputedRef,
   type Ref,
 } from "vue";
@@ -17,21 +18,18 @@ import type { WorkspaceCapabilities } from "@/types/workspace";
 
 export type ExecutionMode = "flash" | "standard" | "pro" | "ultra";
 
-export const PLAN_MODE_SUPPORTED_GRAPHS: readonly string[] = Object.freeze([
-  "dearflow_agent",
-  "reference_agent",
-  "showcase_demo",
-  "workflow_demo",
+const VALID_EXECUTION_MODES = new Set<string>([
+  "flash",
+  "standard",
+  "pro",
+  "ultra",
 ]);
 
 export function isPlanModeSupported(
-  graphId: string,
+  _graphId: string,
   capabilities?: WorkspaceCapabilities | null,
 ): boolean {
-  if (capabilities && typeof capabilities.plan_mode === "boolean") {
-    return capabilities.plan_mode;
-  }
-  return PLAN_MODE_SUPPORTED_GRAPHS.includes(graphId);
+  return Boolean(capabilities?.plan_mode);
 }
 
 const projectModelBundleCache = new Map<
@@ -83,7 +81,7 @@ export interface UseChatRunConfigOptions {
   recursionLimit: Ref<number>;
   enableExecutionMode?: boolean;
   isModeLocked: ComputedRef<boolean>;
-  capabilities?: Ref<WorkspaceCapabilities | undefined>;
+  capabilities?: Ref<WorkspaceCapabilities | null | undefined>;
   onLocalError?: (msg: string) => void;
 }
 
@@ -100,16 +98,18 @@ export function useChatRunConfig(options: UseChatRunConfigOptions) {
     isPlanModeSupported(options.graphId, options.capabilities?.value),
   );
 
-  const defaultExecutionMode = computed<ExecutionMode>(() =>
-    options.graphId === "enterprise_office_assistant" ? "flash" : "standard",
-  );
+  const defaultExecutionMode = computed<ExecutionMode>(() => {
+    const serverDefault = options.capabilities?.value?.default_execution_mode;
+    if (serverDefault && VALID_EXECUTION_MODES.has(serverDefault)) {
+      return serverDefault as ExecutionMode;
+    }
+    return "standard";
+  });
 
   const showExecutionMode = computed(
     () =>
       options.enableExecutionMode ??
-      ["dear_agent", "dearflow_agent", "enterprise_office_assistant"].includes(
-        options.graphId,
-      ),
+      (options.capabilities?.value?.execution_modes?.length ?? 0) > 0,
   );
 
   const draftRunOptions = reactive<{
@@ -128,6 +128,12 @@ export function useChatRunConfig(options: UseChatRunConfigOptions) {
       (options.context.value.execution_mode as ExecutionMode) ??
       defaultExecutionMode.value,
     planMode: false,
+  });
+
+  watch(defaultExecutionMode, (nextDefault) => {
+    if (!options.context.value.execution_mode) {
+      draftRunOptions.executionMode = nextDefault;
+    }
   });
 
   const currentExecutionMode = computed<ExecutionMode>(

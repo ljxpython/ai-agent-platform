@@ -272,6 +272,7 @@ async def _build_agent(config: RunnableConfig, startup: StartupDiagnostics) -> P
                     requested_mcp,
                     DEAR_TOOLS,
                     target_servers=REQUIRED_MCP_SERVERS,
+                    metadata_cache_ttl=120.0,
                 )
         with startup.phase("factory.model_connection"):
             bundle = await fetch_model_bundle(

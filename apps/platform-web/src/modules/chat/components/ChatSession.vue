@@ -10,7 +10,10 @@ import {
   watch,
 } from "vue";
 import { useBackgroundTasks } from "../composables/useBackgroundTasks";
-import { getWorkspaceCapabilities } from "@/services/threads/workspace.service";
+import {
+  getGraphCapabilities,
+  getWorkspaceCapabilities,
+} from "@/services/threads/workspace.service";
 import type { WorkspaceCapabilities } from "@/types/workspace";
 import {
   coerceMessageLikeToMessage,
@@ -131,6 +134,8 @@ const {
 });
 let submittedDraft: string | undefined;
 let submittedAttachments = new Set<unknown>();
+const capabilities = ref<WorkspaceCapabilities | null>(null);
+let capabilitiesAbortController: AbortController | null = null;
 const session = useChatSession({
   projectId: props.projectId,
   userId: authStore.user?.id,
@@ -141,6 +146,7 @@ const session = useChatSession({
   context,
   canWrite: toRef(props, "canWrite"),
   visible: toRef(props, "visible"),
+  capabilities,
   onThread: (id) => emit("thread", id),
   onRefresh: () => emit("refresh"),
   onReconnect: () => emit("reconnect"),
@@ -166,33 +172,33 @@ const session = useChatSession({
   onStopConfirmed: () => {
     setOptimisticUserMessage(null);
     clearOffloadState();
+    clearSubagentProgress();
     void promptQueue?.refresh();
     backgroundTasks?.clearDiscoveredRuns();
   },
 });
 
-const capabilities = ref<WorkspaceCapabilities | null>(null);
-let capabilitiesAbortController: AbortController | null = null;
-
 watch(
-  [() => props.projectId, () => session.threadId.value || props.threadId],
-  async ([curPid, curTid]) => {
+  [
+    () => props.projectId,
+    () => session.threadId.value || props.threadId,
+    () => props.graphId,
+  ],
+  async ([curPid, curTid, curGraphId]) => {
     if (capabilitiesAbortController) {
       capabilitiesAbortController.abort();
       capabilitiesAbortController = null;
     }
-    if (!curPid || !curTid) {
+    if (!curPid || (!curTid && !curGraphId)) {
       capabilities.value = null;
       return;
     }
     const controller = new AbortController();
     capabilitiesAbortController = controller;
     try {
-      capabilities.value = await getWorkspaceCapabilities(
-        curPid,
-        curTid,
-        controller.signal,
-      );
+      capabilities.value = curTid
+        ? await getWorkspaceCapabilities(curPid, curTid, controller.signal)
+        : await getGraphCapabilities(curPid, curGraphId, controller.signal);
     } catch {
       if (!controller.signal.aborted) {
         capabilities.value = null;
@@ -236,6 +242,8 @@ const {
   clearOffloadState,
   offloadConversation,
   isOffloading,
+  liveSubagentTasks,
+  clearSubagentProgress,
   turnState,
   verifyStop,
   approvePlan,
@@ -513,6 +521,7 @@ const {
   context,
   recursionLimit,
   enableExecutionMode: props.enableExecutionMode,
+  capabilities,
   isModeLocked,
   onLocalError: (msg) => {
     localError.value = msg;
@@ -1637,6 +1646,32 @@ onScopeDispose(() => {
   document.removeEventListener("visibilitychange", visibilityChanged);
 });
 
+function formatLiveStepPayload(value: unknown, pretty = false): string {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return "";
+    if (pretty && (trimmed.startsWith("{") || trimmed.startsWith("["))) {
+      try {
+        return JSON.stringify(JSON.parse(trimmed), null, 2);
+      } catch {
+        return trimmed;
+      }
+    }
+    return trimmed;
+  }
+  if (typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>);
+    if (entries.length === 0) return "";
+    try {
+      return pretty ? JSON.stringify(value, null, 2) : JSON.stringify(value);
+    } catch {
+      return String(value);
+    }
+  }
+  return String(value);
+}
+
 function formatDurationSec(ms: number): string {
   const s = ms / 1_000;
   if (s < 60) return `${Math.round(s * 10) / 10}s`;
@@ -2276,6 +2311,191 @@ defineExpose({
               @submit-edit="submitEditedBranch"
               @view-tasks="handleViewTasks"
             />
+            <details
+              v-if="isMessageRunning && liveSubagentTasks.length > 0"
+              open
+              data-testid="live-subagent-progress"
+              class="group/livepanel rounded-2xl border border-indigo-200/80 bg-indigo-50/40 p-3.5 text-xs shadow-xs dark:border-indigo-800/50 dark:bg-indigo-950/20"
+            >
+              <summary
+                class="flex cursor-pointer list-none items-center justify-between text-indigo-800 dark:text-indigo-200"
+              >
+                <div class="flex items-center gap-2 font-semibold">
+                  <span
+                    class="h-2 w-2 rounded-full bg-indigo-500 animate-pulse"
+                  />
+                  <span
+                    >正在运行只读子智能体 ({{ liveSubagentTasks.length }})</span
+                  >
+                </div>
+                <span
+                  class="text-[11px] text-indigo-600/80 dark:text-indigo-300/80"
+                >
+                  <span class="group-open/livepanel:hidden"
+                    >实时步骤追踪 ▸</span
+                  >
+                  <span class="hidden group-open/livepanel:inline"
+                    >实时步骤追踪 ▾</span
+                  >
+                </span>
+              </summary>
+              <div class="mt-2.5 space-y-2.5">
+                <div
+                  v-for="task in liveSubagentTasks"
+                  :key="task.taskId"
+                  class="space-y-1.5 rounded-xl border border-indigo-100 bg-white/85 p-2.5 dark:border-indigo-900/40 dark:bg-dark-900/80"
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <span
+                        class="rounded bg-indigo-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-indigo-700 dark:bg-indigo-900/60 dark:text-indigo-300"
+                        >{{ task.domain }}</span
+                      >
+                      <span
+                        class="truncate font-mono font-medium text-gray-800 dark:text-gray-100"
+                        >{{ task.toolName }}</span
+                      >
+                    </div>
+                    <span
+                      class="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium"
+                      :class="{
+                        'bg-blue-50 text-blue-600 dark:bg-blue-950/50 dark:text-blue-300':
+                          task.status === 'running',
+                        'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-300':
+                          task.status === 'completed',
+                        'bg-red-50 text-red-600 dark:bg-red-950/50 dark:text-red-300':
+                          task.status === 'error',
+                      }"
+                    >
+                      {{
+                        task.status === "running"
+                          ? "执行中"
+                          : task.status === "completed"
+                            ? `已完成${task.durationMs ? ` (${task.durationMs}ms)` : ""}`
+                            : "异常"
+                      }}
+                    </span>
+                  </div>
+                  <p
+                    v-if="task.summary"
+                    class="text-[11px] leading-relaxed text-gray-600 dark:text-dark-300"
+                  >
+                    {{ task.summary }}
+                  </p>
+                  <div
+                    v-if="task.steps.length"
+                    class="space-y-1.5 border-t border-gray-100 pt-1.5 dark:border-dark-800"
+                  >
+                    <details
+                      v-for="step in task.steps"
+                      :key="`${task.taskId}:${step.callId || step.index}:${step.tool}`"
+                      class="group/livestep rounded-lg border border-gray-100 bg-gray-50/70 px-2.5 py-1.5 font-mono text-[11px] dark:border-dark-800 dark:bg-dark-950/50"
+                    >
+                      <summary
+                        class="flex cursor-pointer list-none items-start justify-between gap-2"
+                      >
+                        <div class="min-w-0 flex-1 space-y-0.5">
+                          <div class="flex items-center gap-1.5">
+                            <span
+                              class="text-[10px] text-gray-400 dark:text-dark-400"
+                              >#{{ step.index }}</span
+                            >
+                            <span
+                              class="truncate font-medium text-gray-700 dark:text-dark-200"
+                              >{{ step.tool }}</span
+                            >
+                          </div>
+                          <p
+                            v-if="
+                              step.summary || formatLiveStepPayload(step.args)
+                            "
+                            class="truncate text-[10px] text-gray-500 dark:text-dark-400 group-open/livestep:hidden"
+                          >
+                            {{
+                              step.summary || formatLiveStepPayload(step.args)
+                            }}
+                          </p>
+                        </div>
+                        <div class="flex shrink-0 items-center gap-1.5">
+                          <span
+                            class="text-[10px]"
+                            :class="{
+                              'text-blue-600 dark:text-blue-400':
+                                step.status === 'running',
+                              'text-emerald-600 dark:text-emerald-400':
+                                step.status === 'ok',
+                              'text-red-600 dark:text-red-400':
+                                step.status === 'error',
+                            }"
+                          >
+                            {{
+                              step.status === "running"
+                                ? "运行中..."
+                                : step.status === "ok"
+                                  ? "已返回"
+                                  : "失败"
+                            }}
+                          </span>
+                          <span
+                            class="text-[10px] text-indigo-500/80 dark:text-indigo-300/80"
+                          >
+                            <span class="group-open/livestep:hidden"
+                              >详情 ▸</span
+                            >
+                            <span class="hidden group-open/livestep:inline"
+                              >收起 ▾</span
+                            >
+                          </span>
+                        </div>
+                      </summary>
+                      <div
+                        class="mt-2 space-y-1.5 border-t border-gray-200/70 pt-1.5 dark:border-dark-800"
+                      >
+                        <div
+                          v-if="formatLiveStepPayload(step.args, true)"
+                          class="space-y-0.5"
+                        >
+                          <p
+                            class="font-sans text-[10px] font-medium text-gray-500 dark:text-dark-400"
+                          >
+                            调用参数
+                          </p>
+                          <pre
+                            class="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded bg-white/90 p-1.5 text-[10px] leading-relaxed text-gray-700 select-text dark:bg-dark-900/80 dark:text-dark-200"
+                            >{{ formatLiveStepPayload(step.args, true) }}</pre
+                          >
+                        </div>
+                        <div
+                          v-if="formatLiveStepPayload(step.summary, true)"
+                          class="space-y-0.5"
+                        >
+                          <p
+                            class="font-sans text-[10px] font-medium text-gray-500 dark:text-dark-400"
+                          >
+                            返回内容
+                          </p>
+                          <pre
+                            class="max-h-52 overflow-auto whitespace-pre-wrap break-all rounded bg-white/90 p-1.5 text-[10px] leading-relaxed text-gray-700 select-text dark:bg-dark-900/80 dark:text-dark-200"
+                            >{{
+                              formatLiveStepPayload(step.summary, true)
+                            }}</pre
+                          >
+                        </div>
+                        <p
+                          v-if="
+                            !formatLiveStepPayload(step.args) &&
+                            !formatLiveStepPayload(step.summary)
+                          "
+                          class="font-sans text-[10px] text-gray-400"
+                        >
+                          等待工具返回...
+                        </p>
+                      </div>
+                    </details>
+                  </div>
+                </div>
+              </div>
+            </details>
             <div
               v-if="planReview"
               data-testid="plan-review-container"
