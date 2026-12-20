@@ -418,6 +418,11 @@ async def invoke_structured_with_repair(
         except Exception as exc:
             if not (used_json and _is_response_format_unsupported(exc)):
                 raise
+            logger.warning(
+                "Structured JSON response_format unsupported for %s; falling back: %s",
+                schema.__name__,
+                str(exc)[:200],
+            )
             active_model = model
             used_json = False
             try:
@@ -436,6 +441,14 @@ async def invoke_structured_with_repair(
             )
 
             last_errors = format_validation_errors(exc)
+            logger.warning(
+                "Structured output validation failed for %s (attempt=%d/%d): errors=%s raw_head=%r",
+                schema.__name__,
+                attempt + 1,
+                max_repairs + 1,
+                json.dumps(last_errors, ensure_ascii=False)[:400],
+                raw_text[:240],
+            )
             if attempt >= max_repairs:
                 raise ValueError(
                     f"Structured output validation failed for {schema.__name__}: {last_errors}"
