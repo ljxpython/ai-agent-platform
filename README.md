@@ -21,6 +21,7 @@
 </p>
 
 <p align="center">
+  <a href="https://ljxpython.github.io/ai-agent-platform-docs/" target="_blank">🌐 架构官网与文档站</a> ·
   <a href="#system-overview">系统总览</a> ·
   <a href="#demo-video">🎬 演示视频</a> ·
   <a href="#architecture-diagrams">架构与链路图解</a> ·
@@ -68,7 +69,7 @@
 
 ### 1. 系统架构全景图
 
-> 🔗 **交互式网页体验：** [👉 打开全屏交互式架构图 (HTML)](docs/diagrams/arch-system-overview.html)（基于 Archify 生成，支持节点语义聚焦、视口缩放、深浅主题切换与全要素搜索）
+> 🔗 **交互式网页体验：** [👉 打开全屏交互式架构图 (HTML)](https://ljxpython.github.io/ai-agent-platform-docs/diagrams/arch-system-overview.html)（基于 Archify 生成，支持节点语义聚焦、视口缩放、深浅主题切换与全要素搜索）
 
 ![系统架构全景图](docs/assets/arch-system-overview.png)
 
@@ -83,7 +84,7 @@
 
 ### 2. Agent 执行请求链路时序
 
-> 🔗 **交互式网页体验：** [👉 打开全屏交互式时序图 (HTML)](docs/diagrams/seq-agent-run.html)（支持三阶段分段探索与完整链路追踪）
+> 🔗 **交互式网页体验：** [👉 打开全屏交互式时序图 (HTML)](https://ljxpython.github.io/ai-agent-platform-docs/diagrams/seq-agent-run.html)（支持三阶段分段探索与完整链路追踪）
 
 ![Agent 执行请求链路时序图](docs/assets/seq-agent-run.png)
 
@@ -95,7 +96,7 @@
 
 ### 3. 二次开发扩展点全景
 
-> 🔗 **交互式网页体验：** [👉 打开全屏交互式扩展点图 (HTML)](docs/diagrams/arch-extension-points.html)（清晰划定二开边界）
+> 🔗 **交互式网页体验：** [👉 打开全屏交互式扩展点图 (HTML)](https://ljxpython.github.io/ai-agent-platform-docs/diagrams/arch-extension-points.html)（清晰划定二开边界）
 
 ![二次开发扩展点全景图](docs/assets/arch-extension-points.png)
 
@@ -106,7 +107,7 @@
 
 ### 4. 高可用高并发 K8s 演进架构
 
-> 🔗 **交互式网页体验：** [👉 打开全屏交互式高并发架构图 (HTML)](docs/diagrams/arch-high-concurrency-k8s.html)（支持 4 层演进视图聚焦：K8s 扩缩容、限流熔断、监控告警、灰度回滚）
+> 🔗 **交互式网页体验：** [👉 打开全屏交互式高并发架构图 (HTML)](https://ljxpython.github.io/ai-agent-platform-docs/diagrams/arch-high-concurrency-k8s.html)（支持 4 层演进视图聚焦：K8s 扩缩容、限流熔断、监控告警、灰度回滚）
 
 ![高可用高并发 K8s 演进架构图](docs/assets/arch-high-concurrency-k8s.png)
 
@@ -188,7 +189,7 @@
   - **8 域并发 + 知识库校验 + HITL 审批**：覆盖会议、邮件、文档、审批、数据、项目、HR/行政、知识 8 个域；涉及制度红线必须查 LightRAG 知识库，无证据直接拦截（`kb_blocked`）；写操作暂存 `pending_writes`，经人工 `interrupt()` 批准后按幂等键落库。
   - **工作记忆注入**：实体记忆与 16 轮滚动摘要通过 `inject_turn_context` 临时注入，保持系统提示词不变以命中 KV Cache。
 
-> 🔗 **交互式网页体验：** [👉 打开企业智能办公助手架构图 (HTML)](docs/diagrams/arch-enterprise-office.html)
+> 🔗 **交互式网页体验：** [👉 打开企业智能办公助手架构图 (HTML)](https://ljxpython.github.io/ai-agent-platform-docs/diagrams/arch-enterprise-office.html)
 
 ![企业智能办公助手多 Agent 协同架构](docs/assets/arch-enterprise-office.png)
 

@@ -21,6 +21,7 @@
 </p>
 
 <p align="center">
+  <a href="https://ljxpython.github.io/ai-agent-platform-docs/" target="_blank">🌐 Docs & Architecture Portal</a> ·
   <a href="#system-overview">System Overview</a> ·
   <a href="#demo-video">🎬 Demo Video</a> ·
   <a href="#architecture-diagrams">Architecture Diagrams</a> ·
@@ -92,7 +93,7 @@ This 03:26 walkthrough shows long-horizon task execution (DeepEval architecture 
 
 ### 1. System Architecture Overview
 
-> 🔗 **Interactive View:** [👉 Open Fullscreen Architecture Diagram (HTML)](docs/diagrams/arch-system-overview.html)
+> 🔗 **Interactive View:** [👉 Open Fullscreen Architecture Diagram (HTML)](https://ljxpython.github.io/ai-agent-platform-docs/diagrams/arch-system-overview.html)
 
 ![System Architecture Overview](docs/assets/arch-system-overview.png)
 
@@ -100,7 +101,7 @@ This 03:26 walkthrough shows long-horizon task execution (DeepEval architecture 
 
 ### 2. Agent Execution Sequence
 
-> 🔗 **Interactive View:** [👉 Open Fullscreen Sequence Diagram (HTML)](docs/diagrams/seq-agent-run.html)
+> 🔗 **Interactive View:** [👉 Open Fullscreen Sequence Diagram (HTML)](https://ljxpython.github.io/ai-agent-platform-docs/diagrams/seq-agent-run.html)
 
 ![Agent Execution Sequence Diagram](docs/assets/seq-agent-run.png)
 
@@ -108,7 +109,7 @@ This 03:26 walkthrough shows long-horizon task execution (DeepEval architecture 
 
 ### 3. Secondary Development Extension Points
 
-> 🔗 **Interactive View:** [👉 Open Fullscreen Extension Points Diagram (HTML)](docs/diagrams/arch-extension-points.html)
+> 🔗 **Interactive View:** [👉 Open Fullscreen Extension Points Diagram (HTML)](https://ljxpython.github.io/ai-agent-platform-docs/diagrams/arch-extension-points.html)
 
 ![Secondary Development Extension Points](docs/assets/arch-extension-points.png)
 
@@ -116,7 +117,7 @@ This 03:26 walkthrough shows long-horizon task execution (DeepEval architecture 
 
 ### 4. High-Availability K8s Architecture
 
-> 🔗 **Interactive View:** [👉 Open Fullscreen K8s Architecture Diagram (HTML)](docs/diagrams/arch-high-concurrency-k8s.html)
+> 🔗 **Interactive View:** [👉 Open Fullscreen K8s Architecture Diagram (HTML)](https://ljxpython.github.io/ai-agent-platform-docs/diagrams/arch-high-concurrency-k8s.html)
 
 ![High-Availability K8s Architecture](docs/assets/arch-high-concurrency-k8s.png)
 
@@ -186,7 +187,7 @@ Long-running tasks, code analysis, and deep research often fail from context ove
   - **L0 / L1 / L2 Hybrid Routing**: L0 rules and local vectors short-circuit simple queries; L1 triage and L2 DAG planning stay on `Flash` (no thinking + `json_object`); thinking mode only turns on for final user responses when configured.
   - **8 Domains + Knowledge Check + HITL**: Covers meetings, email, docs, approvals, data, projects, HR/admin, and knowledge. Policy tasks require LightRAG evidence (`kb_blocked` if missing); writes pause at `interrupt()` and commit with an `idempotency_key`.
 
-> 🔗 **Interactive View:** [👉 Open Enterprise Office Architecture Diagram (HTML)](docs/diagrams/arch-enterprise-office.html)
+> 🔗 **Interactive View:** [👉 Open Enterprise Office Architecture Diagram (HTML)](https://ljxpython.github.io/ai-agent-platform-docs/diagrams/arch-enterprise-office.html)
 
 ![Enterprise Office Multi-Agent Architecture](docs/assets/arch-enterprise-office.png)
 
