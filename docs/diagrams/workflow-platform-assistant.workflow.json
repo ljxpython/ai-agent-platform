@@ -1,0 +1,95 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Platform Assistant 排障与答疑业务工作流",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "triage-flow",
+        "label": "智能排障主链路",
+        "focus": ["user_ask", "ctx_inject", "llm_reason", "tool_dispatch", "read_tools", "cite_reply"],
+        "note": "从前端唤起带入错误胶囊，经动态目录与记忆前注后调度只读排障工具，最终附带证据引用返回。"
+      },
+      {
+        "id": "approval-gate",
+        "label": "写操作人工审批门禁",
+        "focus": ["tool_dispatch", "write_gate", "denied_path", "read_tools"],
+        "note": "一旦涉及写操作工具，必须经 HITL 暂停确认执行或不执行，避免未授权修改业务数据。"
+      },
+      {
+        "id": "evidence-loop",
+        "label": "内部安全读与证据回溯",
+        "focus": ["read_tools", "internal_data", "cite_reply"],
+        "note": "所有只读工具均回调平台内部读网关取数脱敏，回复中的证据 UUID 自动回写记录。"
+      }
+    ]
+  },
+  "lanes": [
+    { "id": "ui", "label": "前端全局抽屉" },
+    { "id": "agent", "label": "助手推理引擎" },
+    { "id": "tools", "label": "排障工具与数据读" },
+    { "id": "gate", "label": "审批与安全门禁", "variant": "exception" }
+  ],
+  "phases": [
+    { "id": "intake", "label": "唤起与上下文准备", "fromCol": 0, "toCol": 1 },
+    { "id": "reasoning", "label": "推理与工具调度", "fromCol": 2, "toCol": 3, "variant": "emphasis" },
+    { "id": "delivery", "label": "取数验证与引用返回", "fromCol": 4, "toCol": 5, "variant": "dashed" }
+  ],
+  "groups": [
+    { "id": "agent_core", "label": "单 Loop 推理核心", "lane": "agent", "fromCol": 1, "toCol": 2, "variant": "emphasis" },
+    { "id": "hitl_zone", "label": "写操作人工门禁", "lane": "gate", "fromCol": 3, "toCol": 4, "variant": "security" },
+    { "id": "read_zone", "label": "受控只读工具执行", "lane": "tools", "fromCol": 3, "toCol": 5, "variant": "dashed" }
+  ],
+  "mainPath": ["user_ask", "ctx_inject", "llm_reason", "tool_dispatch", "read_tools", "internal_data", "cite_reply"],
+  "nodes": [
+    { "id": "user_ask", "lane": "ui", "col": 0, "type": "external", "label": "发起排障或提问", "sublabel": "错误胶囊 / 对话输入", "width": 146 },
+    { "id": "ctx_inject", "lane": "agent", "col": 1, "type": "backend", "label": "上下文与记忆前注", "sublabel": "刷新指南目录 + 提取线索", "tag": "保住 KV Cache", "width": 152 },
+    { "id": "llm_reason", "lane": "agent", "col": 2, "type": "backend", "label": "大模型推理决策", "sublabel": "规划查询或直接作答", "width": 146 },
+    { "id": "tool_dispatch", "lane": "agent", "col": 3, "type": "messagebus", "label": "工具类型分流", "sublabel": "只读查询 vs 写操作", "width": 146 },
+    { "id": "write_gate", "lane": "gate", "col": 3, "type": "security", "label": "人工审批卡点", "sublabel": "仅选执行 / 不执行", "tag": "HITL 中断", "width": 146 },
+    { "id": "denied_path", "lane": "gate", "col": 4, "type": "security", "label": "拒绝执行回流", "sublabel": "返回拒批提示给模型", "width": 146 },
+    { "id": "read_tools", "lane": "tools", "col": 4, "type": "backend", "label": "受管工具执行", "sublabel": "SQL / 聚合排障 / 日志 / 指南", "width": 156 },
+    { "id": "internal_data", "lane": "tools", "col": 5, "type": "database", "label": "安全读与脱敏", "sublabel": "PG / Trace / Loki / 文档", "width": 150 },
+    { "id": "cite_reply", "lane": "ui", "col": 5, "type": "frontend", "label": "附证据引用作答", "sublabel": "提取证据 UUID + 折叠推理", "width": 150 }
+  ],
+  "edges": [
+    { "id": "ask-to-ctx", "from": "user_ask", "to": "ctx_inject", "label": "携带上下文", "variant": "emphasis" },
+    { "id": "ctx-to-llm", "from": "ctx_inject", "to": "llm_reason", "variant": "emphasis" },
+    { "id": "llm-to-dispatch", "from": "llm_reason", "to": "tool_dispatch", "label": "调用工具", "variant": "emphasis" },
+    { "id": "dispatch-read", "from": "tool_dispatch", "to": "read_tools", "label": "只读查询", "variant": "emphasis" },
+    { "id": "dispatch-write", "from": "tool_dispatch", "to": "write_gate", "label": "写操作", "variant": "security" },
+    { "id": "write-approved", "from": "write_gate", "to": "read_tools", "label": "批准执行", "variant": "emphasis" },
+    { "id": "write-rejected", "from": "write_gate", "to": "denied_path", "label": "不执行", "variant": "security", "role": "error" },
+    { "id": "tools-to-data", "from": "read_tools", "to": "internal_data", "label": "脱敏取数", "variant": "default" },
+    { "id": "data-to-reply", "from": "internal_data", "to": "cite_reply", "label": "回写引用", "variant": "emphasis", "role": "return" },
+    { "id": "data-back-ctx", "from": "internal_data", "to": "llm_reason", "label": "多轮追查", "variant": "dashed", "role": "branch", "fromSide": "top", "toSide": "top" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "上下文与缓存设计",
+      "items": [
+        "系统提示词保持静态，权限与目录每轮前注",
+        "无磁盘沙箱，滚动摘要与工作记忆保留在状态内"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "安全与审批边界",
+      "items": [
+        "写操作强制触发 HITL 暂停，仅允许执行或不执行",
+        "所有查询经内部读网关实时验权并做 PII 脱敏"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "排障闭环输出",
+      "items": [
+        "支持单次聚合排障、只读 SQL 与指南正文检索",
+        "回复末尾自动提取证据 UUID 并记录引用来源"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,216 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "评测双专家与并发执行引擎（Eval Copilot + Eval Runner）系统架构",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "authoring-arch",
+        "label": "AI 出题专家架构",
+        "focus": ["eval-ui", "eval-api", "eval-copilot", "eval-db"],
+        "note": "评测中心前端通过控制面触发 eval_copilot，支持从需求或线上会话提取 Case v3 并经校验入库。"
+      },
+      {
+        "id": "runner-arch",
+        "label": "并发打擂与裁判架构",
+        "focus": ["eval-ui", "eval-api", "eval-runner", "target-agents", "eval-db"],
+        "note": "eval-runner 受控并发调用多个被测 Agent，采集 TTFT 与白盒轨迹并完成规则和防偏见模型裁判。"
+      },
+      {
+        "id": "diagnosis-arch",
+        "label": "AI 诊断与子智能体架构",
+        "focus": ["eval-ui", "eval-api", "eval-diagnosis", "case-auditor", "trace-store"],
+        "note": "eval_diagnosis 拉取合成诊断包与 Trace 瀑布，必要时派发 case_auditor 子智能体并行深挖。"
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "eval-ui",
+      "type": "frontend",
+      "label": "评测中心工作台",
+      "sublabel": "题库 · 考题 · 打擂大厅",
+      "tag": "专家抽屉 / PK 对比",
+      "pos": [40, 205],
+      "size": [168, 68]
+    },
+    {
+      "id": "eval-api",
+      "type": "backend",
+      "label": "评测控制面接口",
+      "sublabel": "题库版本 · 诊断包 · 日志",
+      "pos": [320, 205],
+      "size": [168, 68]
+    },
+    {
+      "id": "eval-db",
+      "type": "database",
+      "label": "评测资产与日志库",
+      "sublabel": "Case v3 / Runs / Few-shot",
+      "pos": [320, 375],
+      "size": [168, 64]
+    },
+    {
+      "id": "eval-copilot",
+      "type": "backend",
+      "label": "AI 出题专家",
+      "sublabel": "eval_copilot · 校验工具",
+      "tag": "会话转 Case",
+      "pos": [610, 50],
+      "size": [172, 68]
+    },
+    {
+      "id": "eval-runner",
+      "type": "backend",
+      "label": "并发评测执行器",
+      "sublabel": "eval-runner · Cron 巡检",
+      "tag": "L1 规则 + Position Swap",
+      "pos": [610, 205],
+      "size": [172, 68]
+    },
+    {
+      "id": "eval-diagnosis",
+      "type": "backend",
+      "label": "AI 诊断专家",
+      "sublabel": "eval_diagnosis · 清洗引擎",
+      "tag": "PK 退化归因",
+      "pos": [610, 375],
+      "size": [172, 68]
+    },
+    {
+      "id": "target-agents",
+      "type": "cloud",
+      "label": "被测 Agent 矩阵",
+      "sublabel": "DearFlow / Showcase 等",
+      "pos": [915, 205],
+      "size": [168, 68]
+    },
+    {
+      "id": "case-auditor",
+      "type": "messagebus",
+      "label": "单题侦探子智能体",
+      "sublabel": "case_auditor · 并行深挖",
+      "pos": [610, 515],
+      "size": [172, 64]
+    },
+    {
+      "id": "trace-store",
+      "type": "database",
+      "label": "Trace 与日志证据",
+      "sublabel": "MLflow / Loki / 白盒轨迹",
+      "pos": [915, 375],
+      "size": [168, 64]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "评测控制面与工作台",
+      "wraps": ["eval-ui", "eval-api", "eval-db"]
+    },
+    {
+      "kind": "security-group",
+      "label": "评测专家与执行集群",
+      "wraps": ["eval-copilot", "eval-runner", "eval-diagnosis", "case-auditor"]
+    }
+  ],
+  "connections": [
+    {
+      "id": "ui-to-api",
+      "from": "eval-ui",
+      "to": "eval-api",
+      "label": "出题 / 开考 / 诊断",
+      "variant": "emphasis"
+    },
+    {
+      "id": "api-to-db",
+      "from": "eval-api",
+      "to": "eval-db",
+      "label": "题库与打擂结果",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "labelDy": 48
+    },
+    {
+      "id": "api-to-copilot",
+      "from": "eval-api",
+      "to": "eval-copilot",
+      "label": "需求 / 会话快照",
+      "fromSide": "top",
+      "toSide": "left"
+    },
+    {
+      "id": "api-to-runner",
+      "from": "eval-api",
+      "to": "eval-runner",
+      "label": "下发并发任务",
+      "variant": "emphasis"
+    },
+    {
+      "id": "api-to-diagnosis",
+      "from": "eval-api",
+      "to": "eval-diagnosis",
+      "label": "下发诊断包",
+      "fromSide": "bottom",
+      "toSide": "left"
+    },
+    {
+      "id": "runner-to-agents",
+      "from": "eval-runner",
+      "to": "target-agents",
+      "label": "多图并发探测",
+      "variant": "emphasis"
+    },
+    {
+      "id": "diagnosis-to-auditor",
+      "from": "eval-diagnosis",
+      "to": "case-auditor",
+      "label": "派发并行审计",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "labelDy": 36
+    },
+    {
+      "id": "runner-to-trace",
+      "from": "eval-runner",
+      "to": "trace-store",
+      "label": "写入轨迹取证",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "diagnosis-to-trace",
+      "from": "eval-diagnosis",
+      "to": "trace-store",
+      "label": "拉取 Trace / 日志"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "AI 出题专家",
+      "items": [
+        "需求与线上会话脱敏提炼 Case v3",
+        "validate_case_draft 防呆与审批"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "并发执行引擎",
+      "items": [
+        "1~5 并发打擂，采集 TTFT 与轨迹",
+        "L1 规则、Position Swap 与 Cron"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "AI 诊断专家",
+      "items": [
+        "清洗日志与耗时瀑布，识别循环段",
+        "派发 case_auditor 并行归因"
+      ]
+    }
+  ]
+}

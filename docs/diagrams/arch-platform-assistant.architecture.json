@@ -1,0 +1,254 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Platform Assistant（平台内置助手）三端协同与安全读架构",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "main-flow",
+        "label": "前端唤起与受控代理",
+        "focus": ["drawer", "assistant-api", "assistant-agent", "llm"],
+        "note": "从全局抽屉带入错误胶囊发起对话，经 Control Plane 签发短时委托交由单 create_agent 推理。"
+      },
+      {
+        "id": "hmac-read",
+        "label": "HMAC 内部读与 ACL 验权",
+        "focus": ["assistant-agent", "tools", "internal-read", "platform-db", "graphharbor"],
+        "note": "无磁盘沙箱；每次工具读请求均通过 HMAC-SHA256 回调 internal/read 实时反查租户/项目 ACL。"
+      },
+      {
+        "id": "observability",
+        "label": "全链路排障与指南检索",
+        "focus": ["tools", "internal-read", "mlflow", "loki", "docs-web"],
+        "note": "聚合 Thread Run、MLflow 诊断事件、Loki 日志流与操作指南正文，辅助一站式排障。"
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "drawer",
+      "type": "frontend",
+      "label": "Assistant Drawer",
+      "sublabel": "Vue 3 · 580~960px",
+      "tag": "Context Pill / HITL",
+      "pos": [40, 225],
+      "size": [156, 68]
+    },
+    {
+      "id": "assistant-api",
+      "type": "backend",
+      "label": "Assistant Gateway",
+      "sublabel": "FastAPI /platform-assistant",
+      "tag": "User JWT -> 60s JWT",
+      "pos": [325, 225],
+      "size": [172, 68]
+    },
+    {
+      "id": "internal-read",
+      "type": "security",
+      "label": "Internal Read Gate",
+      "sublabel": "POST /internal/read",
+      "tag": "HMAC-SHA256 + ACL",
+      "pos": [635, 385],
+      "size": [172, 68]
+    },
+    {
+      "id": "assistant-agent",
+      "type": "backend",
+      "label": "Platform Assistant",
+      "sublabel": "create_agent · 无沙箱",
+      "tag": "KV 前缀 / 软预算",
+      "pos": [635, 225],
+      "size": [172, 68]
+    },
+    {
+      "id": "llm",
+      "type": "external",
+      "label": "LLM Providers",
+      "sublabel": "Flash / Pro · Reasoning",
+      "pos": [635, 50],
+      "size": [172, 64]
+    },
+    {
+      "id": "tools",
+      "type": "backend",
+      "label": "Managed Toolset",
+      "sublabel": "SQL / Incident / Logs / Docs",
+      "tag": "HITL 审批拦截",
+      "pos": [945, 225],
+      "size": [172, 68]
+    },
+    {
+      "id": "platform-db",
+      "type": "database",
+      "label": "Platform DB",
+      "sublabel": "PostgreSQL 只读视图",
+      "pos": [325, 385],
+      "size": [172, 64]
+    },
+    {
+      "id": "graphharbor",
+      "type": "database",
+      "label": "GraphHarbor",
+      "sublabel": "Thread Runs / Checkpoints",
+      "pos": [325, 525],
+      "size": [172, 64]
+    },
+    {
+      "id": "mlflow",
+      "type": "cloud",
+      "label": "MLflow / Langfuse",
+      "sublabel": "Traces & 诊断事件",
+      "pos": [635, 525],
+      "size": [172, 64]
+    },
+    {
+      "id": "loki",
+      "type": "cloud",
+      "label": "Grafana Loki",
+      "sublabel": "微服务结构化日志",
+      "pos": [945, 525],
+      "size": [172, 64]
+    },
+    {
+      "id": "docs-web",
+      "type": "external",
+      "label": "Docs & Web Search",
+      "sublabel": "使用指南 / Tavily",
+      "pos": [945, 385],
+      "size": [172, 64]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Control Plane (apps/platform-api)",
+      "wraps": ["assistant-api", "internal-read", "platform-db"]
+    },
+    {
+      "kind": "security-group",
+      "label": "Execution Plane (runtime-service · Zero Sandbox)",
+      "wraps": ["assistant-agent", "tools"]
+    }
+  ],
+  "connections": [
+    {
+      "id": "ui-to-api",
+      "from": "drawer",
+      "to": "assistant-api",
+      "label": "SSE / Context Pill",
+      "variant": "emphasis"
+    },
+    {
+      "id": "api-to-agent",
+      "from": "assistant-api",
+      "to": "assistant-agent",
+      "label": "60s Delegation JWT"
+    },
+    {
+      "id": "agent-to-llm",
+      "from": "assistant-agent",
+      "to": "llm",
+      "label": "推理与工具调用",
+      "fromSide": "top",
+      "toSide": "bottom",
+      "labelDy": -20
+    },
+    {
+      "id": "agent-to-tools",
+      "from": "assistant-agent",
+      "to": "tools",
+      "label": "受管工具调度"
+    },
+    {
+      "id": "tools-to-internal",
+      "from": "tools",
+      "to": "internal-read",
+      "label": "HMAC-SHA256",
+      "variant": "security",
+      "fromSide": "bottom",
+      "toSide": "right"
+    },
+    {
+      "id": "agent-to-internal",
+      "from": "assistant-agent",
+      "to": "internal-read",
+      "label": "每轮目录鉴权",
+      "variant": "security",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "labelDy": 36
+    },
+    {
+      "id": "internal-to-db",
+      "from": "internal-read",
+      "to": "platform-db",
+      "label": "只读 SQL / 脱敏",
+      "fromSide": "left",
+      "toSide": "right",
+      "labelDy": -36
+    },
+    {
+      "id": "internal-to-gh",
+      "from": "internal-read",
+      "to": "graphharbor",
+      "label": "Thread Runs",
+      "fromSide": "bottom",
+      "toSide": "right"
+    },
+    {
+      "id": "internal-to-mlflow",
+      "from": "internal-read",
+      "to": "mlflow",
+      "label": "Trace 诊断",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "labelDy": 68
+    },
+    {
+      "id": "internal-to-loki",
+      "from": "internal-read",
+      "to": "loki",
+      "label": "日志穿透",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "tools-to-docs",
+      "from": "tools",
+      "to": "docs-web",
+      "label": "指南 / 公网检索",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "labelDy": 54
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "交互与推理",
+      "items": [
+        "全局抽屉（580~960px）支持错误胶囊注入与推理折叠",
+        "WorkingMemory 与目录按轮次前注，保住 KV Cache"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "安全与边界",
+      "items": [
+        "无沙箱设计，内部查询经 /internal/read HMAC 验签反查 ACL",
+        "敏感工具经 HITL 审批拦截，输出经 PII 白名单脱敏"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "排障工具箱",
+      "items": [
+        "inspect_run_incident 聚合 Thread Run、MLflow 与 Loki 日志",
+        "受管只读 SQL 查询、操作指南检索与受控公网搜索"
+      ]
+    }
+  ]
+}

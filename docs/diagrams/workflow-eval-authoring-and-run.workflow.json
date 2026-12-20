@@ -1,0 +1,96 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Agent 需求转化可执行评测集与运行闭环",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "authoring-flow",
+        "label": "需求转可执行评测集",
+        "focus": ["user_req", "session_snap", "draft_cases", "validate_draft", "human_approval", "eval_suite"],
+        "note": "从自然语言需求或线上会话出发，经 AI 出题、防呆校验与人工确认，生成可执行的 Case v3 评测集。"
+      },
+      {
+        "id": "validation-gate",
+        "label": "校验拦截与打回修订",
+        "focus": ["draft_cases", "validate_draft", "revise_draft", "human_approval"],
+        "note": "validate_case_draft 拦截空断言、正则或语义互斥后打回自动修正，再交由人工审阅入库。"
+      },
+      {
+        "id": "run-and-flywheel",
+        "label": "并发打擂与诊断沉淀",
+        "focus": ["eval_suite", "eval_runner", "judge", "pk_report"],
+        "note": "多图并发打擂采集白盒取证，经规则与防偏见裁判打分后输出 PK 诊断并沉淀 Few-shot 标尺。"
+      }
+    ]
+  },
+  "lanes": [
+    { "id": "ui", "label": "用户与评测工作台" },
+    { "id": "copilot", "label": "AI 出题与诊断专家" },
+    { "id": "gate", "label": "防呆校验与审批门禁", "variant": "exception" },
+    { "id": "runner", "label": "评测执行与裁判引擎" }
+  ],
+  "phases": [
+    { "id": "intake", "label": "需求输入与拆解", "fromCol": 0, "toCol": 1 },
+    { "id": "authoring", "label": "出题、校验与入库", "fromCol": 2, "toCol": 3, "variant": "emphasis" },
+    { "id": "execution", "label": "并发运行与裁判复盘", "fromCol": 4, "toCol": 5, "variant": "dashed" }
+  ],
+  "groups": [
+    { "id": "copilot_loop", "label": "AI 出题与自愈", "lane": "copilot", "fromCol": 1, "toCol": 3, "variant": "emphasis" },
+    { "id": "quality_gate", "label": "入库质量门禁", "lane": "gate", "fromCol": 2, "toCol": 3, "variant": "security" },
+    { "id": "runner_stage", "label": "打擂执行与裁判", "lane": "runner", "fromCol": 4, "toCol": 5, "variant": "dashed" }
+  ],
+  "mainPath": ["user_req", "session_snap", "draft_cases", "validate_draft", "human_approval", "eval_suite", "eval_runner", "judge", "pk_report"],
+  "nodes": [
+    { "id": "user_req", "lane": "ui", "col": 0, "type": "external", "label": "提出评测需求", "sublabel": "自然语言 / 选线上会话", "width": 146 },
+    { "id": "session_snap", "lane": "copilot", "col": 1, "type": "backend", "label": "需求与会话拆解", "sublabel": "提炼测试意图与夹具", "width": 146 },
+    { "id": "draft_cases", "lane": "copilot", "col": 2, "type": "backend", "label": "生成 Case v3 草稿", "sublabel": "单轮 / 反事实 / 多轮仿真", "tag": "eval_copilot", "width": 152 },
+    { "id": "validate_draft", "lane": "gate", "col": 2, "type": "security", "label": "防呆校验", "sublabel": "断言非空 / 语义互斥检查", "width": 152 },
+    { "id": "revise_draft", "lane": "copilot", "col": 3, "type": "messagebus", "label": "打回自动修订", "sublabel": "补全断言与修复夹具", "width": 146 },
+    { "id": "human_approval", "lane": "gate", "col": 3, "type": "security", "label": "人工审阅入库", "sublabel": "预览差异并审批确认", "tag": "HITL 门禁", "width": 146 },
+    { "id": "eval_suite", "lane": "ui", "col": 4, "type": "frontend", "label": "可执行评测集", "sublabel": "题库版本化与指标绑定", "width": 146 },
+    { "id": "eval_runner", "lane": "runner", "col": 4, "type": "backend", "label": "并发打擂执行", "sublabel": "多图 1~5 并发 + 白盒取证", "tag": "eval-runner", "width": 152 },
+    { "id": "judge", "lane": "runner", "col": 5, "type": "cloud", "label": "规则与模型裁判", "sublabel": "L1 断言 + Position Swap", "width": 152 },
+    { "id": "pk_report", "lane": "ui", "col": 5, "type": "frontend", "label": "PK 对比与诊断", "sublabel": "退化归因 / 沉淀标尺", "width": 146 }
+  ],
+  "edges": [
+    { "id": "req-to-snap", "from": "user_req", "to": "session_snap", "label": "异步投递", "variant": "emphasis" },
+    { "id": "snap-to-draft", "from": "session_snap", "to": "draft_cases", "variant": "emphasis" },
+    { "id": "draft-to-validate", "from": "draft_cases", "to": "validate_draft", "label": "草稿校验", "variant": "security" },
+    { "id": "validate-fail", "from": "validate_draft", "to": "revise_draft", "label": "未通过", "variant": "security", "role": "error" },
+    { "id": "revise-back", "from": "revise_draft", "to": "draft_cases", "label": "重新生成", "variant": "dashed", "role": "branch" },
+    { "id": "validate-pass", "from": "validate_draft", "to": "human_approval", "label": "校验通过", "variant": "emphasis" },
+    { "id": "approved-to-suite", "from": "human_approval", "to": "eval_suite", "label": "批准落库", "variant": "emphasis" },
+    { "id": "suite-to-runner", "from": "eval_suite", "to": "eval_runner", "label": "发起打擂", "variant": "emphasis" },
+    { "id": "runner-to-judge", "from": "eval_runner", "to": "judge", "label": "轨迹与输出", "variant": "default" },
+    { "id": "judge-to-report", "from": "judge", "to": "pk_report", "label": "得分与证据", "variant": "emphasis", "role": "return" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "需求转考题",
+      "items": [
+        "自然语言或线上会话提炼 Case v3",
+        "自动生成夹具、工具约束与指标"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "双层防呆门禁",
+      "items": [
+        "自动拦截空断言、正则与语义冲突",
+        "入库前需人工预览差异并审批"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "并发打擂复盘",
+      "items": [
+        "多图并发打擂，采集 TTFT 与轨迹",
+        "规则+模型裁判出 PK 并沉淀标尺"
+      ]
+    }
+  ]
+}
