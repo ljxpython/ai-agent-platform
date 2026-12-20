@@ -37,6 +37,7 @@ class SaveMeetingMinutesInput(BaseModel):
     project_id: str = Field(min_length=1, max_length=64)
     title: str = Field(min_length=1, max_length=200)
     summary: str = Field(min_length=1, max_length=4000)
+    attendees: list[str] = Field(default_factory=list, max_length=30)
     action_items: list[str] = Field(default_factory=list, max_length=30)
 
 
@@ -152,18 +153,20 @@ async def save_meeting_minutes_handler(
             return {"status": "error", "error": f"unknown_project:{parsed.project_id}"}
         meeting_id = next_record_id("MTG")
         now = utc_now_iso()
+        attendees = [str(a).strip() for a in parsed.attendees if str(a).strip()]
         conn.execute(
             """
             INSERT INTO meetings (
                 meeting_id, project_id, title, meeting_date,
                 attendees_json, summary, transcript_excerpt, action_items_json
-            ) VALUES (?, ?, ?, ?, '[]', ?, '', ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, '', ?)
             """,
             (
                 meeting_id,
                 proj["project_id"],
                 parsed.title.strip(),
                 now[:16].replace("T", " "),
+                json.dumps(attendees, ensure_ascii=False),
                 parsed.summary.strip(),
                 json.dumps(parsed.action_items, ensure_ascii=False),
             ),
@@ -173,6 +176,7 @@ async def save_meeting_minutes_handler(
             "meeting_id": meeting_id,
             "project_id": proj["project_id"],
             "title": parsed.title.strip(),
+            "attendees": attendees,
             "action_items": list(parsed.action_items),
         }
 
@@ -274,7 +278,7 @@ def build_meeting_domain_spec() -> DomainSpec:
                 name="save_meeting_minutes",
                 domain="meeting",
                 action_kind="write",
-                description="保存结构化会议纪要与待办行动项（需人工审批后落库）。",
+                description="保存结构化会议纪要、参会人列表 attendees 与待办行动项 action_items（需人工审批后落库）。",
                 handler=save_meeting_minutes_handler,
                 required_args=("project_id", "title", "summary"),
                 cacheable=False,

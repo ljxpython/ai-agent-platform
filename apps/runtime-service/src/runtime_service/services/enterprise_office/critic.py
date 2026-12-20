@@ -253,6 +253,60 @@ def _has_nonempty_domain_evidence(out: Mapping[str, Any]) -> bool:
     return count is None or (isinstance(count, int) and count > 0)
 
 
+def _detect_replan_need(
+    plan: ExecutionPlan,
+    dag_output: DagExecutionOutput,
+) -> tuple[str | None, list[str]]:
+    """Detect high-confidence evidence gaps eligible for one bounded read-only replan."""
+    missing: list[str] = []
+    has_blocked_task = False
+    has_knowledge_ok = False
+    has_graph_ok = False
+    has_approval_rule_truncated = False
+
+    for out in dag_output.results.values():
+        if not isinstance(out, Mapping):
+            continue
+        if out.get("domain") == "project" and out.get("status") == "ok":
+            for item in (
+                out.get("tasks", []) if isinstance(out.get("tasks"), list) else []
+            ):
+                if isinstance(item, Mapping) and (
+                    item.get("status") in {"blocked", "delayed"}
+                    or int(item.get("delay_days") or 0) > 0
+                ):
+                    has_blocked_task = True
+        if out.get("domain") == "knowledge" and out.get("status") == "ok":
+            if out.get("tool") == "mcp_query_knowledge_graph":
+                has_graph_ok = True
+            else:
+                has_knowledge_ok = True
+                for src in (
+                    out.get("sources", [])
+                    if isinstance(out.get("sources"), list)
+                    else []
+                ):
+                    if not isinstance(src, Mapping):
+                        continue
+                    title = str(src.get("title") or "")
+                    preview = str(src.get("preview") or "")
+                    if ("DOA" in title or "授权" in title or "审批" in title) and (
+                        "..." in preview or "…" in preview or len(preview) >= 240
+                    ):
+                        has_approval_rule_truncated = True
+
+    if has_blocked_task and not has_knowledge_ok:
+        missing.append("项目存在阻塞/延误任务，但尚未检索公司项目变更审批制度依据")
+    elif has_blocked_task and has_approval_rule_truncated and not has_graph_ok:
+        missing.append(
+            "DOA/审批制度正文预览疑似截断，建议补充知识图谱或定向条款检索以核实审批链"
+        )
+
+    if not missing:
+        return None, []
+    return "；".join(missing), missing
+
+
 async def audit_dag_results(
     plan: ExecutionPlan,
     dag_output: DagExecutionOutput,
@@ -260,8 +314,9 @@ async def audit_dag_results(
     *,
     control_model: Any | None = None,
     pro_model: Any | None = None,
+    allow_replan: bool = False,
 ) -> CriticReport:
-    """Run 3-layer Critic audit: KB empty/error block, disambiguation/missing args, conflict check."""
+    """Run Critic audit: KB grounding block, disambiguation, bounded replan, conflict check."""
     if plan.require_kb_grounding:
         grounded, reason = _kb_has_valid_evidence(plan, dag_output.results)
         if not grounded:
@@ -278,6 +333,16 @@ async def audit_dag_results(
             kb_grounded=True,
             clarification=clarification,
         )
+
+    if allow_replan:
+        replan_reason, missing_evidence = _detect_replan_need(plan, dag_output)
+        if replan_reason:
+            return CriticReport(
+                status="needs_replan",
+                kb_grounded=True,
+                replan_reason=replan_reason,
+                missing_evidence=missing_evidence,
+            )
 
     conflicts = _heuristic_cross_domain_conflicts(dag_output)
     non_kb_domains = {

@@ -268,7 +268,7 @@ def build_document_domain_spec() -> DomainSpec:
                 name="export_office_doc",
                 domain="document",
                 action_kind="write",
-                description="生成递增版本号并正式导出归档办公文档（需人工审批后落库）。",
+                description="生成递增版本号并正式导出归档办公文档；归属项目文档请务必传入 project_id（需人工审批后落库）。",
                 handler=export_office_doc_handler,
                 required_args=("title", "content_md", "author_emp_id"),
                 cacheable=False,

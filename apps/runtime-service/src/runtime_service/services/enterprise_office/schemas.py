@@ -154,15 +154,23 @@ class ClarificationRequest(BaseModel):
 
 
 class CriticReport(BaseModel):
-    """Post-DAG audit verdict enforcing grounding, disambiguation, and conflict disclosure."""
+    """Post-DAG audit verdict enforcing grounding, disambiguation, replan, and conflict disclosure."""
 
     model_config = ConfigDict(extra="forbid")
 
-    status: Literal["ok", "kb_blocked", "needs_clarification", "conflict_detected"]
+    status: Literal[
+        "ok",
+        "kb_blocked",
+        "needs_clarification",
+        "needs_replan",
+        "conflict_detected",
+    ]
     kb_grounded: bool = True
     kb_block_reason: str | None = None
     clarification: ClarificationRequest | None = None
     conflicts: list[ConflictItem] = Field(default_factory=list)
+    replan_reason: str | None = None
+    missing_evidence: list[str] = Field(default_factory=list)
 
 
 class PendingWriteAction(BaseModel):

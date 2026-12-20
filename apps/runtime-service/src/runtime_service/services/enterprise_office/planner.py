@@ -100,21 +100,52 @@ async def plan_l2_dag(
     *,
     summary: str = "",
     working_memory: Mapping[str, Any] | None = None,
+    existing_results: Mapping[str, Any] | None = None,
+    missing_evidence: Sequence[str] | None = None,
     max_repairs: int = 2,
 ) -> ExecutionPlan:
     """Ask Pro Planner for an ExecutionPlan and statically verify DAG + registry rules."""
     adapter = SchemaAdapter(ExecutionPlan)
+    is_replan = bool(missing_evidence)
+    replan_rules = (
+        "\n\n【有界补查重规划模式】\n"
+        '1. 仅允许输出 action_kind="read" 的补查任务来弥补下列缺失证据，严禁输出 write 任务；\n'
+        "2. task_id 请使用 r1, r2... 编号，避免覆盖首轮已有 t1, t2... 结果；\n"
+        "3. 不要重复调用已经成功查询过的任务。"
+        if is_replan
+        else ""
+    )
     sys_msg = SystemMessage(
         content=(
-            f"{_L2_SYSTEM_PROMPT}\n\n"
+            f"{_L2_SYSTEM_PROMPT}{replan_rules}\n\n"
             f"可用垂直域与工具目录：\n{registry.describe_catalog()}\n\n"
             f"输出字段契约：\n{adapter.field_summary()}"
         )
     )
+    effective_query = user_query
+    if is_replan:
+        existing_brief = json.dumps(
+            {
+                tid: {
+                    "domain": out.get("domain") if isinstance(out, Mapping) else None,
+                    "tool": out.get("tool") if isinstance(out, Mapping) else None,
+                    "status": out.get("status") if isinstance(out, Mapping) else "ok",
+                }
+                for tid, out in (existing_results or {}).items()
+            },
+            ensure_ascii=False,
+        )[:2000]
+        gap_text = json.dumps(list(missing_evidence or []), ensure_ascii=False)
+        effective_query = (
+            f"用户原始需求：{user_query}\n"
+            f"首轮已执行任务摘要：{existing_brief}\n"
+            f"Critic 发现的缺失证据：{gap_text}\n"
+            "请仅规划用于补齐上述缺失证据的只读 task。"
+        )
     convo = build_office_model_messages(
         sys_msg,
         history,
-        user_query=user_query,
+        user_query=effective_query,
         summary=summary,
         working_memory=working_memory,
         max_recent=8,
@@ -125,6 +156,10 @@ async def plan_l2_dag(
             pro_model, convo, ExecutionPlan, max_repairs=1
         )
         errors = validate_execution_plan(plan, registry)
+        if is_replan:
+            write_nodes = [n.task_id for n in plan.tasks if n.action_kind == "write"]
+            if write_nodes:
+                errors.append(f"replan mode forbids write tasks: {write_nodes}")
         if not errors:
             return plan
         if attempt >= max_repairs:

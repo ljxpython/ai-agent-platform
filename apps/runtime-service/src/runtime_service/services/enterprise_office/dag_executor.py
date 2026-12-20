@@ -248,6 +248,32 @@ def compute_idempotency_key(thread_id: str, plan: ExecutionPlan, task_id: str) -
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+def _infer_unique_project_id(results: Mapping[str, Any]) -> str | None:
+    """Infer project_id from completed read results only when exactly one project is referenced."""
+    found: set[str] = set()
+    for out in results.values():
+        if not isinstance(out, Mapping) or out.get("status") != "ok":
+            continue
+        direct = out.get("project_id")
+        if isinstance(direct, str) and direct.strip():
+            found.add(direct.strip())
+        for list_key in ("docs", "tasks", "meetings", "metrics", "approvals"):
+            items = out.get(list_key)
+            if isinstance(items, list):
+                for item in items:
+                    if isinstance(item, Mapping):
+                        pid = item.get("project_id")
+                        if isinstance(pid, str) and pid.strip():
+                            found.add(pid.strip())
+        for dict_key in ("doc", "project"):
+            obj = out.get(dict_key)
+            if isinstance(obj, Mapping):
+                pid = obj.get("project_id")
+                if isinstance(pid, str) and pid.strip():
+                    found.add(pid.strip())
+    return next(iter(found)) if len(found) == 1 else None
+
+
 async def execute_dag(
     plan: ExecutionPlan,
     registry: DomainRegistry,
@@ -424,6 +450,13 @@ async def execute_dag(
             resolved_args = resolve_arg_placeholders(dict(task.args), results)
             if not isinstance(resolved_args, dict):
                 resolved_args = {}
+            if (
+                task.tool_name == "export_office_doc"
+                and not str(resolved_args.get("project_id") or "").strip()
+            ):
+                inferred_pid = _infer_unique_project_id(results)
+                if inferred_pid:
+                    resolved_args["project_id"] = inferred_pid
             idem_key = compute_idempotency_key(thread_id, plan, task.task_id)
             pending_writes.append(
                 PendingWriteAction(

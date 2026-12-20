@@ -1,7 +1,7 @@
 # 知识库目录导航（Knowledge Base）
 
 > 本目录沉淀了 `ai-agent-platform` 在企业级 Agent 架构设计、工程落地实践、故障排查手册及开源标杆对标方面的系统性技术文档。
-> 当前共收录 **25 篇**技术文档（按 4 大专题分类索引）。
+> 当前共收录 **26 篇**技术文档（按 4 大专题分类索引）。
 
 ---
 
@@ -10,10 +10,10 @@
 | 专题分类 | 文档数量 | 内容定位 |
 | :--- | :---: | :--- |
 | **一、企业级生产 Agent 架构设计与落地系列** | 12 篇 | 涵盖总纲与架构克制、防失控护栏、上下文与状态、工具与安全、观测评估与成本、K8s 高并发部署六大支柱（每主题均为“通用理论篇 + 本项目实践篇”） |
-| **二、Agent 核心工程专题与专项实践** | 9 篇 | AI Harness 环境工程、工业级六大能力与排障助手改造、路由与意图识别、记忆系统、上下文压缩、结构化卡片 UI 实战、Agent 性能测试指南 |
+| **二、Agent 核心工程专题与专项实践** | 10 篇 | AI Harness 环境工程、工业级六大能力与排障助手改造、路由与意图识别、多 Agent 架构权衡、记忆系统、上下文压缩、结构化卡片 UI 实战、Agent 性能测试指南 |
 | **三、排障与自动化生产手册（Playbooks）** | 2 篇 | 评测中台四层漏斗排障手册、全自动化漫游演示视频生产管线 |
 | **四、开源参考与能力差距分析（Gap Analysis）** | 2 篇 | 阶段性对标 `deer-flow` 与 `open-swe` 的能力差距调研 |
-| **合计** | **25 篇** | — |
+| **合计** | **26 篇** | — |
 
 ---
 
@@ -30,7 +30,7 @@
 
 ---
 
-## 二、Agent 核心工程专题与专项实践（9 篇）
+## 二、Agent 核心工程专题与专项实践（10 篇）
 
 | 文档 | 内容概述 |
 | :--- | :--- |
@@ -44,6 +44,7 @@
 | [context-compaction-engineering-design.md](./context-compaction-engineering-design.md) | **上下文压缩工程设计指南**：框架无关的通用指南，深入讲解长对话与长链路任务中的上下文压缩触发策略、防漂移与稳定性保障。 |
 | [agent-structured-card-ui-pattern.md](./agent-structured-card-ui-pattern.md) | **结构化卡片与抽屉前端设计实战**：基于 `eval_diagnosis` 与 `eval_copilot` 经验，拆解“模型推理 → 工具约束 → 状态机解析 → Vue 交互行动卡片”的完整前端闭环。 |
 | [agent-routing-and-intent-engineering-design.md](./agent-routing-and-intent-engineering-design.md) | **企业级 Agent 路由设计与意图识别工程指南**：系统剖析何时砍掉前置路由（Single-Loop vs 漏斗级联）、L0 Semantic Router 原理、L1 Flash 升级机制、L2 DAG 并发编排、RAG 双路 Query 改写契约与后置硬护栏实现。 |
+| [multi-agent-orchestrator-vs-subagent-architecture.md](./multi-agent-orchestrator-vs-subagent-architecture.md) | **Agent 架构演进指南（从单循环到多 Agent 协同）**：站在通用架构演进视角，拆解 Stage 0→4 五阶段升级信号、具体做法与反模式禁区，厘清“工具动态调用”四层边界与 `no_hit` 四态契约，给出渐进式混合 Sub-Agent 架构、两条死规矩、统一提案契约与量化决策矩阵。 |
 
 ---
 

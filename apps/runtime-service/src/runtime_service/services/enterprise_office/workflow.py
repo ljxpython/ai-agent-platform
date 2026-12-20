@@ -65,6 +65,7 @@ from runtime_service.services.enterprise_office.working_memory import (
 
 logger = logging.getLogger(__name__)
 _MAX_CLARIFY_ROUNDS = 2
+_MAX_REPLAN_ROUNDS = 1
 _DIRECT_REPLY_TEXT = (
     "你好！我是企业智能办公助手，可以帮你协同处理会议纪要、项目台账、"
     "制度查询、审批流、邮件通知、文档对比与数据统计等办公事务。请问需要处理什么？"
@@ -389,7 +390,7 @@ async def _prepare(
     return {
         "user_query": query,
         "office_working_memory": working_memory,
-        "route_trace": {"clarify_count": 0},
+        "route_trace": {"clarify_count": 0, "replan_count": 0},
         "execution_plan": None,
         "dag_results": {},
         "pending_writes": [],
@@ -522,7 +523,14 @@ async def _l2_plan(
     deps = _resolve_run_deps(config)
     query = state.get("user_query") or ""
     trace = dict(state.get("route_trace") or {})
+    report = state.get("critic_report") or {}
+    is_replan = (
+        report.get("status") == "needs_replan"
+        and int(trace.get("replan_count") or 0) < _MAX_REPLAN_ROUNDS
+    )
     trace["tier"] = "L2"
+    if is_replan:
+        trace["replan_count"] = int(trace.get("replan_count") or 0) + 1
     messages = list(state.get("messages") or [])
     plan = await plan_l2_dag(
         deps.control_model if deps.control_model is not None else deps.pro_model,
@@ -531,6 +539,8 @@ async def _l2_plan(
         deps.registry,
         summary=str(state.get("conversation_summary") or ""),
         working_memory=state.get("office_working_memory"),
+        existing_results=state.get("dag_results") if is_replan else None,
+        missing_evidence=(report.get("missing_evidence") or []) if is_replan else None,
     )
     return {
         "route_trace": trace,
@@ -559,12 +569,27 @@ async def _dag_execute(
         tool_timeout_seconds=_dag_tool_timeout(deps),
     )
     projected = _project_tool_messages(output.executed_calls, id_prefix="dag")
+    report = state.get("critic_report") or {}
+    is_replan_exec = report.get("status") == "needs_replan"
+    merged_results = (
+        {**(state.get("dag_results") or {}), **output.results}
+        if is_replan_exec
+        else output.results
+    )
+    merged_writes = (
+        list(state.get("pending_writes") or [])
+        if is_replan_exec and not output.pending_writes
+        else [w.model_dump(mode="json") for w in output.pending_writes]
+    )
+    prev_waves = list((state.get("route_trace") or {}).get("dag_waves") or [])
     update: dict[str, Any] = {
-        "dag_results": output.results,
-        "pending_writes": [w.model_dump(mode="json") for w in output.pending_writes],
+        "dag_results": merged_results,
+        "pending_writes": merged_writes,
         "route_trace": {
             **(state.get("route_trace") or {}),
-            "dag_waves": output.waves,
+            "dag_waves": (prev_waves + output.waves)
+            if is_replan_exec
+            else output.waves,
         },
     }
     if projected:
@@ -589,19 +614,25 @@ async def _critic_audit(
         pending_writes=pending_writes,
         waves=list((state.get("route_trace") or {}).get("dag_waves") or []),
     )
+    trace = state.get("route_trace") or {}
+    allow_replan = (
+        trace.get("tier") == "L2"
+        and int(trace.get("replan_count") or 0) < _MAX_REPLAN_ROUNDS
+    )
     report = await audit_dag_results(
         plan,
         dag_output,
         deps.registry,
         control_model=deps.control_model,
         pro_model=deps.pro_model,
+        allow_replan=allow_replan,
     )
     return {"critic_report": report.model_dump(mode="json")}
 
 
 def _after_critic(
     state: EnterpriseOfficeState,
-) -> Literal["clarify", "hitl_gate", "synthesize"]:
+) -> Literal["clarify", "l2_plan", "hitl_gate", "synthesize"]:
     report = state.get("critic_report") or {}
     status = report.get("status")
     if status == "kb_blocked":
@@ -612,6 +643,11 @@ def _after_critic(
         and int(trace.get("clarify_count") or 0) < _MAX_CLARIFY_ROUNDS
     ):
         return "clarify"
+    if (
+        status == "needs_replan"
+        and int(trace.get("replan_count") or 0) < _MAX_REPLAN_ROUNDS
+    ):
+        return "l2_plan"
     if state.get("pending_writes"):
         return "hitl_gate"
     return "synthesize"
@@ -1026,6 +1062,7 @@ def _compile_static_office_graph() -> CompiledStateGraph:
         _after_critic,
         {
             "clarify": "clarify",
+            "l2_plan": "l2_plan",
             "hitl_gate": "hitl_gate",
             "synthesize": "synthesize",
         },
