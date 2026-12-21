@@ -71,28 +71,28 @@ const modes: Array<{
     title: "Standard 标准模式",
     badge: "默认推荐",
     desc: "通用 Agent 规划与执行，平衡深度与响应时延。",
-    note: "通用步数",
+    note: "模型 50 / 工具 100 步",
   },
   {
     mode: "flash",
     title: "Flash 极速模式",
     badge: "低时延",
     desc: "极简快速响应，减少思考开销。",
-    note: "若模型不支持推理控制则保持默认",
+    note: "模型 24 / 工具 50 步 · 不支持推理控制则默认",
   },
   {
     mode: "pro",
     title: "Pro 深度模式",
     badge: "规划与研究",
     desc: "开启多步骤规划、深度搜索、正文抓取与交叉核实。",
-    note: "有界预算 100 步",
+    note: "模型 100 / 工具 200 步",
   },
   {
     mode: "ultra",
     title: "Ultra 超级委派",
     badge: "子 Agent 委派",
     desc: "支持向多子任务 Agent 委派复杂分析与研究。",
-    note: "有界预算 100 步",
+    note: "模型 200 / 工具 500 步",
   },
 ];
 </script>
