@@ -6,6 +6,7 @@ import inspect
 import json
 import logging
 import os
+import re
 import threading
 import time
 from asyncio import CancelledError
@@ -20,6 +21,7 @@ from langgraph.errors import GraphBubbleUp
 from langgraph.pregel import Pregel
 
 from runtime_service.errors import (
+    RuntimeErrorBase,
     RuntimeExecutionError,
     plan_error_code,
     workspace_error_code,
@@ -358,7 +360,8 @@ class _RuntimeDiagnosticsCallback(BaseCallbackHandler):
                 and error.code == "runtime.loop.detected"
                 else (workspace_error_code(error) or plan_error_code(error))
             )
-            self._finish(run_id, status, code)
+            extra = _safe_error_fields(error, code)
+            self._finish(run_id, status, code, extra=extra)
 
     def on_tool_error(
         self, error: BaseException, *, run_id: Any, **kwargs: Any
@@ -454,7 +457,14 @@ class _RuntimeDiagnosticsCallback(BaseCallbackHandler):
         except Exception:
             pass
 
-    def _finish(self, run_id: Any, status: str, error_code: str | None = None) -> None:
+    def _finish(
+        self,
+        run_id: Any,
+        status: str,
+        error_code: str | None = None,
+        *,
+        extra: Mapping[str, Any] | None = None,
+    ) -> None:
         started = self._starts.pop(run_id, None)
         duration_ms = (
             round((time.monotonic() - started) * 1000, 2)
@@ -480,6 +490,7 @@ class _RuntimeDiagnosticsCallback(BaseCallbackHandler):
             "outcome": status,
             "duration_ms": duration_ms,
             "error_code": error_code,
+            **(extra or {}),
         }
         log_diagnostic("runtime.graph.completed", fields)
         record_diagnostic_event("runtime.graph.completed", fields)
@@ -493,6 +504,29 @@ class _RuntimeDiagnosticsCallback(BaseCallbackHandler):
                 "duration_ms": duration_ms,
             },
         )
+
+
+def _safe_error_fields(error: BaseException, error_code: str | None) -> dict[str, str]:
+    fields: dict[str, str] = {"error_type": type(error).__name__}
+    if error_code:
+        fields["safe_error_summary"] = error_code
+        return fields
+    if isinstance(error, RuntimeErrorBase):
+        summary = f"{error.code}:{error.field}" if error.field else error.code
+    elif type(error).__name__ == "ValidationError" and hasattr(error, "errors"):
+        try:
+            first = error.errors()[0]
+            loc = ".".join(str(part) for part in (first.get("loc") or ())[:6])
+            kind = str(first.get("type") or "validation_error")
+            summary = f"ValidationError:{loc or kind}"
+        except Exception:
+            summary = "ValidationError"
+    else:
+        summary = type(error).__name__
+    cleaned = re.sub(r"[^A-Za-z0-9 _.,:;()/+-]", "_", summary)[:200].strip()
+    if cleaned:
+        fields["safe_error_summary"] = cleaned
+    return fields
 
 
 def initialize_langfuse(*, env: Mapping[str, str] | None = None) -> Any | None:

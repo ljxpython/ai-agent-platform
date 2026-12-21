@@ -605,8 +605,36 @@ export function useEvalExpertChat(
       return;
     }
 
+    const syncStateSnapshot = (
+      snapshot: Awaited<ReturnType<typeof getExpertThreadState>>,
+    ): ExpertMessage[] => {
+      if (snapshot.interrupts.length > 0) {
+        pendingInterrupts.value = snapshot.interrupts;
+      }
+      const synced = snapshot.messages.map((m) => {
+        const item: ExpertMessage = { ...m };
+        _applyStructuredArtifacts(item);
+        return item;
+      });
+      if (synced.length > 0) {
+        messages.value = synced;
+      }
+      return synced;
+    };
+
     try {
       let state = await getExpertThreadState(targetProjectId, targetThreadId);
+      if (
+        disposed ||
+        gen !== recoveryGeneration ||
+        threadId.value !== targetThreadId
+      ) {
+        return;
+      }
+      let syncedMessages = syncStateSnapshot(state);
+      if (state.status === "busy") {
+        error.value = "流式连接已断开，正在后台同步最新执行进度...";
+      }
       let attempts = 0;
       while (
         state.status === "busy" &&
@@ -626,6 +654,14 @@ export function useEvalExpertChat(
           return;
         }
         state = await getExpertThreadState(targetProjectId, targetThreadId);
+        if (
+          disposed ||
+          gen !== recoveryGeneration ||
+          threadId.value !== targetThreadId
+        ) {
+          return;
+        }
+        syncedMessages = syncStateSnapshot(state);
       }
 
       if (
@@ -634,19 +670,6 @@ export function useEvalExpertChat(
         threadId.value !== targetThreadId
       ) {
         return;
-      }
-
-      if (state.interrupts.length > 0) {
-        pendingInterrupts.value = state.interrupts;
-      }
-
-      const syncedMessages = state.messages.map((m) => {
-        const item: ExpertMessage = { ...m };
-        _applyStructuredArtifacts(item);
-        return item;
-      });
-      if (syncedMessages.length > 0) {
-        messages.value = syncedMessages;
       }
 
       const nextAssistantCount =

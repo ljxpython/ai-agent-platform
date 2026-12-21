@@ -8,6 +8,7 @@ import logging
 import math
 import re
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -211,7 +212,12 @@ def workspace_execution_fields(fields: Mapping[str, Any]) -> dict[str, Any] | No
 def log_diagnostic(event: str, fields: Mapping[str, Any]) -> None:
     try:
         _ensure_diagnostic_handler()
-        payload = {"schema_version": 1, "event": event, **safe_fields(fields)}
+        payload = {
+            "schema_version": 1,
+            "event": event,
+            "ts": datetime.now(UTC).isoformat(),
+            **safe_fields(fields),
+        }
         logger.info(
             json.dumps(
                 payload, ensure_ascii=True, allow_nan=False, separators=(",", ":")

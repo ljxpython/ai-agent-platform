@@ -9,11 +9,13 @@ from typing import get_args
 from platform_api.core.errors import PlatformApiError
 from platform_api.modules.runtime_gateway.domain.error_codes import (
     ModelErrorCode,
+    PlanErrorCode,
     WorkspaceErrorCode,
 )
 
 ERROR_CODES = {
     *get_args(ModelErrorCode),
+    *get_args(PlanErrorCode),
     *get_args(WorkspaceErrorCode),
     "runtime.execution_failed",
     "runtime.loop.detected",
@@ -254,7 +256,8 @@ def summarize_runs(raw_runs, *, limit=20):
                 "configuration": {
                     key: value
                     for key, value in context.items()
-                    if key in {"model_id", "access_policy", "plan_mode"}
+                    if key
+                    in {"model_id", "access_policy", "plan_mode", "execution_mode"}
                     and isinstance(value, (str, bool))
                 },
             }

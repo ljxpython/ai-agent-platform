@@ -331,4 +331,110 @@ describe("助手会话失败与项目作用域", () => {
       session.messages.value[session.messages.value.length - 1]?.content,
     ).toBe("后台已恢复并完成排查。");
   });
+
+  it("re-syncs thread state on loadThread even when threadId matches existing messages", async () => {
+    const store = usePlatformAssistantStore();
+    const config = {
+      project_id: "p",
+      personal_project: true,
+      assistant_id: "platform_assistant",
+      agent_id: "a",
+      model_id: "m",
+      history: true,
+    };
+    store.bootstrapConfig = config;
+    vi.spyOn(store, "ensureBootstrap").mockResolvedValue(config);
+
+    const getState = vi
+      .fn()
+      .mockResolvedValueOnce({
+        values: {
+          messages: [
+            { type: "human", content: "排查报错" },
+            { type: "ai", content: "旧的半截内容" },
+          ],
+        },
+        interrupts: [],
+      })
+      .mockResolvedValueOnce({
+        values: {
+          messages: [
+            { type: "human", content: "排查报错" },
+            { type: "ai", content: "完整结论已生成" },
+          ],
+        },
+        interrupts: [],
+      });
+
+    vi.mocked(createAssistantScopedClient).mockReturnValue({
+      threads: { getState },
+      runs: {},
+    } as unknown as ReturnType<typeof createAssistantScopedClient>);
+
+    const session = usePlatformAssistantSession();
+    await session.loadThread("t-reload-1");
+    expect(session.messages.value[1]?.content).toBe("旧的半截内容");
+
+    await session.loadThread("t-reload-1");
+    expect(getState).toHaveBeenCalledTimes(2);
+    expect(session.messages.value[1]?.content).toBe("完整结论已生成");
+  });
+
+  it("resumes stream via joinStream when supported after stream disconnect", async () => {
+    const store = usePlatformAssistantStore();
+    const config = {
+      project_id: "p",
+      personal_project: true,
+      assistant_id: "platform_assistant",
+      agent_id: "a",
+      model_id: "m",
+      history: true,
+    };
+    store.bootstrapConfig = config;
+    vi.spyOn(store, "ensureBootstrap").mockResolvedValue(config);
+
+    async function* brokenStream() {
+      yield { event: "metadata", data: { run_id: "run-join-1" } };
+      throw new Error("network interrupted");
+    }
+    async function* resumedStream() {
+      yield {
+        event: "messages",
+        data: [
+          { event: "content-block-delta", delta: { text: "续流完成结论" } },
+        ],
+      };
+    }
+
+    const joinStream = vi.fn().mockReturnValue(resumedStream());
+    const getState = vi.fn().mockResolvedValue({
+      values: {
+        messages: [
+          { type: "human", content: "排查报错" },
+          { type: "ai", content: "续流完成结论" },
+        ],
+      },
+      interrupts: [],
+    });
+    const getRun = vi.fn().mockResolvedValue({ status: "success" });
+
+    vi.mocked(createAssistantScopedClient).mockReturnValue({
+      threads: { getState },
+      runs: {
+        stream: vi.fn().mockReturnValue(brokenStream()),
+        joinStream,
+        get: getRun,
+      },
+    } as unknown as ReturnType<typeof createAssistantScopedClient>);
+
+    const session = usePlatformAssistantSession();
+    session.threadId.value = "t-join-1";
+    await session.sendMessage("排查报错");
+
+    expect(joinStream).toHaveBeenCalledWith("t-join-1", "run-join-1", {
+      streamMode: ["messages", "values"],
+    });
+    expect(session.turnStatus.value).toBe("idle");
+    expect(session.messages.value[1]?.content).toBe("续流完成结论");
+  });
 });

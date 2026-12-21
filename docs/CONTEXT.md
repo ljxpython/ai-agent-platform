@@ -18,7 +18,7 @@ Task23当前批准的双机迁移、单并发连续容量及合并后联合读�
 
 用户于2026-11-21批准沉淀OOM经验：Runtime内部CHAIN采集去重写入本仓经验库；有界取证、软内存阈值与Loki标签治理写入关联EvalFlow经验库，索引已更新。该知识提交仅文档；随后Task22的正式加载与生产验收单独留证。
 
-> **最后更新：** 2026-12-21（完成 Plan Mode 越权容错与诊断透传治理 Task 1–3 及 Task 4 后端映射：`PlanModeMiddleware` 新增连续最多 2 次模型侧纠偏并保持 `awrap_tool_call` 零容忍，`dearflow_agent` 提示词消除规划态冲突，`langfuse.py`/`query.py` 与 `platform-api` 补齐 `runtime.plan.*` 错误码采集与中文分类；本地栈 5 服务已重载并通过 `deepseek-v4.1-flash` 真实浏览器闭环验证，详见 [Plan Mode 容错与诊断治理](projects/20261221-plan-mode-resilience-and-diagnostics/README.md)。）
+> **最后更新：** 2026-12-21（完成 Plan Mode 越权容错与诊断透传治理（已推 `289b2e27`），并完成平台助手流式断连恢复与 `runtime-worker` 脱敏日志打通的代码实施与三端单测，详见 [平台助手流式恢复与排障能力补齐](projects/20261221-platform-assistant-stream-recovery-and-diagnostics/README.md)。）
 > **AI 读取规则：** 每次新会话开始前主动读此文件；改动完成后更新对应行。
 > **维护规则（渐进式快照）：**
 > - 「最近改动」只保留最新一条完整描述；新条目写入时将上一条折叠进「本月归并」

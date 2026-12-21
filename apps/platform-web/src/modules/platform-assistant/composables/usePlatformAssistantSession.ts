@@ -312,7 +312,6 @@ export function usePlatformAssistantSession() {
   async function loadThread(targetThreadId: string) {
     if (!targetThreadId) return;
     if (turnStatus.value === "running") return;
-    if (threadId.value === targetThreadId && messages.value.length > 0) return;
 
     const operation = ++operationGeneration;
     turnStatus.value = "running";
@@ -408,7 +407,65 @@ export function usePlatformAssistantSession() {
 
     const client = getClient();
     if (targetThreadId) {
+      const syncStateMessages = async (): Promise<{
+        synced: AssistantChatMessage[];
+        interrupts?: unknown[];
+      }> => {
+        const state = await client.threads.getState(targetThreadId);
+        if (operation !== operationGeneration) return { synced: [] };
+        const rawMsgs =
+          (state.values as { messages?: unknown[] })?.messages || [];
+        const synced = rawMsgs.length > 0 ? normalizeRawMessages(rawMsgs) : [];
+        if (synced.length > 0) {
+          messages.value = synced;
+        }
+        return {
+          synced,
+          interrupts: (state as unknown as { interrupts?: unknown[] })
+            ?.interrupts,
+        };
+      };
+
       try {
+        if (currentRunId.value) {
+          const runsApi = client.runs as unknown as {
+            joinStream?: (
+              threadId: string,
+              runId: string,
+              options?: { streamMode?: string[] },
+            ) => AsyncIterable<{ event?: unknown; data?: unknown }>;
+          };
+          if (typeof runsApi.joinStream === "function") {
+            try {
+              const activeMsg =
+                [...messages.value]
+                  .reverse()
+                  .find((m) => m.role === "assistant") ||
+                ({
+                  id: `assistant-resume-${Date.now()}`,
+                  role: "assistant",
+                  content: "",
+                  reasoning: "",
+                } as AssistantChatMessage);
+              const resumedStream = runsApi.joinStream(
+                targetThreadId,
+                currentRunId.value,
+                { streamMode: ["messages", "values"] },
+              );
+              const completed = await consumeAssistantStream(
+                resumedStream,
+                operation,
+                activeMsg,
+                baselineAssistantCount,
+              );
+              if (!completed || operation !== operationGeneration) return;
+            } catch (joinErr: unknown) {
+              if (operation !== operationGeneration) return;
+              if (clearForbiddenSession(joinErr)) return;
+            }
+          }
+        }
+
         let runStatus = "";
         if (currentRunId.value) {
           let runDetail = await client.runs.get(
@@ -417,6 +474,9 @@ export function usePlatformAssistantSession() {
           );
           if (operation !== operationGeneration) return;
           runStatus = String(runDetail?.status || "");
+          if (runStatus === "pending" || runStatus === "running") {
+            errorBanner.value = "流式连接已断开，正在后台同步最新执行进度...";
+          }
           let attempts = 0;
           while (
             (runStatus === "pending" || runStatus === "running") &&
@@ -430,22 +490,21 @@ export function usePlatformAssistantSession() {
               targetThreadId,
               currentRunId.value,
             );
+            if (operation !== operationGeneration) return;
             runStatus = String(runDetail?.status || "");
+            if (
+              attempts % 2 === 0 &&
+              (runStatus === "pending" || runStatus === "running")
+            ) {
+              await syncStateMessages();
+              if (operation !== operationGeneration) return;
+            }
           }
         }
 
-        const finalState = await client.threads.getState(targetThreadId);
+        const { synced, interrupts } = await syncStateMessages();
         if (operation !== operationGeneration) return;
-        const finalRawMsgs =
-          (finalState.values as { messages?: unknown[] })?.messages || [];
-        const synced =
-          finalRawMsgs.length > 0 ? normalizeRawMessages(finalRawMsgs) : [];
-        if (synced.length > 0) {
-          messages.value = synced;
-        }
 
-        const interrupts = (finalState as unknown as { interrupts?: unknown[] })
-          ?.interrupts;
         if (Array.isArray(interrupts) && interrupts.length > 0) {
           const parsed = parseAssistantReviews(
             interrupts as readonly { id?: string; value?: unknown }[],

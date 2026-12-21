@@ -491,7 +491,8 @@ async def read(
                 data["configuration"] = {
                     key: value
                     for key, value in context.items()
-                    if key in {"model_id", "access_policy", "plan_mode"}
+                    if key
+                    in {"model_id", "access_policy", "plan_mode", "execution_mode"}
                     and isinstance(value, (str, bool))
                 }
             if body.operation in {"logs", "inspect_incident"}:

@@ -89,10 +89,13 @@ def file_logs(paths, trace_id):
             unreadable = True
             continue
         try:
+            window_bytes = 4 * 1024 * 1024
             with path.open("rb") as handle:
-                handle.seek(max(0, path.stat().st_size - 512000))
+                handle.seek(max(0, path.stat().st_size - window_bytes))
                 lines = (
-                    handle.read(512000).decode("utf-8", errors="replace").splitlines()
+                    handle.read(window_bytes)
+                    .decode("utf-8", errors="replace")
+                    .splitlines()
                 )
         except OSError:
             unreadable = True

@@ -521,3 +521,37 @@ def test_diagnostics_callback_records_plan_error_code(
     assert len(completed) == 1
     assert completed[0]["outcome"] == "failed"
     assert completed[0]["error_code"] == "runtime.plan.tool_denied"
+
+
+def test_diagnostics_callback_records_sanitized_validation_summary_and_ts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    from pydantic import BaseModel
+
+    from runtime_service.observability import diagnostics
+
+    class Dummy(BaseModel):
+        count: int
+
+    recorded_logs: list[str] = []
+    monkeypatch.setattr(diagnostics.logger, "info", recorded_logs.append)
+    monkeypatch.setattr(
+        langfuse, "record_diagnostic_event", lambda _event, _fields: None
+    )
+
+    try:
+        Dummy(count="secret_payload_not_int")  # type: ignore[arg-type]
+    except Exception as exc:
+        callback = langfuse._RuntimeDiagnosticsCallback(
+            "dearflow_agent", {"run_id": "r2", "project_id": "p1"}
+        )
+        callback.on_chain_error(exc, run_id="cb-2", parent_run_id=None)
+
+    assert len(recorded_logs) == 1
+    payload = json.loads(recorded_logs[0])
+    assert isinstance(payload.get("ts"), str) and "T" in payload["ts"]
+    assert payload["error_type"] == "ValidationError"
+    assert payload["safe_error_summary"] == "ValidationError:count"
+    assert "secret_payload_not_int" not in recorded_logs[0]
