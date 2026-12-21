@@ -19,7 +19,11 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.errors import GraphBubbleUp
 from langgraph.pregel import Pregel
 
-from runtime_service.errors import RuntimeExecutionError, workspace_error_code
+from runtime_service.errors import (
+    RuntimeExecutionError,
+    plan_error_code,
+    workspace_error_code,
+)
 from runtime_service.observability.diagnostics import (
     log_diagnostic,
     safe_fields,
@@ -352,7 +356,7 @@ class _RuntimeDiagnosticsCallback(BaseCallbackHandler):
                 error.code
                 if isinstance(error, RuntimeExecutionError)
                 and error.code == "runtime.loop.detected"
-                else workspace_error_code(error)
+                else (workspace_error_code(error) or plan_error_code(error))
             )
             self._finish(run_id, status, code)
 

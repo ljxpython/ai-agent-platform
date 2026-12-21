@@ -68,8 +68,28 @@ WORKSPACE_ERROR_CODES = frozenset(
     }
 )
 
+PLAN_ERROR_CODES = frozenset(
+    {
+        "runtime.plan.tool_denied",
+        "runtime.plan.batch_invalid",
+        "runtime.plan.tool_invalid",
+        "runtime.plan.tools_unavailable",
+        "runtime.plan.state_invalid",
+        "runtime.plan.execution_missing",
+        "runtime.plan.content_invalid",
+        "runtime.plan.response_invalid",
+        "runtime.plan.unsupported",
+    }
+)
+
 
 def workspace_error_code(error: BaseException | None) -> str | None:
     if isinstance(error, RuntimeWorkspaceError) and error.code in WORKSPACE_ERROR_CODES:
+        return error.code
+    return None
+
+
+def plan_error_code(error: BaseException | None) -> str | None:
+    if isinstance(error, RuntimeResolutionError) and error.code in PLAN_ERROR_CODES:
         return error.code
     return None

@@ -16,6 +16,15 @@ REASON_TEXT: dict[str, str] = {
     "step_limit": "单次任务执行达到最大步数限制 (GraphRecursionError)",
     "runtime.execution_failed": "智能体执行中断或发生不可恢复异常",
     "runtime.loop.detected": "检测到工具调用或模型输出进入死循环",
+    "runtime.plan.tool_denied": "规划期间不可执行此工具",
+    "runtime.plan.batch_invalid": "计划工具必须单独执行",
+    "runtime.plan.tool_invalid": "计划工具配置不可用",
+    "runtime.plan.tools_unavailable": "计划工具不可用，本次运行已停止",
+    "runtime.plan.state_invalid": "计划状态不可用，请重新核对当前计划",
+    "runtime.plan.execution_missing": "计划执行标识不可用",
+    "runtime.plan.content_invalid": "计划正文不符合格式或大小限制",
+    "runtime.plan.response_invalid": "计划审批回复无效",
+    "runtime.plan.unsupported": "当前智能体不支持规划模式",
 }
 
 # 结构化恢复操作指引 (Actionable Follow-up)
@@ -29,6 +38,8 @@ REASON_FOLLOW_UP: dict[str, str] = {
     "sandbox_unreachable": "建议刷新页面并重新发起运行以自动重建沙箱。",
     "step_limit": "任务复杂度过高，建议将大任务拆分为小步骤分别指派给智能体。",
     "runtime.loop.detected": "已触发安全保护终止循环，请调整 Prompt 明确停止条件后重试。",
+    "runtime.plan.tool_denied": "当前处于规划模式，仅允许只读调研或调用 save_plan / submit_plan；如需直接执行可关闭规划模式后重试。",
+    "runtime.plan.batch_invalid": "规划控制工具需单独调用，请重试发送消息。",
     "runtime.execution_failed": "可点击【查看排障详情】或【复制排障信息】交由运维/开发定位。",
 }
 

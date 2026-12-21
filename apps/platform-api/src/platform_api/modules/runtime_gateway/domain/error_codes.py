@@ -18,3 +18,14 @@ WorkspaceErrorCode = Literal[
     "runtime.workspace.image_invalid",
     "runtime.workspace.execution_outcome_unknown",
 ]
+PlanErrorCode = Literal[
+    "runtime.plan.tool_denied",
+    "runtime.plan.batch_invalid",
+    "runtime.plan.tool_invalid",
+    "runtime.plan.tools_unavailable",
+    "runtime.plan.state_invalid",
+    "runtime.plan.execution_missing",
+    "runtime.plan.content_invalid",
+    "runtime.plan.response_invalid",
+    "runtime.plan.unsupported",
+]

@@ -55,6 +55,35 @@ def test_mode_policy_planning_matrix(build, mode, policy, planning):  # noqa: F8
         )
         root = DearWorkspaceBackend("tenant", "project", "dear-thread").root
         if planning:
+            graph, cfg = await build(
+                [
+                    call(
+                        "write_file",
+                        {
+                            "file_path": "/workspace/work/output.txt",
+                            "content": "written",
+                        },
+                        "write-1",
+                    ),
+                    call(
+                        "write_file",
+                        {
+                            "file_path": "/workspace/work/output.txt",
+                            "content": "written",
+                        },
+                        "write-2",
+                    ),
+                    call(
+                        "write_file",
+                        {
+                            "file_path": "/workspace/work/output.txt",
+                            "content": "written",
+                        },
+                        "write-3",
+                    ),
+                ],
+                cfg,
+            )
             with pytest.raises(
                 RuntimeResolutionError, match="runtime.plan.tool_denied"
             ):
@@ -205,5 +234,38 @@ def test_autonomous_enter_requires_all_control_tools(build, disabled):  # noqa: 
             )
         state = (await graph.aget_state(cfg)).values
         assert not state.get("runtime_plan")
+
+    asyncio.run(run())
+
+
+def test_plan_mode_recovers_from_unexposed_tool_hallucination(build):  # noqa: F811
+    async def run():
+        cfg = planning_config()
+        graph, cfg = await build(
+            [
+                call(
+                    "write_file",
+                    {"file_path": "/workspace/work/output.txt", "content": "premature"},
+                    "bad-write",
+                ),
+                call(
+                    "save_plan",
+                    {"title": "Plan", "markdown": "Read first, then write."},
+                    "save",
+                ),
+                call("submit_plan", {}, "submit"),
+            ],
+            cfg,
+        )
+        result = await graph.ainvoke(
+            {"messages": [("user", "plan first")]}, cfg, context=cfg["context"]
+        )
+        pending = result["__interrupt__"][0]
+        assert pending.value["type"] == "agent_plan_review"
+        assert result["runtime_plan"]["active"]
+        assert not (
+            DearWorkspaceBackend("tenant", "project", "dear-thread").root
+            / "work/output.txt"
+        ).exists()
 
     asyncio.run(run())

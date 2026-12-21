@@ -492,3 +492,32 @@ def test_app_lifespan_rejects_incomplete_explicit_configuration(
 
     with pytest.raises(langfuse.LangfuseConfigurationError):
         asyncio.run(run())
+
+
+def test_diagnostics_callback_records_plan_error_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from runtime_service.errors import RuntimeResolutionError
+
+    recorded: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        langfuse,
+        "log_diagnostic",
+        lambda event, fields: recorded.append((event, fields)),
+    )
+    monkeypatch.setattr(
+        langfuse, "record_diagnostic_event", lambda _event, _fields: None
+    )
+
+    callback = langfuse._RuntimeDiagnosticsCallback("dearflow_agent", {"run_id": "r1"})
+    callback.on_chain_error(
+        RuntimeResolutionError("runtime.plan.tool_denied"),
+        run_id="cb-1",
+        parent_run_id=None,
+    )
+    completed = [
+        fields for event, fields in recorded if event == "runtime.graph.completed"
+    ]
+    assert len(completed) == 1
+    assert completed[0]["outcome"] == "failed"
+    assert completed[0]["error_code"] == "runtime.plan.tool_denied"

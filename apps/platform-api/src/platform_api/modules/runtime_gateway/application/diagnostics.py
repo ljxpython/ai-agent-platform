@@ -6,6 +6,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 
 from platform_api.modules.runtime_gateway.domain.error_codes import (
     ModelErrorCode,
+    PlanErrorCode,
     WorkspaceErrorCode,
 )
 
@@ -14,7 +15,10 @@ Identifier = Annotated[
 ]
 Duration = Annotated[float, Field(ge=0, allow_inf_nan=False, strict=True)]
 ExecutionErrorCode = (
-    ModelErrorCode | WorkspaceErrorCode | Literal["runtime.loop.detected"]
+    ModelErrorCode
+    | WorkspaceErrorCode
+    | PlanErrorCode
+    | Literal["runtime.loop.detected"]
 )
 
 

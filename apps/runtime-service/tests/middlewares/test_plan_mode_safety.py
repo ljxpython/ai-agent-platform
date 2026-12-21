@@ -147,3 +147,63 @@ def test_planning_keeps_structured_system_blocks_and_metadata():
         return AIMessage(content="done")
 
     asyncio.run(PlanModeMiddleware().awrap_model_call(request, handler))
+
+
+def test_model_call_retries_denied_tool_and_recovers():
+    request = ModelRequest(
+        model=None,
+        tools=list(PLAN_TOOLS),
+        messages=[],
+        system_message=SystemMessage(content="sys"),
+        state={"runtime_plan": new_plan("execution").model_dump()},
+        runtime=SimpleNamespace(context={"plan_execution_id": "execution"}),
+    )
+    responses = iter(
+        [
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "write_file", "args": {}, "id": "bad-1"}],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "save_plan",
+                        "args": {"title": "P", "markdown": "M"},
+                        "id": "good-1",
+                    }
+                ],
+            ),
+        ]
+    )
+    seen_messages = []
+
+    async def handler(candidate):
+        seen_messages.append(list(candidate.messages))
+        return next(responses)
+
+    result = asyncio.run(PlanModeMiddleware().awrap_model_call(request, handler))
+    assert result.tool_calls[0]["name"] == "save_plan"
+    assert len(seen_messages) == 2
+    assert seen_messages[1][-1].type == "tool"
+    assert "write_file" in seen_messages[1][-1].content
+
+
+def test_model_call_raises_after_exhausting_plan_retries():
+    request = ModelRequest(
+        model=None,
+        tools=list(PLAN_TOOLS),
+        messages=[],
+        system_message=SystemMessage(content="sys"),
+        state={"runtime_plan": new_plan("execution").model_dump()},
+        runtime=SimpleNamespace(context={"plan_execution_id": "execution"}),
+    )
+
+    async def handler(_candidate):
+        return AIMessage(
+            content="",
+            tool_calls=[{"name": "write_file", "args": {}, "id": "bad"}],
+        )
+
+    with pytest.raises(RuntimeResolutionError, match="runtime.plan.tool_denied"):
+        asyncio.run(PlanModeMiddleware().awrap_model_call(request, handler))

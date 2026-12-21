@@ -18,7 +18,7 @@ Task23当前批准的双机迁移、单并发连续容量及合并后联合读�
 
 用户于2026-11-21批准沉淀OOM经验：Runtime内部CHAIN采集去重写入本仓经验库；有界取证、软内存阈值与Loki标签治理写入关联EvalFlow经验库，索引已更新。该知识提交仅文档；随后Task22的正式加载与生产验收单独留证。
 
-> **最后更新：** 2026-12-20（将并发 Sub-Agent 实时推流 `stream_subagent_with_progress`、可展开步骤提取 `extract_subagent_steps` 与证据来源归一化回填 `normalize_evidence_sources` 下沉到公共底座 `runtime/custom_graph_protocol.py`，修复双 ID 分裂跨轮正文错位与前端实时/完成态双层折叠及证据展示，并沉淀 [自定义 StateGraph 开发范式](../apps/runtime-service/docs/standards/custom-stategraph-integration.md) 与 `docs/lessons/runtime-service.md`；本地栈 5 服务保持运行。）
+> **最后更新：** 2026-12-21（完成 Plan Mode 越权容错与诊断透传治理 Task 1–3 及 Task 4 后端映射：`PlanModeMiddleware` 新增连续最多 2 次模型侧纠偏并保持 `awrap_tool_call` 零容忍，`dearflow_agent` 提示词消除规划态冲突，`langfuse.py`/`query.py` 与 `platform-api` 补齐 `runtime.plan.*` 错误码采集与中文分类；本地栈 5 服务已重载并通过 `deepseek-v4.1-flash` 真实浏览器闭环验证，详见 [Plan Mode 容错与诊断治理](projects/20261221-plan-mode-resilience-and-diagnostics/README.md)。）
 > **AI 读取规则：** 每次新会话开始前主动读此文件；改动完成后更新对应行。
 > **维护规则（渐进式快照）：**
 > - 「最近改动」只保留最新一条完整描述；新条目写入时将上一条折叠进「本月归并」
@@ -141,6 +141,8 @@ EvalFlow全链路专项在本仓仅追加通知同origin判定、旧评测工作
 2026-11-13 | **Agent 自动化评测首期交付**：EvalFlow 扩展完成历史评分/主动回归、20题、真实模型基线、门禁与Badcase审核；三次开发集运行保留 KnowledgeRetention 分歧，holdout曾用于裁判诊断。真实CI、生产发布和全新盲测集后置，详见项目 Final 记录。
 
 ## 本月归并
+
+2026-12-20 | 将并发 Sub-Agent 实时推流、步骤提取与证据归一化下沉到 `custom_graph_protocol.py`，沉淀自定义 StateGraph 开发范式。
 
 2026-12-04 | 评测体系优化第 1 波收口（`sshmy1` + `sshmy2` 部署与真实模型 `/browser` 验证通过）。
 

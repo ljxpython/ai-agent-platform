@@ -16,7 +16,7 @@ from typing import Any
 import httpx
 from langfuse.api.client import AsyncLangfuseAPI
 
-from runtime_service.errors import WORKSPACE_ERROR_CODES
+from runtime_service.errors import PLAN_ERROR_CODES, WORKSPACE_ERROR_CODES
 from runtime_service.observability.diagnostics import (
     loop_detection_fields,
     trace_id_for,
@@ -264,7 +264,10 @@ def _project(
             error_code
             if isinstance(error_code, str)
             and error_code
-            in MODEL_ERROR_CODES | WORKSPACE_ERROR_CODES | {"runtime.loop.detected"}
+            in MODEL_ERROR_CODES
+            | WORKSPACE_ERROR_CODES
+            | PLAN_ERROR_CODES
+            | {"runtime.loop.detected"}
             else None
         )
         if event in {"runtime.prepare.completed", "runtime.retry.completed"}:

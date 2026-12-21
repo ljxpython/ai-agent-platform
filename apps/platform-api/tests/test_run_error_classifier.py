@@ -64,3 +64,10 @@ def test_classify_fallback_default():
     res = classify_run_error(error_code="some_unknown_weird_error")
     assert res["reason_code"] == "some_unknown_weird_error"
     assert "可点击【查看排障详情】" in res["follow_up"]
+
+
+def test_classify_plan_mode_errors():
+    res = classify_run_error(error_code="runtime.plan.tool_denied")
+    assert res["reason_code"] == "runtime.plan.tool_denied"
+    assert res["reason_text"] == "规划期间不可执行此工具"
+    assert "save_plan" in res["follow_up"]
