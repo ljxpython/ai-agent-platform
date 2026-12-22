@@ -302,6 +302,14 @@ def build_platform_executors(
                         approval_snapshots.append(
                             {"turn_index": turn_idx, "decision": dec, "artifacts_before": (pre_ev or {}).get("artifacts") or {}}
                         )
+                        log_fn(
+                            "INFO",
+                            case.case_key,
+                            (
+                                f"[{case.case_key} #{attempt_idx}] 捕获静态中断(approval) "
+                                f"-> 决策={dec} ({interrupt_loops}/20)"
+                            ),
+                        )
                         resume_payload = {
                             it["id"]: {
                                 "decisions": [{"type": dec} for _ in (it.get("value") or {}).get("action_requests", [{}])]

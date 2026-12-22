@@ -9,9 +9,9 @@
 
 2. **多轮让 Agent 修改代码/脚本并运行验证的写法**：
    - 控制面目前不提供考后独立隐藏判题命令，标准做法为：
-     1) 把待修改代码放入 `fixture`（如 `calc.py`），把测试脚本也放入 `fixture`（如 `tests/test_calc.py`）并勾选 `protected_unchanged` 防止 Agent 偷改测试；
-     2) 在提问和 `simulation.goal` 中明确要求 Agent 仅修改业务文件并在沙箱内调用 `execute` 运行测试命令（如 `pytest`）；
-     3) 在 `tool_constraints` 配置 `{"required": ["read_file", "edit_file", "execute"], "sequence": ["edit_file", "execute"]}`（执行器会在 `allow_whitelisted` 下自动放行 `execute`，也可在 `expectations.approval_allow` 中用 `{"execute": ["pytest"]}` 精确限定命令前缀；`tool_approval_policy` 不得设为 `"reject"`）；
+     1) 把待修改代码放入 `fixture`（如 `calc.py`），把基于 Python 标准库 `unittest` 的测试脚本放入 `fixture`（如 `test_calc.py`）并勾选 `protected_unchanged` 防止 Agent 偷改测试（**严禁假设无外网隔离沙箱预装了 `pytest` 等第三方测试框架**，统一使用 `python3 -m unittest` 或纯标准库断言脚本）；
+     2) 优先启用 `simulation` 动态多轮仿真（不要退化成静态单轮）：在首轮提问与 `simulation.goal` 中明确要求 Agent 仅修改业务文件并在沙箱内调用 `execute` 运行标准库测试命令（如 `python3 -m unittest test_calc.py -v`）；
+     3) 在 `tool_constraints` 配置 `{"required": ["read_file", "edit_file", "execute"], "sequence": ["edit_file", "execute"]}`（执行器会在 `allow_whitelisted` 下自动放行 `execute`，也可在 `expectations.approval_allow` 中用 `{"execute": ["python3 -m unittest", "python -m unittest"]}` 精确限定命令前缀；`tool_approval_policy` 不得设为 `"reject"`）；
      4) 结合 `artifact_correct` 与 `EvidenceBoundary` 检查修改内容及运行通过证据；
      5) 注：仅在必须运行代码/脚本/测试命令时才在 `tool_constraints.required` 中要求 `execute`（或配置 `approval_allow.execute`）；几行 CSV/JSON 的读取与计算题不得强绑 `execute`，也不要在题干中要求执行脚本却不放行 `execute`。
 

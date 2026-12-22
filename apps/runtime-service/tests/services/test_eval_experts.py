@@ -360,16 +360,17 @@ def test_copilot_validate_case_draft_execute_approval_checks():
     assert any(
         "allow_whitelisted 会拦截 execute" in w for w in warned.get("warnings", [])
     )
+    assert any("未预装 pytest" in w for w in warned.get("warnings", []))
 
-    # 3. 放行 execute（required 或 approval_allow.execute）后无该警告
+    # 3. 改用标准库 unittest 并放行 execute 后无上述警告
     clean = validate_case_draft(
         {
             "case_key": "df-exec-clean",
             "simulation": {
-                "goal": "修复脚本后运行 pytest 验证并输出报告",
+                "goal": "修复脚本后运行 unittest 验证并输出报告",
             },
             "expectations": {
-                "approval_allow": {"execute": ["pytest"]},
+                "approval_allow": {"execute": ["python3 -m unittest"]},
             },
             "metrics": ["completion", "ConversationalGEval"],
         }

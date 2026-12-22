@@ -349,6 +349,10 @@ def validate_case_draft(
         warnings.append(
             "题干或目标要求运行脚本/测试，但未在 expectations.tool_constraints.required 或 expectations.approval_allow 中放行 execute；默认 allow_whitelisted 会拦截 execute 调用。"
         )
+    if "pytest" in prompt_text.lower():
+        warnings.append(
+            "隔离沙箱环境可能未预装 pytest 且无外网，建议优先使用 Python 标准库 unittest（python3 -m unittest）编写和运行测试，避免被测 Agent 陷入找 pytest 的死循环。"
+        )
     placeholders = set(re.findall(r"\{\{([^{}]+)\}\}", prompt_text))
     missing_ph = sorted(p for p in placeholders if p not in declared_fixtures)
     if missing_ph:
