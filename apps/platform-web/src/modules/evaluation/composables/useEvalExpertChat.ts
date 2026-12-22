@@ -6,6 +6,7 @@ import {
   deleteExpertThread,
   getExpertThreadState,
   getRunDetail,
+  joinExpertRunStream,
   listExpertThreads,
   respondExpertInterrupt,
   streamExpertTurn,
@@ -435,12 +436,42 @@ export function useEvalExpertChat(
     _saveLastThread(targetId, refId);
     try {
       const state = await getExpertThreadState(projectId.value, targetId);
+      if (threadId.value !== targetId || disposed) return;
       messages.value = state.messages.map((m) => {
         const item: ExpertMessage = { ...m };
         _applyStructuredArtifacts(item);
         return item;
       });
       pendingInterrupts.value = state.interrupts;
+      if (state.status === "error") {
+        error.value = state.last_error || "最近一次对话执行失败，请重试。";
+        return;
+      }
+      if (state.status === "busy") {
+        const baselineCount = _countEffectiveAssistantMessages(messages.value);
+        const baselineLast =
+          [...messages.value].reverse().find((m) => m.role === "assistant")
+            ?.content || "";
+        streaming.value = true;
+        activeAbortController = new AbortController();
+        activeExpertRunId = state.active_run_id ?? null;
+        manuallyAborted = false;
+        try {
+          await _resumeOrPollActiveRun(
+            projectId.value,
+            targetId,
+            activeExpertRunId,
+            baselineCount,
+            baselineLast,
+            "对话执行失败，请重试。",
+            state,
+          );
+        } finally {
+          activeAbortController = null;
+          activeExpertRunId = null;
+          streaming.value = false;
+        }
+      }
     } catch (cause) {
       error.value = resolvePlatformHttpErrorMessage(
         cause,
@@ -584,6 +615,141 @@ export function useEvalExpertChat(
     ).length;
   }
 
+  function _syncStateSnapshot(
+    snapshot: Awaited<ReturnType<typeof getExpertThreadState>>,
+  ): ExpertMessage[] {
+    if (snapshot.interrupts.length > 0) {
+      pendingInterrupts.value = snapshot.interrupts;
+    }
+    const synced = snapshot.messages.map((m) => {
+      const item: ExpertMessage = { ...m };
+      _applyStructuredArtifacts(item);
+      return item;
+    });
+    if (synced.length > 0) {
+      messages.value = synced;
+    }
+    return synced;
+  }
+
+  async function _resumeOrPollActiveRun(
+    targetProjectId: string,
+    targetThreadId: string,
+    runId: string | null,
+    baselineAssistantCount: number,
+    baselineLastContent: string,
+    formattedError: string,
+    initialState?: Awaited<ReturnType<typeof getExpertThreadState>>,
+  ) {
+    const gen = recoveryGeneration;
+    const isStale = () =>
+      disposed ||
+      gen !== recoveryGeneration ||
+      threadId.value !== targetThreadId;
+
+    let state =
+      initialState ??
+      (await getExpertThreadState(targetProjectId, targetThreadId));
+    if (isStale()) return;
+
+    let syncedMessages = _syncStateSnapshot(state);
+    const resolvedRunId = runId || state.active_run_id || null;
+
+    if (state.status === "busy" && resolvedRunId) {
+      const lastMsg = messages.value[messages.value.length - 1];
+      const targetMsg: ExpertMessage =
+        lastMsg && lastMsg.role === "assistant"
+          ? lastMsg
+          : {
+              id: `a-resume-${Date.now()}`,
+              role: "assistant",
+              content: "",
+            };
+      if (targetMsg !== lastMsg) {
+        messages.value = [...messages.value, targetMsg];
+      }
+      activeExpertRunId = resolvedRunId;
+      error.value = "";
+      try {
+        const finalText = await joinExpertRunStream(
+          targetProjectId,
+          targetThreadId,
+          resolvedRunId,
+          _streamCallbacks(targetMsg),
+          activeAbortController?.signal,
+        );
+        if (isStale() || manuallyAborted) return;
+        targetMsg.content = finalText || targetMsg.content;
+        _applyStructuredArtifacts(targetMsg);
+        targetMsg.toolProgress = undefined;
+        messages.value = [...messages.value];
+        await _syncPendingInterrupts();
+        if (isStale()) return;
+        if (
+          pendingInterrupts.value.length > 0 ||
+          targetMsg.content.trim() ||
+          targetMsg.reasoning?.trim()
+        ) {
+          error.value = "";
+          return;
+        }
+      } catch (joinErr) {
+        targetMsg.toolProgress = undefined;
+        if (
+          isStale() ||
+          manuallyAborted ||
+          (joinErr instanceof DOMException && joinErr.name === "AbortError")
+        ) {
+          return;
+        }
+      }
+      state = await getExpertThreadState(targetProjectId, targetThreadId);
+      if (isStale()) return;
+      syncedMessages = _syncStateSnapshot(state);
+    }
+
+    if (state.status === "busy") {
+      error.value = "流式连接已断开，正在后台同步最新执行进度...";
+    }
+    let attempts = 0;
+    while (state.status === "busy" && attempts < 210 && !isStale()) {
+      attempts += 1;
+      const delayMs = attempts <= 20 ? 1500 : 3000;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      if (isStale()) return;
+      state = await getExpertThreadState(targetProjectId, targetThreadId);
+      if (isStale()) return;
+      syncedMessages = _syncStateSnapshot(state);
+    }
+
+    if (isStale()) return;
+
+    const nextAssistantCount = _countEffectiveAssistantMessages(syncedMessages);
+    const lastAssistant = [...syncedMessages]
+      .reverse()
+      .find((m) => m.role === "assistant");
+    const hasNewReply =
+      nextAssistantCount > baselineAssistantCount ||
+      Boolean(
+        lastAssistant &&
+        lastAssistant.content.trim() &&
+        lastAssistant.content !== baselineLastContent,
+      );
+
+    if (
+      state.status !== "error" &&
+      (state.interrupts.length > 0 || hasNewReply)
+    ) {
+      error.value = "";
+      return;
+    }
+
+    error.value =
+      state.status === "error" && state.last_error
+        ? state.last_error
+        : formattedError;
+  }
+
   async function _recoverAfterStreamError(
     cause: unknown,
     fallbackMessage: string,
@@ -605,93 +771,16 @@ export function useEvalExpertChat(
       return;
     }
 
-    const syncStateSnapshot = (
-      snapshot: Awaited<ReturnType<typeof getExpertThreadState>>,
-    ): ExpertMessage[] => {
-      if (snapshot.interrupts.length > 0) {
-        pendingInterrupts.value = snapshot.interrupts;
-      }
-      const synced = snapshot.messages.map((m) => {
-        const item: ExpertMessage = { ...m };
-        _applyStructuredArtifacts(item);
-        return item;
-      });
-      if (synced.length > 0) {
-        messages.value = synced;
-      }
-      return synced;
-    };
-
     try {
-      let state = await getExpertThreadState(targetProjectId, targetThreadId);
-      if (
-        disposed ||
-        gen !== recoveryGeneration ||
-        threadId.value !== targetThreadId
-      ) {
-        return;
-      }
-      let syncedMessages = syncStateSnapshot(state);
-      if (state.status === "busy") {
-        error.value = "流式连接已断开，正在后台同步最新执行进度...";
-      }
-      let attempts = 0;
-      while (
-        state.status === "busy" &&
-        attempts < 210 &&
-        !disposed &&
-        gen === recoveryGeneration &&
-        threadId.value === targetThreadId
-      ) {
-        attempts += 1;
-        const delayMs = attempts <= 20 ? 1500 : 3000;
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
-        if (
-          disposed ||
-          gen !== recoveryGeneration ||
-          threadId.value !== targetThreadId
-        ) {
-          return;
-        }
-        state = await getExpertThreadState(targetProjectId, targetThreadId);
-        if (
-          disposed ||
-          gen !== recoveryGeneration ||
-          threadId.value !== targetThreadId
-        ) {
-          return;
-        }
-        syncedMessages = syncStateSnapshot(state);
-      }
-
-      if (
-        disposed ||
-        gen !== recoveryGeneration ||
-        threadId.value !== targetThreadId
-      ) {
-        return;
-      }
-
-      const nextAssistantCount =
-        _countEffectiveAssistantMessages(syncedMessages);
-      const lastAssistant = [...syncedMessages]
-        .reverse()
-        .find((m) => m.role === "assistant");
-      const hasNewReply =
-        nextAssistantCount > baselineAssistantCount ||
-        Boolean(
-          lastAssistant &&
-          lastAssistant.content.trim() &&
-          lastAssistant.content !== baselineLastContent,
-        );
-
-      if (
-        state.status !== "error" &&
-        (state.interrupts.length > 0 || hasNewReply)
-      ) {
-        error.value = "";
-        return;
-      }
+      await _resumeOrPollActiveRun(
+        targetProjectId,
+        targetThreadId,
+        activeExpertRunId,
+        baselineAssistantCount,
+        baselineLastContent,
+        formattedError,
+      );
+      return;
     } catch {
       // 回捞失败则保留原始错误提示
     }

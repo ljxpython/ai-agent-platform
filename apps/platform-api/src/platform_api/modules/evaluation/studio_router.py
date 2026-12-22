@@ -2275,12 +2275,76 @@ async def get_expert_thread_state(
     status, interrupts, messages = await _load_expert_interrupts(
         gateway, actor=actor, project_id=pid, thread_id=thread_id
     )
+    active_run_id: str | None = None
+    last_error: str | None = None
+    if status in {"busy", "error"}:
+        try:
+            runs = await gateway.list_thread_runs(
+                actor=actor,
+                project_id=pid,
+                thread_id=thread_id,
+                params={"limit": 5},
+            )
+            if isinstance(runs, list):
+                for run in runs:
+                    if not isinstance(run, dict):
+                        continue
+                    run_status = str(run.get("status") or "").lower()
+                    if run_status in {"pending", "running"} and not active_run_id:
+                        rid = str(run.get("run_id") or "").strip()
+                        if rid:
+                            active_run_id = rid
+                    elif run_status == "error" and not last_error:
+                        raw_err = (
+                            run.get("safe_error_summary")
+                            or run.get("error_message")
+                            or run.get("error")
+                        )
+                        if isinstance(raw_err, dict):
+                            raw_err = raw_err.get("message") or raw_err.get("code")
+                        if isinstance(raw_err, str) and raw_err.strip():
+                            last_error = raw_err.strip()[:300]
+        except Exception:  # noqa: BLE001
+            pass
+        if status == "error" and not last_error:
+            last_error = "最近一次执行失败（例如上游模型服务暂时不可用），请重试。"
     return {
         "thread_id": thread_id,
         "status": status,
         "interrupts": interrupts,
         "messages": messages,
+        "active_run_id": active_run_id,
+        "last_error": last_error,
     }
+
+
+@router.get("/studio/experts/threads/{thread_id}/runs/{run_id}/stream")
+async def join_expert_run_stream(
+    request: Request,
+    thread_id: str,
+    run_id: str,
+    actor: ActorContext = Depends(get_actor_context),
+    gateway: RuntimeGatewayService = Depends(get_runtime_gateway_service),
+) -> Any:
+    pid = _authorize_project(request, actor, PermissionCode.PROJECT_EVALUATION_READ)
+    stream = await gateway.join_thread_run_stream(
+        actor=actor,
+        project_id=pid,
+        thread_id=thread_id,
+        run_id=run_id,
+        params={
+            "stream_mode": ["messages", "values", "updates"],
+            "stream_resumable": True,
+        },
+    )
+    return _runtime_sse_response(
+        request,
+        stream,
+        thread_id=thread_id,
+        run_id=run_id,
+        stream_kind="run",
+        protocol=False,
+    )
 
 
 @router.post("/studio/experts/threads/{thread_id}/stream")

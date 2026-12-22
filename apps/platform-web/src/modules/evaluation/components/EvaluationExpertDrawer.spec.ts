@@ -689,6 +689,14 @@ describe("评测双专家工业级流式推理与抽屉渲染", () => {
     vi.spyOn(studioService, "createExpertThread").mockResolvedValue({
       thread_id: "th-prog-1",
     });
+    vi.spyOn(studioService, "getExpertThreadState").mockResolvedValue({
+      thread_id: "th-prog-1",
+      status: "idle",
+      active_run_id: null,
+      last_error: null,
+      interrupts: [],
+      messages: [],
+    });
     let resolveTurn!: (v: string) => void;
     vi.spyOn(studioService, "streamExpertTurn").mockImplementation(
       async (_pid, _tid, _payload, callbacks) => {
@@ -836,5 +844,112 @@ describe("评测双专家工业级流式推理与抽屉渲染", () => {
     expect(parsedWrapped).toHaveLength(1);
     expect(parsedWrapped[0].case_key).toBe("df-wrapped-01");
     expect(String(parsedWrapped[0].turns[0].content)).toContain("```json");
+  });
+
+  it("重开抽屉时若线程仍为 busy 且存在 active_run_id，自动调用 joinExpertRunStream 续流输出", async () => {
+    window.localStorage.setItem(
+      "eval_expert_last_thread:proj-1:eval_copilot:suite-resume-1",
+      "th-busy-1",
+    );
+    vi.spyOn(studioService, "listExpertThreads").mockResolvedValue([
+      { thread_id: "th-busy-1", title: "进行中会话", status: "busy" },
+    ]);
+    vi.spyOn(studioService, "getExpertThreadState").mockResolvedValue({
+      thread_id: "th-busy-1",
+      status: "busy",
+      active_run_id: "run-busy-1",
+      last_error: null,
+      interrupts: [],
+      messages: [{ id: "u-1", role: "user", content: "生成评测集" }],
+    });
+    const joinSpy = vi
+      .spyOn(studioService, "joinExpertRunStream")
+      .mockImplementation(async (_pid, _tid, _rid, callbacks) => {
+        callbacks.onChunk("这是续流恢复后的出题建议");
+        return "这是续流恢复后的出题建议";
+      });
+
+    const wrapper = mount(EvaluationExpertDrawer, {
+      props: {
+        show: true,
+        projectId: "proj-1",
+        kind: "eval_copilot",
+        refId: "suite-resume-1",
+        defaultModelId: "deepseek-v4.1-flash",
+      },
+      global: {
+        stubs: {
+          BaseDrawer: { template: "<div><slot /></div>" },
+          BaseButton: { template: "<button><slot /></button>" },
+          BaseIcon: true,
+          BaseInput: true,
+          ChatModelSelector: true,
+          StateBanner: true,
+          StatusPill: true,
+          MarkdownContent: {
+            props: ["content"],
+            template: "<div class='md-out'>{{ content }}</div>",
+          },
+        },
+      },
+    });
+    await flushPromises();
+
+    expect(joinSpy).toHaveBeenCalledWith(
+      "proj-1",
+      "th-busy-1",
+      "run-busy-1",
+      expect.any(Object),
+      expect.any(AbortSignal),
+    );
+    expect(wrapper.text()).toContain("这是续流恢复后的出题建议");
+  });
+
+  it("重开抽屉时若线程为 error 状态，显示 last_error 提示而非静默空白", async () => {
+    window.localStorage.setItem(
+      "eval_expert_last_thread:proj-1:eval_copilot:suite-err-1",
+      "th-err-1",
+    );
+    vi.spyOn(studioService, "listExpertThreads").mockResolvedValue([
+      { thread_id: "th-err-1", title: "失败会话", status: "error" },
+    ]);
+    vi.spyOn(studioService, "getExpertThreadState").mockResolvedValue({
+      thread_id: "th-err-1",
+      status: "error",
+      active_run_id: null,
+      last_error: "Upstream gateway returned 5xx error",
+      interrupts: [],
+      messages: [{ id: "u-1", role: "user", content: "检查脚本" }],
+    });
+
+    const wrapper = mount(EvaluationExpertDrawer, {
+      props: {
+        show: true,
+        projectId: "proj-1",
+        kind: "eval_copilot",
+        refId: "suite-err-1",
+        defaultModelId: "deepseek-v4.1-flash",
+      },
+      global: {
+        stubs: {
+          BaseDrawer: { template: "<div><slot /></div>" },
+          BaseButton: { template: "<button><slot /></button>" },
+          BaseIcon: true,
+          BaseInput: true,
+          ChatModelSelector: true,
+          StateBanner: {
+            props: ["title", "description"],
+            template: "<div class='state-banner'>{{ description }}</div>",
+          },
+          StatusPill: true,
+          MarkdownContent: true,
+        },
+      },
+    });
+    await flushPromises();
+
+    expect(wrapper.find(".state-banner").text()).toContain(
+      "Upstream gateway returned 5xx error",
+    );
   });
 });

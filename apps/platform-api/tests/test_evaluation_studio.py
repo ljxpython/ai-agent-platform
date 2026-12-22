@@ -3792,3 +3792,63 @@ def test_bad_case_candidates_filters_converted_and_eval_threads() -> None:
     assert inc_items[t_converted]["already_converted"] is True
     assert t_eval_run not in inc_items
     assert t_expert not in inc_items
+
+
+def test_expert_thread_state_returns_active_run_and_error_and_join_stream() -> None:
+    from types import SimpleNamespace as NS
+    from unittest.mock import AsyncMock
+
+    from platform_api.modules.evaluation import studio_router
+
+    app, _factory, project_id, _tp, _aid, _mid, _ = _make_app()
+    client = TestClient(app)
+    headers = {"x-project-id": project_id}
+
+    async def _fake_stream():
+        yield b'event: messages\ndata: [{"id":"m1","content":"ok"}]\n\n'
+
+    mock_gateway = NS(
+        get_thread_state=AsyncMock(
+            side_effect=[
+                {"status": "busy", "values": {"messages": []}, "interrupts": []},
+                {"status": "error", "values": {"messages": []}, "interrupts": []},
+            ]
+        ),
+        list_thread_runs=AsyncMock(
+            side_effect=[
+                [{"run_id": "run-live-1", "status": "running"}],
+                [
+                    {
+                        "run_id": "run-err-1",
+                        "status": "error",
+                        "safe_error_summary": "Upstream gateway returned 5xx error",
+                    }
+                ],
+            ]
+        ),
+        join_thread_run_stream=AsyncMock(return_value=_fake_stream()),
+    )
+    app.dependency_overrides[studio_router.get_runtime_gateway_service] = (
+        lambda: mock_gateway
+    )
+
+    resp_busy = client.get(
+        "/api/evaluation/studio/experts/threads/th-1/state", headers=headers
+    )
+    assert resp_busy.status_code == 200
+    assert resp_busy.json()["active_run_id"] == "run-live-1"
+    assert resp_busy.json()["last_error"] is None
+
+    resp_err = client.get(
+        "/api/evaluation/studio/experts/threads/th-1/state", headers=headers
+    )
+    assert resp_err.status_code == 200
+    assert resp_err.json()["active_run_id"] is None
+    assert "Upstream gateway returned 5xx error" in resp_err.json()["last_error"]
+
+    resp_stream = client.get(
+        "/api/evaluation/studio/experts/threads/th-1/runs/run-live-1/stream",
+        headers=headers,
+    )
+    assert resp_stream.status_code == 200
+    assert "event: messages" in resp_stream.text

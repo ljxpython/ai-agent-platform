@@ -1320,6 +1320,8 @@ export async function getExpertThreadState(
 ): Promise<{
   thread_id: string;
   status?: string | null;
+  active_run_id?: string | null;
+  last_error?: string | null;
   interrupts: ExpertInterruptRequest[];
   messages: Array<{
     id: string;
@@ -1332,6 +1334,8 @@ export async function getExpertThreadState(
   const { data } = await platformHttpClient.get<{
     thread_id: string;
     status?: string | null;
+    active_run_id?: string | null;
+    last_error?: string | null;
     interrupts?: unknown;
     messages?: Array<{
       id: string;
@@ -1371,6 +1375,8 @@ export async function getExpertThreadState(
   return {
     thread_id: data.thread_id,
     status: data.status,
+    active_run_id: data.active_run_id ?? null,
+    last_error: data.last_error ?? null,
     interrupts: data.interrupts ? parseExpertInterrupts(data.interrupts) : [],
     messages,
   };
@@ -1986,6 +1992,26 @@ export async function streamExpertTurn(
       "x-project-id": projectId,
     },
     body: JSON.stringify(payload),
+    signal,
+  });
+  return consumeExpertSseResponse(response, callbacks);
+}
+
+export async function joinExpertRunStream(
+  projectId: string,
+  threadId: string,
+  runId: string,
+  callbacks: ExpertStreamCallbacks,
+  signal?: AbortSignal,
+): Promise<string> {
+  const authorizedFetch = createLanggraphAuthorizedFetch();
+  const base = platformApiBaseUrl.replace(/\/+$/, "");
+  const url = `${base}/api/evaluation/studio/experts/threads/${encodeURIComponent(threadId)}/runs/${encodeURIComponent(runId)}/stream`;
+  const response = await authorizedFetch(url, {
+    method: "GET",
+    headers: {
+      "x-project-id": projectId,
+    },
     signal,
   });
   return consumeExpertSseResponse(response, callbacks);

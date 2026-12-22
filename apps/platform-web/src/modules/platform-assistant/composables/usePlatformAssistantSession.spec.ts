@@ -437,4 +437,101 @@ describe("助手会话失败与项目作用域", () => {
     expect(session.turnStatus.value).toBe("idle");
     expect(session.messages.value[1]?.content).toBe("续流完成结论");
   });
+
+  it("loadThread 发现后台仍有 running 的 Run 时自动调用 joinStream 续流输出", async () => {
+    const store = usePlatformAssistantStore();
+    const config = {
+      project_id: "p",
+      personal_project: true,
+      assistant_id: "platform_assistant",
+      agent_id: "a",
+      model_id: "m",
+      history: true,
+    };
+    store.bootstrapConfig = config;
+    vi.spyOn(store, "ensureBootstrap").mockResolvedValue(config);
+
+    async function* resumedStream() {
+      yield {
+        event: "messages",
+        data: [
+          {
+            event: "content-block-delta",
+            delta: { text: "刷新后继续吐出的内容" },
+          },
+        ],
+      };
+    }
+
+    const joinStream = vi.fn().mockReturnValue(resumedStream());
+    const getState = vi
+      .fn()
+      .mockResolvedValueOnce({
+        values: { messages: [{ type: "human", content: "排查问题" }] },
+        interrupts: [],
+      })
+      .mockResolvedValueOnce({
+        values: {
+          messages: [
+            { type: "human", content: "排查问题" },
+            { type: "ai", content: "刷新后继续吐出的内容" },
+          ],
+        },
+        interrupts: [],
+      });
+
+    vi.mocked(createAssistantScopedClient).mockReturnValue({
+      threads: { getState },
+      runs: {
+        list: vi
+          .fn()
+          .mockResolvedValue([{ run_id: "run-active-99", status: "running" }]),
+        joinStream,
+        get: vi.fn().mockResolvedValue({ status: "success" }),
+      },
+    } as unknown as ReturnType<typeof createAssistantScopedClient>);
+
+    const session = usePlatformAssistantSession();
+    await session.loadThread("t-refresh-1");
+
+    expect(joinStream).toHaveBeenCalledWith("t-refresh-1", "run-active-99", {
+      streamMode: ["messages", "values"],
+    });
+    expect(session.turnStatus.value).toBe("idle");
+    expect(session.messages.value[1]?.content).toBe("刷新后继续吐出的内容");
+  });
+
+  it("loadThread 发现最新 Run 为 error 且无回复时设置错误提示", async () => {
+    const store = usePlatformAssistantStore();
+    const config = {
+      project_id: "p",
+      personal_project: true,
+      assistant_id: "platform_assistant",
+      agent_id: "a",
+      model_id: "m",
+      history: true,
+    };
+    store.bootstrapConfig = config;
+    vi.spyOn(store, "ensureBootstrap").mockResolvedValue(config);
+
+    vi.mocked(createAssistantScopedClient).mockReturnValue({
+      threads: {
+        getState: vi.fn().mockResolvedValue({
+          values: { messages: [{ type: "human", content: "排查问题" }] },
+          interrupts: [],
+        }),
+      },
+      runs: {
+        list: vi
+          .fn()
+          .mockResolvedValue([{ run_id: "run-err-1", status: "error" }]),
+      },
+    } as unknown as ReturnType<typeof createAssistantScopedClient>);
+
+    const session = usePlatformAssistantSession();
+    await session.loadThread("t-err-1");
+
+    expect(session.turnStatus.value).toBe("error");
+    expect(session.errorBanner.value).toContain("最近一次执行失败");
+  });
 });

@@ -346,6 +346,57 @@ export function usePlatformAssistantSession() {
       }
 
       pendingReview.value = null;
+
+      // 若页面刷新/抽屉重开时后台仍有未完成的 Run，自动接管续流或轮询；若最近 Run 已失败且无回复，提示错误。
+      const runsApi = client.runs as unknown as {
+        list?: (
+          threadId: string,
+          options?: { limit?: number },
+        ) => Promise<Array<{ run_id?: string; status?: string }>>;
+      };
+      if (typeof runsApi.list === "function") {
+        try {
+          const runs = await runsApi.list(targetThreadId, { limit: 3 });
+          if (operation !== operationGeneration) return;
+          if (Array.isArray(runs) && runs.length > 0) {
+            const activeRun = runs.find((r) =>
+              ["pending", "running"].includes(
+                String(r?.status || "").toLowerCase(),
+              ),
+            );
+            if (activeRun?.run_id) {
+              currentRunId.value = String(activeRun.run_id);
+              const baselineCount = countEffectiveAssistantMessages(
+                messages.value,
+              );
+              const baselineLast =
+                [...messages.value]
+                  .reverse()
+                  .find((m) => m.role === "assistant")?.content || "";
+              await recoverAfterStreamError(
+                new Error("流式连接已断开，正在恢复输出..."),
+                operation,
+                targetThreadId,
+                baselineCount,
+                baselineLast,
+                "会话恢复失败，请重试",
+              );
+              return;
+            }
+            const latestStatus = String(runs[0]?.status || "").toLowerCase();
+            const lastMsg = messages.value[messages.value.length - 1];
+            if (latestStatus === "error" && lastMsg?.role === "user") {
+              turnStatus.value = "error";
+              errorBanner.value =
+                "最近一次执行失败（例如上游模型服务暂时不可用），请重试。";
+              return;
+            }
+          }
+        } catch {
+          // runs.list 不可用时不影响历史消息读取
+        }
+      }
+
       turnStatus.value = "idle";
     } catch (err: unknown) {
       if (operation !== operationGeneration) return;
