@@ -29,7 +29,7 @@ from platform_api.modules.evaluation.targets import (
     _DEFAULT_GRAPH_FEATURES,
     infer_case_required_capabilities,
 )
-from platform_api.modules.projects.models import ProjectRecord
+from platform_api.modules.projects.models import ProjectMemberRecord, ProjectRecord
 from platform_api.modules.runtime_catalog.infra.sqlalchemy.models import (
     RuntimeCatalogModelRecord,
 )
@@ -3050,6 +3050,172 @@ def copilot_save_cases(
     }
 
 
+def list_copilot_trial_targets(
+    factory,
+    *,
+    project_id: str,
+    suite_id: str | None = None,
+    user_id: str | None = None,
+    is_super_admin: bool = False,
+) -> dict[str, Any]:
+    """Return available target projects, active agents, enabled models, and project suites for HITL selection."""
+    with session_scope(factory) as session:
+        suite = (
+            _require_readable_suite(session, suite_id, project_id) if suite_id else None
+        )
+        sandbox_rows = session.scalars(
+            select(EvalSandboxProject).where(EvalSandboxProject.is_sandbox.is_(True))
+        ).all()
+        sandbox_ids = {str(r.project_id) for r in sandbox_rows}
+
+        all_projects = session.scalars(
+            select(ProjectRecord).order_by(ProjectRecord.name.asc())
+        ).all()
+        proj_names = {str(p.id): p.name for p in all_projects}
+
+        candidate_pids: list[str] = []
+        for pid in [project_id, *sorted(sandbox_ids)]:
+            if pid and pid not in candidate_pids:
+                candidate_pids.append(pid)
+
+        if is_super_admin:
+            for p in all_projects:
+                pid = str(p.id)
+                if pid not in candidate_pids:
+                    candidate_pids.append(pid)
+        elif user_id:
+            user_uuid = _safe_uuid(user_id)
+            if user_uuid is not None:
+                member_rows = session.scalars(
+                    select(ProjectMemberRecord).where(
+                        ProjectMemberRecord.user_id == user_uuid
+                    )
+                ).all()
+                for mr in member_rows:
+                    pid = str(mr.project_id)
+                    if pid not in candidate_pids:
+                        candidate_pids.append(pid)
+        projects_payload: list[dict[str, Any]] = []
+        for pid in candidate_pids:
+            pid_uuid = _safe_uuid(pid)
+            agents = (
+                session.scalars(
+                    select(AgentRecord)
+                    .where(
+                        AgentRecord.project_id == pid_uuid,
+                        AgentRecord.status == "active",
+                    )
+                    .order_by(AgentRecord.name.asc())
+                ).all()
+                if pid_uuid is not None
+                else []
+            )
+            if not agents and pid != project_id:
+                continue
+            projects_payload.append(
+                {
+                    "project_id": pid,
+                    "name": proj_names.get(pid, pid[:8]),
+                    "is_sandbox": pid in sandbox_ids,
+                    "agents": [
+                        {
+                            "id": str(a.id),
+                            "name": a.name,
+                            "graph_id": a.graph_id,
+                        }
+                        for a in agents
+                    ],
+                }
+            )
+
+        models = session.scalars(
+            select(RuntimeCatalogModelRecord)
+            .where(RuntimeCatalogModelRecord.enabled.is_(True))
+            .order_by(
+                RuntimeCatalogModelRecord.provider.asc(),
+                RuntimeCatalogModelRecord.model_name.asc(),
+            )
+        ).all()
+        safe_models = [
+            m for m in models if "broken" not in (m.model_name or "").lower()
+        ]
+        models_payload = [
+            {
+                "id": str(m.id),
+                "model_name": m.model_name,
+                "display_name": m.display_name or m.model_name,
+                "provider": m.provider,
+            }
+            for m in safe_models
+        ]
+
+        suites = session.scalars(
+            select(EvalSuite)
+            .where(EvalSuite.owner_project_id == project_id)
+            .order_by(EvalSuite.updated_at.desc())
+        ).all()
+        suites_payload = [
+            {
+                "id": str(s.id),
+                "name": s.name,
+                "default_graph_id": s.default_graph_id,
+            }
+            for s in suites
+        ]
+
+        preferred_pid = (
+            project_id
+            if project_id in sandbox_ids
+            else next(
+                (
+                    p["project_id"]
+                    for p in projects_payload
+                    if p["is_sandbox"] and p["agents"]
+                ),
+                project_id,
+            )
+        )
+        preferred_proj = next(
+            (p for p in projects_payload if p["project_id"] == preferred_pid),
+            projects_payload[0] if projects_payload else None,
+        )
+        preferred_agents = preferred_proj["agents"] if preferred_proj else []
+        default_graph = suite.default_graph_id if suite else None
+        picked_agent = (
+            next(
+                (
+                    a
+                    for a in preferred_agents
+                    if default_graph and a["graph_id"] == default_graph
+                ),
+                None,
+            )
+            or next(
+                (
+                    a
+                    for a in preferred_agents
+                    if a["graph_id"] in _DEFAULT_GRAPH_FEATURES
+                ),
+                None,
+            )
+            or (preferred_agents[0] if preferred_agents else None)
+        )
+        default_model_id = models_payload[0]["id"] if models_payload else None
+        return {
+            "projects": projects_payload,
+            "models": models_payload,
+            "suites": suites_payload,
+            "defaults": {
+                "target_project_id": preferred_proj["project_id"]
+                if preferred_proj
+                else project_id,
+                "agent_id": picked_agent["id"] if picked_agent else None,
+                "model_id": default_model_id,
+                "judge_model_id": default_model_id,
+            },
+        }
+
+
 def copilot_prepare_trial_version(
     factory,
     *,
@@ -3134,35 +3300,7 @@ def copilot_prepare_trial_version(
         if model_id:
             picked_model = next((m for m in safe_models if str(m.id) == model_id), None)
         if picked_model is None:
-            picked_model = (
-                next(
-                    (
-                        m
-                        for m in safe_models
-                        if (m.provider or "").lower() == "chickener"
-                        and "deepseek" in (m.model_name or "").lower()
-                    ),
-                    None,
-                )
-                or next(
-                    (
-                        m
-                        for m in safe_models
-                        if (m.provider or "").lower() == "xiaok"
-                        and "deepseek" in (m.model_name or "").lower()
-                    ),
-                    None,
-                )
-                or next(
-                    (
-                        m
-                        for m in safe_models
-                        if "deepseek" in (m.model_name or "").lower()
-                    ),
-                    None,
-                )
-                or (safe_models[0] if safe_models else None)
-            )
+            picked_model = safe_models[0] if safe_models else None
         if picked_model is None:
             raise BadRequestError(
                 code="eval_trial_model_unavailable",

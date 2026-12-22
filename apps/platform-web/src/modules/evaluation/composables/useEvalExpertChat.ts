@@ -880,7 +880,9 @@ export function useEvalExpertChat(
             `[当前评测 run_id: ${refId}]`,
           );
         } else {
-          ctxParts.push(`[当前题库 suite_id: ${refId}]`);
+          ctxParts.push(
+            `[可选上下文 · 当前题库 suite_id: ${refId}（仅在需要查看或写入该题库时使用）]`,
+          );
         }
         if (opts?.caseKey) {
           ctxParts.push(`[当前聚焦用例 case_key: ${opts.caseKey}]`);
@@ -895,7 +897,7 @@ export function useEvalExpertChat(
           (item) => `- ${item.fileName} -> ${item.path}`,
         );
         sections.push(
-          `[已挂载本轮参考资料，可调用 read_material_file 读取原文]\n${lines.join("\n")}`,
+          `[已挂载本轮参考资料，若需阅读原文请调用 read_material_file]\n${lines.join("\n")}`,
         );
       }
       sections.push(trimmed);
@@ -953,7 +955,10 @@ export function useEvalExpertChat(
     }
   }
 
-  async function respondInterrupt(decision: "approve" | "reject") {
+  async function respondInterrupt(
+    decision: "approve" | "reject",
+    editedArgsByInterruptId?: Record<string, Record<string, unknown>>,
+  ) {
     if (
       !projectId.value ||
       !threadId.value ||
@@ -976,10 +981,22 @@ export function useEvalExpertChat(
     const resumePayload: Record<string, unknown> = {};
     for (const item of currentInts) {
       const actions = Array.isArray(item.raw.action_requests)
-        ? (item.raw.action_requests as unknown[])
+        ? (item.raw.action_requests as Array<Record<string, unknown>>)
         : [{}];
+      const editedArgs =
+        decision === "approve" ? editedArgsByInterruptId?.[item.id] : undefined;
       resumePayload[item.id] = {
-        decisions: actions.map(() => ({ type: decision })),
+        decisions: actions.map((act, idx) =>
+          idx === 0 && editedArgs
+            ? {
+                type: "edit",
+                edited_action: {
+                  name: String(act?.name || item.actionName),
+                  args: editedArgs,
+                },
+              }
+            : { type: decision },
+        ),
       };
     }
 

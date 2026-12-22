@@ -952,4 +952,150 @@ describe("评测双专家工业级流式推理与抽屉渲染", () => {
       "Upstream gateway returned 5xx error",
     );
   });
+
+  it("launch_trial_run 确认卡渲染目标项目/Agent/模型选择器，修改后提交 edit 决策覆写工具参数", async () => {
+    window.localStorage.setItem(
+      "eval_expert_last_thread:proj-1:eval_copilot:suite-hitl-1",
+      "th-hitl-1",
+    );
+    vi.spyOn(studioService, "listExpertThreads").mockResolvedValue([
+      { thread_id: "th-hitl-1", title: "待试跑确认", status: "interrupted" },
+    ]);
+    vi.spyOn(studioService, "getExpertThreadState").mockResolvedValue({
+      thread_id: "th-hitl-1",
+      status: "interrupted",
+      active_run_id: null,
+      last_error: null,
+      interrupts: [
+        {
+          id: "int-trial-1",
+          actionName: "launch_trial_run",
+          actionArgs: { suite_id: "suite-hitl-1", case_keys: ["case-1"] },
+          argsSummary: '{"suite_id":"suite-hitl-1","case_keys":["case-1"]}',
+          description: "确认试跑目标",
+          raw: {
+            action_requests: [
+              {
+                name: "launch_trial_run",
+                args: { suite_id: "suite-hitl-1", case_keys: ["case-1"] },
+              },
+            ],
+          },
+        },
+      ],
+      messages: [{ id: "u-1", role: "user", content: "试跑 case-1" }],
+    });
+    vi.spyOn(studioService, "getExpertTrialTargets").mockResolvedValue({
+      projects: [
+        {
+          project_id: "proj-sandbox",
+          name: "沙箱靶场",
+          is_sandbox: true,
+          agents: [
+            { id: "ag-1", name: "DearFlow", graph_id: "dearflow_agent" },
+          ],
+        },
+      ],
+      models: [
+        {
+          id: "m-1",
+          model_name: "deepseek-v4.1-flash",
+          display_name: "deepseek-v4.1-flash",
+          provider: "xiaok",
+        },
+        {
+          id: "m-2",
+          model_name: "qwen-plus",
+          display_name: "qwen-plus",
+          provider: "aliyun",
+        },
+      ],
+      suites: [
+        {
+          id: "suite-hitl-1",
+          name: "测试集",
+          default_graph_id: "dearflow_agent",
+        },
+      ],
+      defaults: {
+        target_project_id: "proj-sandbox",
+        agent_id: "ag-1",
+        model_id: "m-1",
+        judge_model_id: "m-1",
+      },
+    });
+    const respondSpy = vi
+      .spyOn(studioService, "respondExpertInterrupt")
+      .mockResolvedValue("试跑已发起");
+
+    const wrapper = mount(EvaluationExpertDrawer, {
+      props: {
+        show: true,
+        projectId: "proj-1",
+        kind: "eval_copilot",
+        refId: "suite-hitl-1",
+        defaultModelId: "m-1",
+      },
+      global: {
+        stubs: {
+          BaseDrawer: { template: "<div><slot /></div>" },
+          BaseButton: {
+            props: ["disabled"],
+            template:
+              '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>',
+          },
+          BaseIcon: true,
+          BaseInput: true,
+          ChatModelSelector: true,
+          StateBanner: true,
+          StatusPill: true,
+          MarkdownContent: true,
+        },
+      },
+    });
+    await flushPromises();
+
+    const modelSelect = wrapper.find('[data-testid="hitl-trial-model-select"]');
+    expect(modelSelect.exists()).toBe(true);
+    await modelSelect.setValue("m-2");
+    await flushPromises();
+
+    const approveBtn = wrapper
+      .findAll("button")
+      .find((b) => b.text().includes("允许执行"));
+    expect(approveBtn).toBeDefined();
+    await approveBtn!.trigger("click");
+    await flushPromises();
+
+    expect(respondSpy).toHaveBeenCalledWith(
+      "proj-1",
+      "th-hitl-1",
+      {
+        graph_id: "eval_copilot",
+        command: {
+          resume: {
+            "int-trial-1": {
+              decisions: [
+                {
+                  type: "edit",
+                  edited_action: {
+                    name: "launch_trial_run",
+                    args: expect.objectContaining({
+                      suite_id: "suite-hitl-1",
+                      target_project_id: "proj-sandbox",
+                      agent_id: "ag-1",
+                      model_id: "m-2",
+                      judge_model_id: "m-1",
+                    }),
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+      expect.any(Object),
+      expect.any(AbortSignal),
+    );
+  });
 });

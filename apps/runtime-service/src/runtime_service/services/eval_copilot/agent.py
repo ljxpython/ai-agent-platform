@@ -99,6 +99,7 @@ _READ_ONLY_TOOLS = (
     "list_project_suites",
     "fetch_suite_context",
     "list_target_capabilities",
+    "list_trial_targets",
     "read_session_snapshot",
     "fetch_recent_failures",
     "validate_case",

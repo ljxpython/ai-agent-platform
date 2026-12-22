@@ -169,6 +169,18 @@ def build_copilot_tools(
         )
 
     @tool
+    def list_trial_targets(suite_id: str | None = None) -> dict[str, Any]:
+        """查询可用于试跑的目标项目（含沙箱项目）、各项目下的活跃 Agent、可用模型及默认推荐配置。"""
+        return _safe_post(
+            "copilot-trial-targets",
+            "/api/evaluation/internal/copilot-trial-targets",
+            {
+                "project_id": facts.principal.project_id,
+                **({"suite_id": suite_id} if suite_id else {}),
+            },
+        )
+
+    @tool
     def read_session_snapshot(
         thread_ids: list[str],
         source_project_id: str | None = None,
@@ -321,6 +333,7 @@ def build_copilot_tools(
         list_project_suites,
         fetch_suite_context,
         list_target_capabilities,
+        list_trial_targets,
         read_session_snapshot,
         fetch_recent_failures,
         validate_case,

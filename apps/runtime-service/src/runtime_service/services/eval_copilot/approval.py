@@ -110,13 +110,17 @@ class CopilotWorkingMemoryMiddleware(_BaseWorkingMemoryMiddleware):
 def _build_hitl_middleware() -> HumanInTheLoopMiddleware:
     return HumanInTheLoopMiddleware(
         interrupt_on={
+            "create_new_eval_cases": {
+                "allowed_decisions": ["approve", "edit", "reject"],
+                "description": "此操作将向指定题库新增评测用例草稿。请在下方核对或调整目标题库与用例后决定是否写入。",
+            },
             "update_existing_eval_cases": {
-                "allowed_decisions": ["approve", "reject"],
+                "allowed_decisions": ["approve", "edit", "reject"],
                 "description": "此操作将修改/覆写题库已有用例（或批量 >=5 题写入草稿）。请确认是否允许保存。",
             },
             "launch_trial_run": {
-                "allowed_decisions": ["approve", "reject"],
-                "description": "此操作将在隔离靶场拉起真实定向试跑评测（限 <=5 题、单并发，会调用模型并计费）。请确认是否允许执行。",
+                "allowed_decisions": ["approve", "edit", "reject"],
+                "description": "此操作将自动发布试跑快照版本并在隔离靶场拉起真实定向试跑（限 <=5 题、单并发，会调用模型并计费）。请在下方确认或修改执行项目、Agent 与模型后允许执行。",
             },
             "cancel_external_eval_run": {
                 "allowed_decisions": ["approve", "reject"],

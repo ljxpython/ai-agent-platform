@@ -25,4 +25,4 @@
 
 3. **L2 裁判防偏见参数配置规范（按需使用）**：
    - `params.position_swap`: 设为 `true` 时，运行器会对多条上下文/检索切片做正反序双向打分取均值（裁判调用翻倍）；仅在用户明确要求防位置偏见或高要求盲评时开启，不盲目全量开启。
-   - `params.few_shot_examples`: 仅适用于基于 `GEval` 的 L2 指标（如 `BusinessFacts`、`EvidenceBoundary`、`ConversationalGEval`、`ToolCorrectness`、`StepEfficiency` 等，不用于 `Faithfulness` / `ContextualRecall` / `ContextualPrecision`）；单指标上限 **3 条**，每条提供精简摘要（`tier`、`input_summary`、`output_summary`、`rationale`），避免塞入冗长对话全文撑爆裁判上下文。
+   - `params.few_shot_examples`: 仅保留给**人工**在评测结果页审核后沉淀真实 L2 裁判标尺，**出题专家新建 Case 时严禁自行编造 `few_shot_examples`**（单指标上限 3 条）。

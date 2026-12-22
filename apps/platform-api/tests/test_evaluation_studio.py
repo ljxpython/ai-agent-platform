@@ -3852,3 +3852,35 @@ def test_expert_thread_state_returns_active_run_and_error_and_join_stream() -> N
     )
     assert resp_stream.status_code == 200
     assert "event: messages" in resp_stream.text
+
+
+def test_expert_trial_targets_endpoint_returns_projects_agents_models_and_suites() -> (
+    None
+):
+    from platform_api.modules.evaluation.models import EvalSandboxProject
+
+    app, factory, project_id, tp, agent_id, model_id, _ = _make_app()
+    client = TestClient(app)
+    suite_resp = client.post(
+        "/api/evaluation/studio/suites",
+        json={"name": "TrialTargetSuite", "suite_type": "curated"},
+        headers={"x-project-id": project_id},
+    )
+    assert suite_resp.status_code == 201, suite_resp.text
+    suite_id = suite_resp.json()["id"]
+    with factory() as session:
+        session.add(EvalSandboxProject(project_id=tp, is_sandbox=True, updated_by="u1"))
+        session.commit()
+
+    resp = client.get(
+        f"/api/evaluation/studio/experts/trial-targets?suite_id={suite_id}",
+        headers={"x-project-id": project_id},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert any(p["project_id"] == tp for p in body["projects"])
+    assert any(m["id"] == model_id for m in body["models"])
+    assert any(s["id"] == suite_id for s in body["suites"])
+    assert body["defaults"]["target_project_id"] == tp
+    assert body["defaults"]["agent_id"] == agent_id
+    assert body["defaults"]["model_id"] == model_id

@@ -595,3 +595,19 @@ def test_copilot_working_memory_and_context_overflow_recovery():
     assert "suite-a" in persisted["original_goal"]
     assert "suite-a" in persisted["pinned_entities"]["suite_id"]
     assert "refund_01" in persisted["pinned_entities"]["case_key"]
+
+
+def test_copilot_intent_boundary_hitl_and_trial_targets_tool():
+    from runtime_service.services.eval_copilot.approval import _build_hitl_middleware
+    from runtime_service.services.eval_copilot.capabilities import TOOL_NAMES
+    from runtime_service.services.eval_copilot.prompts import SYSTEM_PROMPT
+
+    assert "意图边界与分流铁律" in SYSTEM_PROMPT
+    assert "只读分析/审阅" in SYSTEM_PROMPT
+    assert "严禁调用 `create_new_eval_cases`" in SYSTEM_PROMPT
+    assert "list_trial_targets" in TOOL_NAMES
+
+    hitl = _build_hitl_middleware()
+    assert "create_new_eval_cases" in hitl.interrupt_on
+    assert "edit" in hitl.interrupt_on["create_new_eval_cases"]["allowed_decisions"]
+    assert "edit" in hitl.interrupt_on["launch_trial_run"]["allowed_decisions"]

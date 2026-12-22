@@ -18,7 +18,11 @@ import {
   getProjectExperimentId,
   isTracingEnabled,
 } from "@/services/observability/langfuse-url";
-import type { CaseUpsertPayload } from "@/services/evaluation/studio";
+import {
+  getExpertTrialTargets,
+  type CaseUpsertPayload,
+  type ExpertTrialTargetsPayload,
+} from "@/services/evaluation/studio";
 import { getActivePinia } from "pinia";
 import { useAuthStore } from "@/stores/auth";
 import type { RuntimeModelItem } from "@/types/management";
@@ -42,6 +46,7 @@ const emit = defineEmits<{
   adoptCases: [items: CaseUpsertPayload[]];
   casesUpdated: [];
   trialRunUpdated: [];
+  openTrialRun: [runId: string];
 }>();
 
 const DEFAULT_DRAWER_WIDTH = 600;
@@ -359,6 +364,132 @@ watch(
   },
   { immediate: true },
 );
+
+const trialTargets = ref<ExpertTrialTargetsPayload | null>(null);
+const interruptDraftArgs = ref<Record<string, Record<string, unknown>>>({});
+
+function _resolvePreferredModelId(targets: ExpertTrialTargetsPayload): string {
+  const cur = (selectedModelId.value || "").trim();
+  if (cur && targets.models.some((m) => m.id === cur)) {
+    return cur;
+  }
+  return targets.defaults.model_id || targets.models[0]?.id || "";
+}
+
+function _agentsForTargetProject(projectId: string) {
+  const proj = trialTargets.value?.projects.find(
+    (p) => p.project_id === projectId,
+  );
+  return proj?.agents ?? [];
+}
+
+function _onTargetProjectChange(interruptId: string, nextPid: string) {
+  const draft = interruptDraftArgs.value[interruptId];
+  if (!draft) return;
+  draft.target_project_id = nextPid;
+  const agents = _agentsForTargetProject(nextPid);
+  if (!agents.some((a) => a.id === draft.agent_id)) {
+    draft.agent_id = agents[0]?.id || "";
+  }
+}
+
+watch(
+  () => chat.pendingInterrupts.value,
+  async (ints) => {
+    if (!ints.length) {
+      interruptDraftArgs.value = {};
+      return;
+    }
+    const nextDrafts: Record<string, Record<string, unknown>> = {};
+    for (const item of ints) {
+      nextDrafts[item.id] = { ...(item.actionArgs ?? {}) };
+    }
+    interruptDraftArgs.value = nextDrafts;
+
+    const needsTargets = ints.some((i) =>
+      [
+        "launch_trial_run",
+        "create_new_eval_cases",
+        "update_existing_eval_cases",
+      ].includes(i.actionName),
+    );
+    if (!needsTargets || !props.projectId) return;
+
+    try {
+      const data = await getExpertTrialTargets(
+        props.projectId,
+        props.kind === "eval_copilot" ? props.refId : undefined,
+      );
+      trialTargets.value = data;
+      for (const item of ints) {
+        const draft = interruptDraftArgs.value[item.id];
+        if (!draft) continue;
+        if (item.actionName === "launch_trial_run") {
+          const pid = String(
+            draft.target_project_id || data.defaults.target_project_id || "",
+          );
+          draft.target_project_id = pid;
+          const agents = _agentsForTargetProject(pid);
+          if (!draft.agent_id || !agents.some((a) => a.id === draft.agent_id)) {
+            draft.agent_id =
+              (data.defaults.agent_id &&
+                agents.some((a) => a.id === data.defaults.agent_id) &&
+                data.defaults.agent_id) ||
+              agents[0]?.id ||
+              "";
+          }
+          const prefModel = _resolvePreferredModelId(data);
+          if (!draft.model_id) draft.model_id = prefModel;
+          if (!draft.judge_model_id) {
+            draft.judge_model_id =
+              prefModel || data.defaults.judge_model_id || "";
+          }
+        } else if (
+          (item.actionName === "create_new_eval_cases" ||
+            item.actionName === "update_existing_eval_cases") &&
+          !draft.suite_id &&
+          props.refId
+        ) {
+          draft.suite_id = props.refId;
+        }
+      }
+    } catch {
+      // 目标列表拉取失败时不阻塞原有 HITL 审批卡片
+    }
+  },
+  { immediate: true },
+);
+
+function formatDraftCaseKeys(items: unknown): string {
+  if (!Array.isArray(items)) return "";
+  return items
+    .map((c) =>
+      c && typeof c === "object"
+        ? String((c as Record<string, unknown>).case_key || "未命名")
+        : "未命名",
+    )
+    .join(", ");
+}
+
+function _handleApproveInterrupt() {
+  const edited: Record<string, Record<string, unknown>> = {};
+  for (const item of chat.pendingInterrupts.value) {
+    if (
+      [
+        "launch_trial_run",
+        "create_new_eval_cases",
+        "update_existing_eval_cases",
+      ].includes(item.actionName) &&
+      interruptDraftArgs.value[item.id]
+    ) {
+      edited[item.id] = { ...interruptDraftArgs.value[item.id] };
+    }
+  }
+  void chat.respondInterrupt(
+    "approve",
+    Object.keys(edited).length > 0 ? edited : undefined,
+  );
+}
 
 function handleNewSession() {
   chat.reset(props.refId);
@@ -684,6 +815,14 @@ const trialFinished = computed(() =>
         </div>
         <div class="flex items-center gap-2">
           <BaseButton
+            size="sm"
+            variant="secondary"
+            data-testid="expert-trial-open-detail-btn"
+            @click="emit('openTrialRun', chat.activeTrialRunId.value!)"
+          >
+            查看详情
+          </BaseButton>
+          <BaseButton
             v-if="trialIsRunning"
             size="sm"
             variant="danger"
@@ -987,7 +1126,7 @@ const trialFinished = computed(() =>
           <div
             v-for="item in chat.pendingInterrupts.value"
             :key="item.id"
-            class="space-y-1 text-[11px] text-gray-700 dark:text-dark-200"
+            class="space-y-2 text-[11px] text-gray-700 dark:text-dark-200"
           >
             <div>
               操作工具：<span class="font-mono font-semibold">{{
@@ -995,7 +1134,152 @@ const trialFinished = computed(() =>
               }}</span>
             </div>
             <div>{{ item.description }}</div>
+
+            <!-- 写库确认目标配置 -->
+            <div
+              v-if="
+                (item.actionName === 'create_new_eval_cases' ||
+                  item.actionName === 'update_existing_eval_cases') &&
+                interruptDraftArgs[item.id]
+              "
+              class="p-2.5 rounded-lg bg-white/90 dark:bg-dark-900 border border-amber-200 dark:border-dark-700 space-y-2"
+            >
+              <div v-if="trialTargets?.suites?.length" class="space-y-1">
+                <label
+                  class="block text-[11px] font-medium text-gray-600 dark:text-dark-300"
+                >
+                  写入目标评测集（Suite）
+                </label>
+                <select
+                  v-model="interruptDraftArgs[item.id].suite_id"
+                  data-testid="hitl-save-suite-select"
+                  class="w-full px-2 py-1.5 rounded border border-gray-200 dark:border-dark-700 bg-white dark:bg-dark-800 text-xs"
+                >
+                  <option
+                    v-for="s in trialTargets.suites"
+                    :key="s.id"
+                    :value="s.id"
+                  >
+                    {{ s.name }} ({{ s.id.slice(0, 8) }})
+                  </option>
+                </select>
+              </div>
+              <div
+                v-if="Array.isArray(interruptDraftArgs[item.id].items)"
+                class="text-[11px] text-gray-600 dark:text-dark-300"
+              >
+                拟写入
+                {{ (interruptDraftArgs[item.id].items as unknown[]).length }}
+                道用例：
+                <span class="font-mono">
+                  {{ formatDraftCaseKeys(interruptDraftArgs[item.id].items) }}
+                </span>
+              </div>
+            </div>
+
+            <!-- 试跑目标配置选择器（对标打擂弹窗） -->
+            <div
+              v-else-if="
+                item.actionName === 'launch_trial_run' &&
+                trialTargets &&
+                interruptDraftArgs[item.id]
+              "
+              class="p-2.5 rounded-lg bg-white/90 dark:bg-dark-900 border border-amber-200 dark:border-dark-700 grid grid-cols-1 sm:grid-cols-2 gap-2"
+            >
+              <div>
+                <label
+                  class="block text-[11px] font-medium text-gray-600 dark:text-dark-300 mb-0.5"
+                >
+                  目标执行项目（Target Project）
+                </label>
+                <select
+                  :value="interruptDraftArgs[item.id].target_project_id"
+                  data-testid="hitl-trial-project-select"
+                  class="w-full px-2 py-1.5 rounded border border-gray-200 dark:border-dark-700 bg-white dark:bg-dark-800 text-xs"
+                  @change="
+                    _onTargetProjectChange(
+                      item.id,
+                      ($event.target as HTMLSelectElement).value,
+                    )
+                  "
+                >
+                  <option
+                    v-for="p in trialTargets.projects"
+                    :key="p.project_id"
+                    :value="p.project_id"
+                  >
+                    {{ p.name }}{{ p.is_sandbox ? " [沙箱]" : "" }}
+                  </option>
+                </select>
+              </div>
+              <div>
+                <label
+                  class="block text-[11px] font-medium text-gray-600 dark:text-dark-300 mb-0.5"
+                >
+                  被测 Agent
+                </label>
+                <select
+                  v-model="interruptDraftArgs[item.id].agent_id"
+                  data-testid="hitl-trial-agent-select"
+                  class="w-full px-2 py-1.5 rounded border border-gray-200 dark:border-dark-700 bg-white dark:bg-dark-800 text-xs"
+                >
+                  <option
+                    v-for="a in _agentsForTargetProject(
+                      String(
+                        interruptDraftArgs[item.id].target_project_id || '',
+                      ),
+                    )"
+                    :key="a.id"
+                    :value="a.id"
+                  >
+                    {{ a.name }} ({{ a.graph_id }})
+                  </option>
+                </select>
+              </div>
+              <div>
+                <label
+                  class="block text-[11px] font-medium text-gray-600 dark:text-dark-300 mb-0.5"
+                >
+                  被测推理模型
+                </label>
+                <select
+                  v-model="interruptDraftArgs[item.id].model_id"
+                  data-testid="hitl-trial-model-select"
+                  class="w-full px-2 py-1.5 rounded border border-gray-200 dark:border-dark-700 bg-white dark:bg-dark-800 text-xs"
+                >
+                  <option
+                    v-for="m in trialTargets.models"
+                    :key="m.id"
+                    :value="m.id"
+                  >
+                    [{{ m.provider }}] {{ m.display_name }}
+                  </option>
+                </select>
+              </div>
+              <div>
+                <label
+                  class="block text-[11px] font-medium text-gray-600 dark:text-dark-300 mb-0.5"
+                >
+                  DeepEval 裁判模型
+                </label>
+                <select
+                  v-model="interruptDraftArgs[item.id].judge_model_id"
+                  data-testid="hitl-trial-judge-select"
+                  class="w-full px-2 py-1.5 rounded border border-gray-200 dark:border-dark-700 bg-white dark:bg-dark-800 text-xs"
+                >
+                  <option
+                    v-for="m in trialTargets.models"
+                    :key="m.id"
+                    :value="m.id"
+                  >
+                    [{{ m.provider }}] {{ m.display_name }}
+                  </option>
+                </select>
+              </div>
+            </div>
+
             <pre
+              v-else
               class="p-2 rounded bg-white/80 dark:bg-dark-900 border border-amber-200 dark:border-dark-700 overflow-x-auto text-[11px]"
               >{{ item.argsSummary }}</pre
             >
@@ -1013,7 +1297,7 @@ const trialFinished = computed(() =>
               size="sm"
               variant="primary"
               :disabled="chat.streaming.value"
-              @click="chat.respondInterrupt('approve')"
+              @click="_handleApproveInterrupt"
             >
               允许执行
             </BaseButton>

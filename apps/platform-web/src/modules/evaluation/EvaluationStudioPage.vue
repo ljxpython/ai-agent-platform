@@ -391,6 +391,11 @@ async function handleViewPatrolRun(runId: string) {
   switchTab("runs", { runId });
 }
 
+async function handleOpenExpertTrialRun(runId: string) {
+  showExpertDrawer.value = false;
+  await handleViewPatrolRun(runId);
+}
+
 function buildGroupRefId(runIds: string[]): string {
   const sorted = [
     ...new Set(runIds.map((id) => id.trim()).filter(Boolean)),
@@ -792,6 +797,7 @@ function openMlflowDashboard() {
       @adopt-cases="handleAdoptCopilotCases"
       @cases-updated="handleExpertCasesUpdated"
       @trial-run-updated="handleExpertTrialRunUpdated"
+      @open-trial-run="handleOpenExpertTrialRun"
     />
   </div>
 </template>

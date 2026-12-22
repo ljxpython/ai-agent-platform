@@ -1550,9 +1550,48 @@ function extractLastAssistantFromValues(payload: unknown): {
 export interface ExpertInterruptRequest {
   id: string;
   actionName: string;
+  actionArgs: Record<string, unknown>;
   argsSummary: string;
   description: string;
   raw: Record<string, unknown>;
+}
+
+export interface ExpertTrialTargetsPayload {
+  projects: Array<{
+    project_id: string;
+    name: string;
+    is_sandbox: boolean;
+    agents: Array<{ id: string; name: string; graph_id: string }>;
+  }>;
+  models: Array<{
+    id: string;
+    model_name: string;
+    display_name: string;
+    provider: string;
+  }>;
+  suites: Array<{
+    id: string;
+    name: string;
+    default_graph_id: string;
+  }>;
+  defaults: {
+    target_project_id: string;
+    agent_id: string | null;
+    model_id: string | null;
+    judge_model_id: string | null;
+  };
+}
+
+export async function getExpertTrialTargets(
+  projectId: string,
+  suiteId?: string,
+): Promise<ExpertTrialTargetsPayload> {
+  const query = suiteId ? `?suite_id=${encodeURIComponent(suiteId)}` : "";
+  const { data } = await platformHttpClient.get<ExpertTrialTargetsPayload>(
+    `/api/evaluation/studio/experts/trial-targets${query}`,
+    { headers: projectHeaders(projectId) },
+  );
+  return data;
 }
 
 export async function uploadExpertMaterial(
@@ -1596,11 +1635,25 @@ function parseExpertInterrupts(raw: unknown): ExpertInterruptRequest[] {
     const firstCfg = configs[0] ?? {};
     const actionName = String(firstAct.name || v.name || "sensitive_action");
     const argsObj = firstAct.args ?? firstAct.arguments ?? {};
+    let parsedArgs: Record<string, unknown> = {};
+    if (argsObj && typeof argsObj === "object" && !Array.isArray(argsObj)) {
+      parsedArgs = { ...(argsObj as Record<string, unknown>) };
+    } else if (typeof argsObj === "string") {
+      try {
+        const obj = JSON.parse(argsObj);
+        if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+          parsedArgs = obj as Record<string, unknown>;
+        }
+      } catch {
+        // Keep empty object when args string is non-JSON.
+      }
+    }
     const argsStr =
       typeof argsObj === "string" ? argsObj : JSON.stringify(argsObj);
     out.push({
       id: id || `int-${out.length + 1}`,
       actionName,
+      actionArgs: parsedArgs,
       argsSummary: argsStr.slice(0, 260),
       description: String(
         firstAct.description ||

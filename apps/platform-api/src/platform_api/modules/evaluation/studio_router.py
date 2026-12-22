@@ -1414,13 +1414,22 @@ async def internal_copilot_save_cases(request: Request) -> dict[str, Any]:
     raw = await request.body()
     _verify_internal_hmac(request, "copilot-save-cases", raw)
     payload = json.loads(raw or b"{}")
+    mode = str(payload.get("mode") or "create_only")
+    items = list(payload.get("items") or [])
+    if mode == "create_only":
+        # 新建 Case 时禁止 AI 凭空捏造 L2 裁判标尺（few_shot_examples 仅由人工在结果页沉淀）
+        for item in items:
+            if isinstance(item, dict) and isinstance(item.get("metrics"), list):
+                for m in item["metrics"]:
+                    if isinstance(m, dict) and isinstance(m.get("params"), dict):
+                        m["params"].pop("few_shot_examples", None)
     return await run_in_threadpool(
         studio_service.copilot_save_cases,
         request.app.state.db_session_factory,
         project_id=str(payload["project_id"]),
         suite_id=str(payload["suite_id"]),
-        items=list(payload.get("items") or []),
-        mode=str(payload.get("mode") or "create_only"),
+        items=items,
+        mode=mode,
     )
 
 
@@ -1469,6 +1478,21 @@ async def internal_copilot_session_snapshot(request: Request) -> dict[str, Any]:
         "snapshots": snapshots,
         "failures": failures,
     }
+
+
+@router.post("/internal/copilot-trial-targets")
+async def internal_copilot_trial_targets(
+    request: Request,
+) -> dict[str, Any]:
+    raw = await request.body()
+    _verify_internal_hmac(request, "copilot-trial-targets", raw)
+    payload = json.loads(raw or b"{}")
+    return await run_in_threadpool(
+        studio_service.list_copilot_trial_targets,
+        request.app.state.db_session_factory,
+        project_id=str(payload["project_id"]),
+        suite_id=payload.get("suite_id"),
+    )
 
 
 @router.post("/internal/copilot-trial-run")
@@ -2316,6 +2340,23 @@ async def get_expert_thread_state(
         "active_run_id": active_run_id,
         "last_error": last_error,
     }
+
+
+@router.get("/studio/experts/trial-targets")
+async def get_expert_trial_targets(
+    request: Request,
+    suite_id: str | None = None,
+    actor: ActorContext = Depends(get_actor_context),
+) -> dict[str, Any]:
+    pid = _authorize_project(request, actor, PermissionCode.PROJECT_EVALUATION_READ)
+    return await run_in_threadpool(
+        studio_service.list_copilot_trial_targets,
+        request.app.state.db_session_factory,
+        project_id=pid,
+        suite_id=suite_id,
+        user_id=actor.user_id,
+        is_super_admin=actor.has_platform_role("platform_super_admin"),
+    )
 
 
 @router.get("/studio/experts/threads/{thread_id}/runs/{run_id}/stream")
