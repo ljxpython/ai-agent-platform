@@ -2479,10 +2479,20 @@ async def upload_expert_material(
         )
     digest = hashlib.sha256(data).hexdigest()
     safe_name = (file_name or "material.txt").strip() or "material.txt"
+    lower_name = safe_name.lower()
     raw_ct = (
         (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
     )
-    content_type = (
+    matched_ext_mime = next(
+        (
+            mime
+            for ext, mime in _EXACT_TEXT_EXT_MIMES.items()
+            if lower_name.endswith(ext)
+        ),
+        "application/zip" if lower_name.endswith(".zip") else None,
+    )
+    # 浏览器对 .py/.yaml/.ts 等常上报非标 MIME（如 text/x-python-script），已知后缀一律以服务端精确映射为准
+    content_type = matched_ext_mime or (
         raw_ct
         if raw_ct and raw_ct != "application/octet-stream"
         else _fixture_content_type(safe_name)

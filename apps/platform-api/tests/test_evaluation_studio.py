@@ -1608,6 +1608,32 @@ def test_fixture_binary_decode_and_content_type() -> None:
     assert txt_is_bin is False
 
 
+def test_upload_expert_material_overrides_nonstandard_browser_mime() -> None:
+    app, _factory, project_id, _tp, _aid, _mid, _ = _make_app()
+    captured: dict[str, str] = {}
+
+    async def _fake_upload(**kwargs):
+        captured["content_type"] = kwargs["content_type"]
+        captured["file_name"] = kwargs["file_name"]
+        return {"path": f"/workspace/uploads/{kwargs['sha256']}.py"}
+
+    app.dependency_overrides[studio_router.get_runtime_gateway_service] = lambda: NS(
+        upload_thread_file=_fake_upload
+    )
+    client = TestClient(app)
+    resp = client.post(
+        "/api/evaluation/studio/experts/threads/t-1/upload?file_name=order_discount.py",
+        content=b"def foo():\n    return 1\n",
+        headers={
+            "x-project-id": project_id,
+            "content-type": "text/x-python-script",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    assert captured["content_type"] == "text/x-python"
+    assert captured["file_name"] == "order_discount.py"
+
+
 def test_build_case_snapshot_extracts_mode_fixtures_and_expected_answer() -> None:
     import base64
 
