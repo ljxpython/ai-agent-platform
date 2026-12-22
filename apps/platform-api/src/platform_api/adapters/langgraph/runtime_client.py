@@ -517,6 +517,11 @@ class LangGraphRuntimeClient:
             "text/html",
             "text/css",
             "text/javascript",
+            "text/x-vue",
+            "application/x-sh",
+            "text/x-ini",
+            "text/x-log",
+            "application/x-ndjson",
         }
         if media_type not in allowed_mimes:
             with CancelScope(shield=True):

@@ -118,6 +118,13 @@ TEXT_CHARSET_MIMES = {
     "application/sql": "application/sql; charset=utf-8",
     "text/x-sql": "text/x-sql; charset=utf-8",
     "text/typescript": "text/typescript; charset=utf-8",
+    "text/tsx": "text/tsx; charset=utf-8",
+    "text/jsx": "text/jsx; charset=utf-8",
+    "text/x-vue": "text/x-vue; charset=utf-8",
+    "application/x-sh": "application/x-sh; charset=utf-8",
+    "text/x-ini": "text/x-ini; charset=utf-8",
+    "text/x-log": "text/x-log; charset=utf-8",
+    "application/x-ndjson": "application/x-ndjson; charset=utf-8",
 }
 
 

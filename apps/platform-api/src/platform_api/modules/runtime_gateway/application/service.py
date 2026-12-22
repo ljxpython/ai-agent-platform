@@ -1513,6 +1513,20 @@ class RuntimeGatewayService:
             "text/markdown",
             "application/json",
             "text/csv",
+            "text/x-python",
+            "application/yaml",
+            "text/yaml",
+            "text/typescript",
+            "text/tsx",
+            "text/jsx",
+            "text/x-vue",
+            "application/sql",
+            "application/x-sh",
+            "application/xml",
+            "application/toml",
+            "text/x-ini",
+            "text/x-log",
+            "application/x-ndjson",
         }
         if media_type not in allowed_mimes:
             raise PlatformApiError(

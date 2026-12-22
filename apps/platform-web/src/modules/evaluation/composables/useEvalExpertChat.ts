@@ -835,6 +835,15 @@ export function useEvalExpertChat(
       messages.value = [...messages.value];
     } catch (cause) {
       if (
+        !assistantMsg.content &&
+        !assistantMsg.reasoning &&
+        !assistantMsg.toolProgress &&
+        !assistantMsg.candidates?.length &&
+        !assistantMsg.optimizationPlan
+      ) {
+        messages.value = messages.value.filter((m) => m.id !== assistantMsg.id);
+      }
+      if (
         manuallyAborted ||
         (cause instanceof DOMException && cause.name === "AbortError")
       ) {
