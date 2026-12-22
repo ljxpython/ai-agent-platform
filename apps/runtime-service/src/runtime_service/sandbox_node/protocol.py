@@ -258,7 +258,7 @@ class Rpc(BaseModel):
     node_id: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")
     execution_host: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")
     scope: list[str] = Field(min_length=3, max_length=3)
-    graph: Literal["dearflow_agent", "showcase_demo"]
+    graph: Literal["dearflow_agent", "showcase_demo", "eval_copilot"]
     workspace_id: str = Field(pattern=r"^[0-9a-f]{64}$")
     operation_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     operation: str = Field(max_length=64)

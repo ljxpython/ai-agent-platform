@@ -897,3 +897,29 @@ def test_remote_document_put_forwards_raw_only_when_enabled(node, monkeypatch):
                 },
             )
         )
+
+
+def test_eval_copilot_remote_document_put_accepts_python(node):
+    payload = b"def calc_discount(price: float) -> float:\n    return price\n"
+    digest = hashlib.sha256(payload).hexdigest()
+    rpc_req = Rpc(
+        version=1,
+        node_id="test-node",
+        execution_host="test-host",
+        scope=["tenant", "project", "thread"],
+        graph="eval_copilot",
+        workspace_id=thread_scope_hash("tenant", "project", "thread"),
+        operation="document.put",
+        operation_id=uuid4().hex,
+        arguments=encode(
+            {
+                "data": payload,
+                "digest": digest,
+                "mime": "text/x-python",
+                "name": "order_discount.py",
+            }
+        ),
+    )
+    ref = decode(encode(node.rpc(rpc_req)))
+    assert ref["path"] == f"/workspace/uploads/{digest}.py"
+    assert ref["file_name"] == "order_discount.py"
