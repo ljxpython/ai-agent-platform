@@ -77,6 +77,40 @@ def test_copilot_calculator_and_case_validation():
     )
     assert wrapped == {"valid": True, "errors": []}
 
+
+def test_copilot_reads_code_config_and_log_materials(tmp_path):
+    import hashlib
+
+    from runtime_service.tools.documents import build_document_tools
+    from runtime_service.workspace.documents import DocumentWorkspace
+
+    workspace = tmp_path / "ws"
+    store = DocumentWorkspace(workspace)
+    tool = build_document_tools(workspace)[0]
+
+    samples = [
+        ("order.py", "text/x-python", b"def foo():\n    return 1\n"),
+        ("cfg.yaml", "application/yaml", b"a: 1\n"),
+        ("cfg.yml", "text/yaml", b"b: 2\n"),
+        ("app.ts", "text/typescript", b"export const x: number = 1;\n"),
+        ("view.tsx", "text/tsx", b"export const View = () => <div />;\n"),
+        ("view.jsx", "text/jsx", b"export const View = () => <span />;\n"),
+        ("page.vue", "text/x-vue", b"<template><div>ok</div></template>\n"),
+        ("q.sql", "application/sql", b"SELECT 1;\n"),
+        ("run.sh", "application/x-sh", b"#!/bin/sh\necho hi\n"),
+        ("doc.xml", "application/xml", b"<root><a/></root>\n"),
+        ("cfg.toml", "application/toml", b"[tool]\nname = 'x'\n"),
+        ("cfg.ini", "text/x-ini", b"[sec]\nk=v\n"),
+        ("run.log", "text/x-log", b"INFO started\n"),
+        ("rows.jsonl", "application/x-ndjson", b'{"a":1}\n'),
+    ]
+    for name, mime, data in samples:
+        digest = hashlib.sha256(data).hexdigest()
+        ref = store.put(data, digest, mime, name=name)
+        res = tool.invoke({"file_path": ref["path"]})
+        assert res["file"]["mime_type"] == mime
+        assert data.decode("utf-8").strip() in res["text"]
+
     bad_role = validate_case_draft(
         {
             "case_key": "COP-BAD-ROLE",

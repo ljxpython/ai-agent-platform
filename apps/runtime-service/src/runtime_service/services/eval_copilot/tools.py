@@ -113,7 +113,7 @@ def build_copilot_tools(
     async def read_material_file(
         file_path: str, query: str | None = None
     ) -> dict[str, Any]:
-        """受控只读当前会话上传的参考资料（支持 .txt/.md/.csv/.json/.pdf/.docx），支持传纯文件名或 /workspace/uploads/ 路径。"""
+        """受控只读当前会话上传的参考资料（支持纯文本/代码/配置/日志如 .txt/.md/.csv/.json/.jsonl/.py/.ts/.tsx/.js/.jsx/.vue/.sql/.sh/.html/.css/.yaml/.yml/.xml/.toml/.ini/.log 以及 .pdf/.zip），支持传纯文件名或 /workspace/uploads/ 路径。"""
         if doc_parser is None:
             return {"ok": False, "error": "material_workspace_unavailable"}
         try:

@@ -18,6 +18,20 @@ MIME_EXT = {
     "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
     "text/html": "html",
     "text/css": "css",
+    "text/x-python": "py",
+    "application/yaml": "yaml",
+    "text/yaml": "yml",
+    "text/typescript": "ts",
+    "text/tsx": "tsx",
+    "text/jsx": "jsx",
+    "text/x-vue": "vue",
+    "application/sql": "sql",
+    "application/x-sh": "sh",
+    "application/xml": "xml",
+    "application/toml": "toml",
+    "text/x-ini": "ini",
+    "text/x-log": "log",
+    "application/x-ndjson": "jsonl",
 }
 
 

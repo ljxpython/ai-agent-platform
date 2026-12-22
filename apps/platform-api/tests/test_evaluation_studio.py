@@ -1575,7 +1575,24 @@ def test_fixture_binary_decode_and_content_type() -> None:
 
     assert _fixture_content_type("report.pdf", is_binary=True) == "application/pdf"
     assert _fixture_content_type("chart.png", is_binary=True) == "image/png"
-    assert _fixture_content_type("script.py", is_binary=False) == "text/plain"
+    assert _fixture_content_type("script.py", is_binary=False) == "text/x-python"
+    assert _fixture_content_type("config.yaml", is_binary=False) == "application/yaml"
+    assert _fixture_content_type("config.yml", is_binary=False) == "text/yaml"
+    assert _fixture_content_type("app.ts", is_binary=False) == "text/typescript"
+    assert _fixture_content_type("comp.tsx", is_binary=False) == "text/tsx"
+    assert _fixture_content_type("comp.jsx", is_binary=False) == "text/jsx"
+    assert _fixture_content_type("page.vue", is_binary=False) == "text/x-vue"
+    assert _fixture_content_type("query.sql", is_binary=False) == "application/sql"
+    assert _fixture_content_type("run.sh", is_binary=False) == "application/x-sh"
+    assert _fixture_content_type("data.xml", is_binary=False) == "application/xml"
+    assert (
+        _fixture_content_type("pyproject.toml", is_binary=False) == "application/toml"
+    )
+    assert _fixture_content_type("setup.ini", is_binary=False) == "text/x-ini"
+    assert _fixture_content_type("app.log", is_binary=False) == "text/x-log"
+    assert (
+        _fixture_content_type("cases.jsonl", is_binary=False) == "application/x-ndjson"
+    )
     assert _fixture_content_type("notes.txt", is_binary=False) == "text/plain"
 
     raw_pdf = b"%PDF-1.4\n\x00\xffbinary"

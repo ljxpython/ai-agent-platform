@@ -1059,7 +1059,7 @@ const trialFinished = computed(() =>
           ref="fileInputRef"
           type="file"
           multiple
-          accept=".txt,.md,.csv,.json,.pdf,.docx,.yaml,.yml"
+          accept=".txt,.md,.csv,.json,.jsonl,.pdf,.docx,.yaml,.yml,.py,.js,.jsx,.ts,.tsx,.vue,.html,.css,.sql,.sh,.xml,.toml,.ini,.log,.zip"
           class="hidden"
           @change="handleFileChange"
         />

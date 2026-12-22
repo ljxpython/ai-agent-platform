@@ -2479,8 +2479,13 @@ async def upload_expert_material(
         )
     digest = hashlib.sha256(data).hexdigest()
     safe_name = (file_name or "material.txt").strip() or "material.txt"
-    content_type = request.headers.get("content-type") or _fixture_content_type(
-        safe_name
+    raw_ct = (
+        (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+    )
+    content_type = (
+        raw_ct
+        if raw_ct and raw_ct != "application/octet-stream"
+        else _fixture_content_type(safe_name)
     )
 
     async def _body(chunk: bytes = data):
@@ -2528,21 +2533,51 @@ _ALLOWED_UPLOAD_TEXT_MIMES = frozenset(
         "text/css",
         "text/javascript",
         "application/json",
+        "text/x-python",
+        "application/yaml",
+        "text/yaml",
+        "text/typescript",
+        "text/tsx",
+        "text/jsx",
+        "text/x-vue",
+        "application/sql",
+        "application/x-sh",
+        "application/xml",
+        "application/toml",
+        "text/x-ini",
+        "text/x-log",
+        "application/x-ndjson",
     }
 )
+_EXACT_TEXT_EXT_MIMES = {
+    ".csv": "text/csv",
+    ".json": "application/json",
+    ".jsonl": "application/x-ndjson",
+    ".md": "text/markdown",
+    ".py": "text/x-python",
+    ".yaml": "application/yaml",
+    ".yml": "text/yaml",
+    ".ts": "text/typescript",
+    ".tsx": "text/tsx",
+    ".jsx": "text/jsx",
+    ".vue": "text/x-vue",
+    ".sql": "application/sql",
+    ".sh": "application/x-sh",
+    ".xml": "application/xml",
+    ".toml": "application/toml",
+    ".ini": "text/x-ini",
+    ".log": "text/x-log",
+}
 _IMAGE_FIXTURE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp"})
 
 
 def _fixture_content_type(name: str, *, is_binary: bool = False) -> str:
     lower = name.lower()
-    if lower.endswith(".csv"):
-        return "text/csv"
-    if lower.endswith(".json"):
-        return "application/json"
-    if lower.endswith(".md"):
-        return "text/markdown"
-    if lower.endswith(".py"):
-        return "text/plain"
+    for ext, mime in _EXACT_TEXT_EXT_MIMES.items():
+        if lower.endswith(ext):
+            return mime
+    if lower.endswith(".zip"):
+        return "application/zip"
     guessed, _ = mimetypes.guess_type(name)
     if guessed:
         if not is_binary and guessed not in _ALLOWED_UPLOAD_TEXT_MIMES:
