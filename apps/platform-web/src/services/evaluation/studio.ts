@@ -1322,6 +1322,7 @@ export async function getExpertThreadState(
   status?: string | null;
   active_run_id?: string | null;
   last_error?: string | null;
+  active_trial_run_id?: string | null;
   interrupts: ExpertInterruptRequest[];
   messages: Array<{
     id: string;
@@ -1336,6 +1337,7 @@ export async function getExpertThreadState(
     status?: string | null;
     active_run_id?: string | null;
     last_error?: string | null;
+    active_trial_run_id?: string | null;
     interrupts?: unknown;
     messages?: Array<{
       id: string;
@@ -1377,6 +1379,7 @@ export async function getExpertThreadState(
     status: data.status,
     active_run_id: data.active_run_id ?? null,
     last_error: data.last_error ?? null,
+    active_trial_run_id: data.active_trial_run_id ?? null,
     interrupts: data.interrupts ? parseExpertInterrupts(data.interrupts) : [],
     messages,
   };
@@ -2031,6 +2034,7 @@ export async function streamExpertTurn(
     content: string;
     model_id?: string | null;
     ref_id?: string | null;
+    execution_mode?: "flash" | "standard" | "pro" | null;
   },
   callbacks: ExpertStreamCallbacks,
   signal?: AbortSignal,

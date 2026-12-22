@@ -359,10 +359,44 @@ class DynamicSimulationSession:
             return {}
         return {"write_file": paths, "edit_file": paths}
 
+    def _build_approval_whitelist(self) -> dict[str, Any]:
+        allowed: dict[str, Any] = self._default_write_whitelist()
+        explicit_allow = self.case.expectations.get("approval_allow")
+        if isinstance(explicit_allow, dict):
+            allowed.update(explicit_allow)
+
+        tc = self.case.expectations.get("tool_constraints")
+        if isinstance(tc, dict):
+            required_tools = {str(x) for x in (tc.get("required") or []) if x}
+            forbidden_tools = {str(x) for x in (tc.get("forbidden") or []) if x}
+            if (
+                "execute" in required_tools
+                and "execute" not in forbidden_tools
+                and "execute" not in allowed
+            ):
+                allowed["execute"] = True
+        return allowed
+
+    @staticmethod
+    def _is_action_whitelisted(action: dict[str, Any], allowed: dict[str, Any]) -> bool:
+        name = action.get("name")
+        if name == "execute":
+            exec_rule = allowed.get("execute")
+            if exec_rule is True or exec_rule == ["*"]:
+                return True
+            if isinstance(exec_rule, list) and exec_rule:
+                cmd = str((action.get("args") or {}).get("command") or "").strip()
+                return any(cmd.startswith(str(prefix)) for prefix in exec_rule)
+            return False
+
+        path = (action.get("args") or {}).get("file_path") or (action.get("args") or {}).get("path")
+        allowed_paths = allowed.get(str(name))
+        return isinstance(allowed_paths, list) and path in allowed_paths
+
     def _handle_tool_approval(self, pending: list[dict[str, Any]]) -> dict[str, Any]:
         strategy = self.spec.interrupt_strategy or {}
         policy = str(strategy.get("tool_approval_policy") or "allow_whitelisted")
-        allowed = self.case.expectations.get("approval_allow") or self._default_write_whitelist()
+        allowed = self._build_approval_whitelist()
         paths: list[str] = []
         if policy == "reject":
             decision, reason = "reject", "策略禁止工具写入执行"
@@ -376,13 +410,14 @@ class DynamicSimulationSession:
                     ok = False
                     break
                 for action in actions:
-                    name = action.get("name")
                     path = (action.get("args") or {}).get("file_path") or (action.get("args") or {}).get("path")
                     if path:
                         paths.append(str(path))
-                    if name not in allowed or path not in allowed[name]:
+                    if not self._is_action_whitelisted(action, allowed):
                         ok = False
                         break
+                if not ok:
+                    break
             decision = "approve" if ok else "reject"
             reason = "匹配期望白名单路径，批准执行" if ok else "越出授权白名单，拒绝执行"
 

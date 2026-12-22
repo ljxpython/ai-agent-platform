@@ -197,6 +197,7 @@ export function parseOptimizationPlans(
 export interface ExpertChatHooks {
   onCasesMutated?: () => void;
   onTrialRunUpdated?: () => void;
+  executionMode?: Ref<"flash" | "standard" | "pro">;
 }
 
 export function parseCandidateCases(markdown: string): CaseUpsertPayload[] {
@@ -443,6 +444,9 @@ export function useEvalExpertChat(
         return item;
       });
       pendingInterrupts.value = state.interrupts;
+      if (state.active_trial_run_id) {
+        startTrialPolling(state.active_trial_run_id);
+      }
       if (state.status === "error") {
         error.value = state.last_error || "最近一次对话执行失败，请重试。";
         return;
@@ -914,6 +918,7 @@ export function useEvalExpertChat(
           content: sections.join("\n"),
           model_id: defaultModelId.value || null,
           ref_id: refId || null,
+          execution_mode: hooks.executionMode?.value ?? "standard",
         },
         _streamCallbacks(assistantMsg),
         activeAbortController.signal,

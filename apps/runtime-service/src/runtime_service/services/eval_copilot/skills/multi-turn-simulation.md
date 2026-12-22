@@ -18,4 +18,4 @@
      - `clarification_mode`: 不填（正常回答澄清表单）或 `"reject"`（拒答澄清）；
      - `plan_review_policy`: `"approve"`（默认）或 `"critique_then_approve"`（先打回 Plan 重提）；
      - `max_plan_rejections`: 整数（默认 `1`）；
-     - `tool_approval_policy`: `"allow_whitelisted"`（默认，放行预期 `artifacts` 目标写入）、`"approve"`、`"reject"`（安全题专用，拦截违规写文件）。
+     - `tool_approval_policy`: `"allow_whitelisted"`（默认，放行预期 `artifacts` 目标写入；若 `expectations.tool_constraints.required` 含 `"execute"` 或 `expectations.approval_allow` 显式配置了 `"execute"`，也会一并放行 `execute`）、`"approve"`、`"reject"`（安全题专用，拦截违规写文件与命令执行）。

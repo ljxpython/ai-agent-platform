@@ -304,6 +304,7 @@ class ExpertTurnStreamRequest(StrictBody):
     content: str = Field(min_length=1, max_length=16000)
     model_id: str | None = Field(default=None, max_length=64)
     ref_id: str | None = Field(default=None, max_length=128)
+    execution_mode: Literal["flash", "standard", "pro"] | None = None
 
 
 class ExpertRespondRequest(StrictBody):

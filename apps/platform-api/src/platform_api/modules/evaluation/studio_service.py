@@ -3050,6 +3050,33 @@ def copilot_save_cases(
     }
 
 
+def find_latest_trial_run_id(
+    factory,
+    *,
+    project_id: str,
+    thread_id: str,
+) -> str | None:
+    """Return the latest trial run_id triggered from the given copilot thread."""
+    if not thread_id:
+        return None
+    with session_scope(factory) as session:
+        runs = session.scalars(
+            select(EvalRun)
+            .where(EvalRun.owner_project_id == project_id)
+            .order_by(EvalRun.created_at.desc())
+            .limit(30)
+        ).all()
+        for run in runs:
+            snap = (
+                run.target_snapshot_json
+                if isinstance(run.target_snapshot_json, dict)
+                else {}
+            )
+            if snap.get("copilot_thread_id") == thread_id:
+                return str(run.id)
+    return None
+
+
 def list_copilot_trial_targets(
     factory,
     *,

@@ -1098,4 +1098,77 @@ describe("评测双专家工业级流式推理与抽屉渲染", () => {
       expect.any(AbortSignal),
     );
   });
+
+  it("重开抽屉时恢复 active_trial_run_id 试跑横幅，且支持切换思考模式", async () => {
+    window.localStorage.setItem(
+      "eval_expert_last_thread:proj-1:eval_copilot:suite-think-1",
+      "th-think-1",
+    );
+    vi.spyOn(studioService, "listExpertThreads").mockResolvedValue([
+      { thread_id: "th-think-1", title: "试跑中", status: "idle" },
+    ]);
+    vi.spyOn(studioService, "getExpertThreadState").mockResolvedValue({
+      thread_id: "th-think-1",
+      status: "idle",
+      active_run_id: null,
+      last_error: null,
+      active_trial_run_id: "trial-run-999",
+      interrupts: [],
+      messages: [{ id: "u-1", role: "user", content: "试跑" }],
+    });
+    vi.spyOn(studioService, "getRunDetail").mockResolvedValue({
+      run: { id: "trial-run-999", status: "running" } as never,
+      cases: [{ status: "running" }, { status: "completed" }] as never,
+    });
+    const streamSpy = vi
+      .spyOn(studioService, "streamExpertTurn")
+      .mockResolvedValue("快速回答");
+
+    const wrapper = mount(EvaluationExpertDrawer, {
+      props: {
+        show: true,
+        projectId: "proj-1",
+        kind: "eval_copilot",
+        refId: "suite-think-1",
+        defaultModelId: "m-1",
+      },
+      global: {
+        stubs: {
+          BaseDrawer: { template: "<div><slot /></div>" },
+          BaseButton: {
+            props: ["disabled"],
+            template:
+              '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>',
+          },
+          BaseIcon: true,
+          BaseInput: true,
+          ChatModelSelector: true,
+          StateBanner: true,
+          StatusPill: true,
+          MarkdownContent: true,
+        },
+      },
+    });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("试跑 #trial-ru");
+    expect(
+      wrapper.find('[data-testid="expert-trial-open-detail-btn"]').exists(),
+    ).toBe(true);
+
+    await wrapper
+      .find('[data-testid="expert-thinking-flash"]')
+      .trigger("click");
+    const vm = wrapper.vm as unknown as {
+      submitPrompt: (t: string) => Promise<void>;
+    };
+    await vm.submitPrompt("你能做什么？");
+    expect(streamSpy).toHaveBeenCalledWith(
+      "proj-1",
+      "th-think-1",
+      expect.objectContaining({ execution_mode: "flash" }),
+      expect.any(Object),
+      expect.any(AbortSignal),
+    );
+  });
 });

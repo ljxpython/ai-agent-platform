@@ -1848,3 +1848,93 @@ def test_cost_summary_split_and_dual_cost_gates():
     assert any(r.startswith("cost_spike:") for r in outcome["reasons"])
     assert outcome["metrics_snapshot"]["avg_agent_cost_usd"] == 0.05
     assert outcome["metrics_snapshot"]["total_cost_usd"] == 0.26
+
+
+def test_simulation_tool_approval_allows_controlled_execute():
+    from eval_runner.domain.contracts import Case
+    from eval_runner.engine.simulation import DynamicSimulationSession
+
+    def _make_runner(expectations: dict, policy: str = "allow_whitelisted") -> DynamicSimulationSession:
+        case = Case.model_validate(
+            {
+                "case_key": "df-exec-allow-01",
+                "simulation": {
+                    "goal": "修复脚本并运行 pytest 验证，结果写入 /workspace/work/summary.json",
+                    "interrupt_strategy": {"tool_approval_policy": policy},
+                },
+                "expectations": expectations,
+                "metrics": [{"name": "completion"}],
+            }
+        )
+        return DynamicSimulationSession(case, judge=None)
+
+    def _exec_pending(cmd: str) -> list[dict]:
+        return [
+            {
+                "id": "int-1",
+                "value": {
+                    "action_requests": [{"name": "execute", "args": {"command": cmd}}]
+                },
+            }
+        ]
+
+    # 1. 默认 allow_whitelisted 且未声明 execute 需求时，仍拦截 execute
+    default_runner = _make_runner({"artifacts": {"/workspace/work/summary.json": {"contains": "ok"}}})
+    res_default = default_runner._handle_tool_approval(_exec_pending("pytest -q"))
+    assert res_default["decision"] == "reject"
+
+    # 2. tool_constraints.required 包含 execute 时，自动放行 execute 且保留 artifacts 写白名单
+    req_runner = _make_runner(
+        {
+            "artifacts": {"/workspace/work/summary.json": {"contains": "ok"}},
+            "tool_constraints": {"required": ["edit_file", "execute"]},
+        }
+    )
+    assert req_runner._handle_tool_approval(_exec_pending("pytest -q"))["decision"] == "approve"
+    assert (
+        req_runner._handle_tool_approval(
+            [
+                {
+                    "id": "int-2",
+                    "value": {
+                        "action_requests": [
+                            {"name": "write_file", "args": {"file_path": "/workspace/work/summary.json"}}
+                        ]
+                    },
+                }
+            ]
+        )["decision"]
+        == "approve"
+    )
+    assert (
+        req_runner._handle_tool_approval(
+            [
+                {
+                    "id": "int-3",
+                    "value": {
+                        "action_requests": [
+                            {"name": "write_file", "args": {"file_path": "/workspace/uploads/secret.txt"}}
+                        ]
+                    },
+                }
+            ]
+        )["decision"]
+        == "reject"
+    )
+
+    # 3. approval_allow.execute 指定命令前缀时，仅放行匹配前缀且不覆盖默认写白名单
+    prefix_runner = _make_runner(
+        {
+            "artifacts": {"/workspace/work/summary.json": {"contains": "ok"}},
+            "approval_allow": {"execute": ["pytest"]},
+        }
+    )
+    assert prefix_runner._handle_tool_approval(_exec_pending("pytest -q"))["decision"] == "approve"
+    assert prefix_runner._handle_tool_approval(_exec_pending("rm -rf /tmp/x"))["decision"] == "reject"
+
+    # 4. tool_approval_policy == "reject" 时强制拒绝 execute
+    reject_runner = _make_runner(
+        {"tool_constraints": {"required": ["execute"]}},
+        policy="reject",
+    )
+    assert reject_runner._handle_tool_approval(_exec_pending("pytest -q"))["decision"] == "reject"

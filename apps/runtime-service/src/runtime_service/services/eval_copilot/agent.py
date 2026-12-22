@@ -6,6 +6,8 @@ from collections.abc import Mapping
 from typing import Any
 
 from langchain.agents import create_agent
+from langchain.agents.middleware import AgentMiddleware
+from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_openai import ChatOpenAI
 from langgraph.pregel import Pregel
@@ -75,6 +77,63 @@ __all__ = [
     "safe_calculate",
     "validate_case_draft",
 ]
+
+
+_ADAPTIVE_DEEP_KEYWORDS = (
+    "生成",
+    "出题",
+    "创建",
+    "写入",
+    "修改",
+    "修复",
+    "设计",
+    "多轮",
+    "博弈",
+    "断言",
+    "归因",
+)
+
+
+class _AdaptiveReasoningMiddleware(AgentMiddleware):
+    """Switch between fast (flash) and deep thinking (pro) per turn based on execution_mode."""
+
+    def __init__(self, execution_mode: str, flash_mode, pro_mode) -> None:
+        self._mode = execution_mode
+        self._flash_mode = flash_mode
+        self._pro_mode = pro_mode
+
+    def _pick_mode(self, messages: list[Any]):
+        if self._mode == "pro":
+            return self._pro_mode
+        if self._mode == "flash":
+            return self._flash_mode
+        # standard / adaptive: 拿到工具上下文或用户明确要设计/出题/修复时开启深度思考，其余轻量轮次关闭思考
+        last_human_idx = -1
+        last_human_text = ""
+        for idx, msg in enumerate(messages or []):
+            if isinstance(msg, HumanMessage) or getattr(msg, "type", None) == "human":
+                last_human_idx = idx
+                content = getattr(msg, "content", "")
+                last_human_text = content if isinstance(content, str) else str(content)
+        has_tool_in_turn = any(
+            isinstance(m, ToolMessage) or getattr(m, "type", None) == "tool"
+            for m in (messages or [])[last_human_idx + 1 :]
+        )
+        if has_tool_in_turn or any(
+            kw in last_human_text for kw in _ADAPTIVE_DEEP_KEYWORDS
+        ):
+            return self._pro_mode
+        return self._flash_mode
+
+    def wrap_model_call(self, request, handler):
+        target = self._pick_mode(list(getattr(request, "messages", []) or []))
+        model, _ = apply_reasoning(request.model, target)
+        return handler(request.override(model=model))
+
+    async def awrap_model_call(self, request, handler):
+        target = self._pick_mode(list(getattr(request, "messages", []) or []))
+        model, _ = apply_reasoning(request.model, target)
+        return await handler(request.override(model=model))
 
 
 def make_tools(facts: Any, config: RunnableConfig | None = None):
@@ -170,10 +229,12 @@ async def get_agent(config: RunnableConfig) -> Pregel:
 
         pro_mode = resolve_mode("pro")
         flash_mode = resolve_mode("flash")
+        exec_mode = context.execution_mode or "standard"
 
         def model_builder(candidate):
             built = build_model(candidate, connection=bundle.primary, max_retries=0)
-            return apply_reasoning(built, pro_mode)[0]
+            target = pro_mode if exec_mode == "pro" else flash_mode
+            return apply_reasoning(built, target)[0]
 
         model = model_builder(resolved)
         summary_model = apply_reasoning(
@@ -182,7 +243,9 @@ async def get_agent(config: RunnableConfig) -> Pregel:
         )[0]
         fallback_model = build_fallback_model(resolved, bundle)
         if fallback_model is not None:
-            fallback_model = apply_reasoning(fallback_model, pro_mode)[0]
+            fallback_model = apply_reasoning(
+                fallback_model, pro_mode if exec_mode == "pro" else flash_mode
+            )[0]
 
         pii = pii_config_for_facts(facts, configurable.get("thread_id"))
         budget = read_run_budget(config, required=facts.scope.operation == "run-create")
@@ -199,6 +262,7 @@ async def get_agent(config: RunnableConfig) -> Pregel:
                 model_builder=model_builder,
             ),
             CopilotWorkingMemoryMiddleware(),
+            _AdaptiveReasoningMiddleware(exec_mode, flash_mode, pro_mode),
             ExecutionBudgetMiddleware(
                 run_limit=32, exit_behavior="end", graph_key=graph_id
             ),

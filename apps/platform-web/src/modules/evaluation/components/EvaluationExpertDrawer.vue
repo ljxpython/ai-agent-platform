@@ -120,6 +120,7 @@ const userAvatarUrl = computed(() =>
 const projectIdRef = toRef(props, "projectId");
 const kindRef = toRef(props, "kind");
 const selectedModelId = ref(props.defaultModelId);
+const thinkingMode = ref<"standard" | "pro" | "flash">("standard");
 
 watch(
   () => props.defaultModelId,
@@ -129,9 +130,16 @@ watch(
   { immediate: true },
 );
 
+watch(selectedModelId, () => {
+  if (chat.error.value) {
+    chat.error.value = "";
+  }
+});
+
 const chat = useEvalExpertChat(projectIdRef, kindRef, selectedModelId, {
   onCasesMutated: () => emit("casesUpdated"),
   onTrialRunUpdated: () => emit("trialRunUpdated"),
+  executionMode: thinkingMode,
 });
 
 // 优先复用完整的 RuntimeModelItem[] 给 ChatModelSelector；单元测试等只传 modelOptions 时做轻量兼容
@@ -846,14 +854,6 @@ const trialFinished = computed(() =>
         </div>
       </div>
 
-      <div v-if="chat.error.value" class="px-4 pt-3">
-        <StateBanner
-          variant="danger"
-          title="专家对话执行异常"
-          :description="chat.error.value"
-        />
-      </div>
-
       <!-- 消息流区域 -->
       <div ref="messagesContainer" class="flex-1 overflow-y-auto p-4 space-y-4">
         <!-- 空态欢迎页 -->
@@ -1309,6 +1309,12 @@ const trialFinished = computed(() =>
       <div
         class="px-4 py-3 border-t border-gray-100 dark:border-dark-800 bg-gray-50/60 dark:bg-dark-900/90 space-y-2"
       >
+        <StateBanner
+          v-if="chat.error.value"
+          variant="danger"
+          title="专家对话执行异常"
+          :description="chat.error.value"
+        />
         <div
           v-if="
             chat.pendingFiles.value.length > 0 ||
@@ -1397,6 +1403,54 @@ const trialFinished = computed(() =>
               <span v-else class="text-[11px] text-gray-400">
                 未检测到可用模型
               </span>
+              <div
+                v-if="isCopilot"
+                class="inline-flex items-center rounded-lg border border-gray-200 dark:border-dark-700 bg-white dark:bg-dark-800 p-0.5 text-[11px]"
+                title="思考模式：自适应（分析快直出，复杂出题深思考）/ 深度思考 / 快速"
+              >
+                <button
+                  type="button"
+                  data-testid="expert-thinking-standard"
+                  :disabled="chat.streaming.value"
+                  :class="[
+                    'px-2 py-0.5 rounded-md transition-colors',
+                    thinkingMode === 'standard'
+                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 font-medium'
+                      : 'text-gray-500 hover:text-gray-700 dark:text-dark-400',
+                  ]"
+                  @click="thinkingMode = 'standard'"
+                >
+                  自适应
+                </button>
+                <button
+                  type="button"
+                  data-testid="expert-thinking-pro"
+                  :disabled="chat.streaming.value"
+                  :class="[
+                    'px-2 py-0.5 rounded-md transition-colors',
+                    thinkingMode === 'pro'
+                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 font-medium'
+                      : 'text-gray-500 hover:text-gray-700 dark:text-dark-400',
+                  ]"
+                  @click="thinkingMode = 'pro'"
+                >
+                  深度
+                </button>
+                <button
+                  type="button"
+                  data-testid="expert-thinking-flash"
+                  :disabled="chat.streaming.value"
+                  :class="[
+                    'px-2 py-0.5 rounded-md transition-colors',
+                    thinkingMode === 'flash'
+                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 font-medium'
+                      : 'text-gray-500 hover:text-gray-700 dark:text-dark-400',
+                  ]"
+                  @click="thinkingMode = 'flash'"
+                >
+                  快速
+                </button>
+              </div>
               <BaseButton
                 v-if="chat.streaming.value"
                 variant="danger"

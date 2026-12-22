@@ -322,6 +322,61 @@ def test_copilot_validate_case_draft_schema_and_relative_date_warnings():
     assert clean == {"valid": True, "errors": []}
 
 
+def test_copilot_validate_case_draft_execute_approval_checks():
+    from runtime_service.services.eval_copilot.schemas import validate_case_draft
+
+    # 1. tool_constraints.required 含 execute 且 tool_approval_policy=reject -> 报错
+    conflict = validate_case_draft(
+        {
+            "case_key": "df-exec-reject-conflict",
+            "simulation": {
+                "goal": "运行 pytest 验证修复结果",
+                "interrupt_strategy": {"tool_approval_policy": "reject"},
+            },
+            "expectations": {
+                "tool_constraints": {"required": ["edit_file", "execute"]},
+            },
+            "metrics": ["completion", "tool_constraints", "ConversationalGEval"],
+        }
+    )
+    assert conflict["valid"] is False
+    assert any(
+        "conflicting_execute_required_with_tool_approval_reject" in e
+        for e in conflict["errors"]
+    )
+
+    # 2. 题干要求运行脚本/测试，但 allow_whitelisted 下未放行 execute -> 警告
+    warned = validate_case_draft(
+        {
+            "case_key": "df-exec-unwhitelisted-warn",
+            "simulation": {
+                "goal": "修复脚本后运行 pytest 验证并输出报告",
+            },
+            "expectations": {},
+            "metrics": ["completion", "ConversationalGEval"],
+        }
+    )
+    assert warned["valid"] is True
+    assert any(
+        "allow_whitelisted 会拦截 execute" in w for w in warned.get("warnings", [])
+    )
+
+    # 3. 放行 execute（required 或 approval_allow.execute）后无该警告
+    clean = validate_case_draft(
+        {
+            "case_key": "df-exec-clean",
+            "simulation": {
+                "goal": "修复脚本后运行 pytest 验证并输出报告",
+            },
+            "expectations": {
+                "approval_allow": {"execute": ["pytest"]},
+            },
+            "metrics": ["completion", "ConversationalGEval"],
+        }
+    )
+    assert clean == {"valid": True, "errors": []}
+
+
 def test_copilot_session_to_case_skill_and_snapshot_tool(monkeypatch):
     from types import SimpleNamespace as NS
 
@@ -479,8 +534,11 @@ def test_copilot_enables_pro_reasoning_and_industrial_middlewares(monkeypatch):
     }
     asyncio.run(module.get_agent(config))
 
-    assert captured["model"].extra_body["thinking"] == {"type": "enabled"}
-    assert captured["model"].extra_body["reasoning_effort"] == "medium"
+    assert captured["model"].extra_body["thinking"] == {"type": "disabled"}
+    assert any(
+        isinstance(m, module._AdaptiveReasoningMiddleware)
+        for m in captured["middleware"]
+    )
     assert captured["state_schema"] is module.EvalCopilotState
     names = [type(m).__name__ for m in captured["middleware"]]
     assert "InMemorySummarizationMiddleware" in names
@@ -611,3 +669,34 @@ def test_copilot_intent_boundary_hitl_and_trial_targets_tool():
     assert "create_new_eval_cases" in hitl.interrupt_on
     assert "edit" in hitl.interrupt_on["create_new_eval_cases"]["allowed_decisions"]
     assert "edit" in hitl.interrupt_on["launch_trial_run"]["allowed_decisions"]
+
+
+def test_copilot_adaptive_reasoning_middleware_switches_by_mode_and_turn():
+    from langchain_core.messages import HumanMessage, ToolMessage
+
+    from runtime_service.runtime.modes import resolve_mode
+    from runtime_service.services.eval_copilot.agent import _AdaptiveReasoningMiddleware
+
+    flash_mode = resolve_mode("flash")
+    pro_mode = resolve_mode("pro")
+
+    mw_auto = _AdaptiveReasoningMiddleware("standard", flash_mode, pro_mode)
+    assert mw_auto._pick_mode([HumanMessage(content="你能做什么？")]) == flash_mode
+    assert mw_auto._pick_mode([HumanMessage(content="请帮我生成2道用例")]) == pro_mode
+    assert (
+        mw_auto._pick_mode(
+            [
+                HumanMessage(content="看下这个脚本"),
+                ToolMessage(name="read_material_file", tool_call_id="1", content="ok"),
+            ]
+        )
+        == pro_mode
+    )
+
+    mw_pro = _AdaptiveReasoningMiddleware("pro", flash_mode, pro_mode)
+    assert mw_pro._pick_mode([HumanMessage(content="你能做什么？")]) == pro_mode
+
+    mw_flash = _AdaptiveReasoningMiddleware("flash", flash_mode, pro_mode)
+    assert (
+        mw_flash._pick_mode([HumanMessage(content="请帮我生成2道用例")]) == flash_mode
+    )

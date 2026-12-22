@@ -324,6 +324,31 @@ def validate_case_draft(
         [str(t.get("content") or "") for t in turns if isinstance(t, dict)]
         + ([str(sim.get("goal") or "")] if isinstance(sim, dict) else [])
     )
+
+    tool_approval_policy = (
+        str(
+            (sim.get("interrupt_strategy") or {}).get("tool_approval_policy")
+            or "allow_whitelisted"
+        )
+        if isinstance(sim, dict) and isinstance(sim.get("interrupt_strategy"), dict)
+        else "allow_whitelisted"
+    )
+    approval_allow = exp.get("approval_allow")
+    execute_whitelisted = "execute" in required_tools or (
+        isinstance(approval_allow, dict) and bool(approval_allow.get("execute"))
+    )
+    if "execute" in required_tools and tool_approval_policy == "reject":
+        errors.append(
+            "conflicting_execute_required_with_tool_approval_reject（tool_constraints.required 包含 execute 时，tool_approval_policy 不能设为 reject）"
+        )
+    elif (
+        tool_approval_policy == "allow_whitelisted"
+        and not execute_whitelisted
+        and re.search(r"(运行测试|跑测试|执行脚本|运行脚本|pytest)", prompt_text)
+    ):
+        warnings.append(
+            "题干或目标要求运行脚本/测试，但未在 expectations.tool_constraints.required 或 expectations.approval_allow 中放行 execute；默认 allow_whitelisted 会拦截 execute 调用。"
+        )
     placeholders = set(re.findall(r"\{\{([^{}]+)\}\}", prompt_text))
     missing_ph = sorted(p for p in placeholders if p not in declared_fixtures)
     if missing_ph:

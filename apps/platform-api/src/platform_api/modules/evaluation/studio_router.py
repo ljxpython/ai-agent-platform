@@ -2332,6 +2332,16 @@ async def get_expert_thread_state(
             pass
         if status == "error" and not last_error:
             last_error = "最近一次执行失败（例如上游模型服务暂时不可用），请重试。"
+    trial_run_id: str | None = None
+    try:
+        trial_run_id = await run_in_threadpool(
+            studio_service.find_latest_trial_run_id,
+            request.app.state.db_session_factory,
+            project_id=pid,
+            thread_id=thread_id,
+        )
+    except Exception:  # noqa: BLE001
+        pass
     return {
         "thread_id": thread_id,
         "status": status,
@@ -2339,6 +2349,7 @@ async def get_expert_thread_state(
         "messages": messages,
         "active_run_id": active_run_id,
         "last_error": last_error,
+        "active_trial_run_id": trial_run_id,
     }
 
 
@@ -2426,8 +2437,13 @@ async def stream_expert_turn(
         "input": {"messages": [{"role": "user", "content": body.content}]},
         "stream_mode": ["messages", "values", "updates"],
     }
+    context_payload: dict[str, Any] = {}
     if resolved_model_id:
-        payload["context"] = {"model_id": resolved_model_id}
+        context_payload["model_id"] = resolved_model_id
+    if body.execution_mode:
+        context_payload["execution_mode"] = body.execution_mode
+    if context_payload:
+        payload["context"] = context_payload
     stream = await gateway.stream_thread_run(
         actor=actor,
         project_id=pid,
