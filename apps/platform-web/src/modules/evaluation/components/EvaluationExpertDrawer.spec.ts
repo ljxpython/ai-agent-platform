@@ -1171,4 +1171,69 @@ describe("评测双专家工业级流式推理与抽屉渲染", () => {
       expect.any(AbortSignal),
     );
   });
+
+  it("按会话持久化选中的对话模型，重开抽屉或刷新后自动恢复", async () => {
+    window.localStorage.setItem(
+      "eval_expert_last_thread:proj-1:eval_copilot:suite-model-1",
+      "th-model-1",
+    );
+    window.localStorage.setItem(
+      "eval_expert_model:eval_copilot:proj-1:thread:th-model-1",
+      "model-maomaoai",
+    );
+    vi.spyOn(studioService, "listExpertThreads").mockResolvedValue([
+      { thread_id: "th-model-1", title: "持久化模型测试", status: "idle" },
+    ]);
+    vi.spyOn(studioService, "getExpertThreadState").mockResolvedValue({
+      thread_id: "th-model-1",
+      status: "idle",
+      active_run_id: null,
+      interrupts: [],
+      messages: [],
+    });
+    const streamSpy = vi
+      .spyOn(studioService, "streamExpertTurn")
+      .mockResolvedValue({
+        runId: "r-m1",
+        events: [],
+        interrupted: false,
+        interrupts: [],
+        finalContent: "ok",
+      });
+
+    const wrapper = mount(EvaluationExpertDrawer, {
+      props: {
+        show: true,
+        projectId: "proj-1",
+        kind: "eval_copilot",
+        refId: "suite-model-1",
+        defaultModelId: "model-chickener",
+      },
+      global: {
+        stubs: {
+          BaseDrawer: { template: "<div><slot /></div>" },
+          BaseButton: { template: "<button><slot /></button>" },
+          BaseIcon: true,
+          BaseInput: true,
+          ChatModelSelector: true,
+          StateBanner: true,
+          StatusPill: true,
+          MarkdownContent: true,
+        },
+      },
+    });
+    await flushPromises();
+
+    const vm = wrapper.vm as unknown as {
+      submitPrompt: (t: string) => Promise<void>;
+    };
+    await vm.submitPrompt("继续");
+    expect(streamSpy).toHaveBeenCalledWith(
+      "proj-1",
+      "th-model-1",
+      expect.objectContaining({ model_id: "model-maomaoai" }),
+      expect.any(Object),
+      expect.any(AbortSignal),
+    );
+  });
 });

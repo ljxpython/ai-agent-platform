@@ -124,9 +124,39 @@ function rowFewShotCount(row: EditableRow): number {
 }
 
 function rowFixtureMap(row: EditableRow): Record<string, unknown> {
+  const merged: Record<string, unknown> = {};
+  const raw = row.raw as unknown as Record<string, unknown>;
   const meta = row.raw.metadata as Record<string, unknown> | undefined;
-  const f = meta?.fixture;
-  return f && typeof f === "object" ? (f as Record<string, unknown>) : {};
+  const assignMap = (candidate: unknown) => {
+    if (
+      candidate &&
+      typeof candidate === "object" &&
+      !Array.isArray(candidate)
+    ) {
+      Object.assign(merged, candidate as Record<string, unknown>);
+    }
+  };
+  assignMap(meta?.fixture);
+  assignMap(raw?.fixture);
+  if (Array.isArray(row.raw.turns)) {
+    for (const turn of row.raw.turns) {
+      if (turn && typeof turn === "object") {
+        assignMap((turn as unknown as Record<string, unknown>).fixture);
+      }
+    }
+  }
+  const sim = row.raw.simulation as Record<string, unknown> | undefined;
+  const delayed = sim?.delayed_fixtures;
+  if (Array.isArray(delayed)) {
+    for (const entry of delayed) {
+      if (entry && typeof entry === "object") {
+        assignMap((entry as Record<string, unknown>).files);
+      }
+    }
+  } else {
+    assignMap(delayed);
+  }
+  return merged;
 }
 
 function rowFixtureNames(row: EditableRow): string[] {

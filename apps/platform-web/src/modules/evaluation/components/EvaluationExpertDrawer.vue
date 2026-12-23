@@ -119,8 +119,36 @@ const userAvatarUrl = computed(() =>
 
 const projectIdRef = toRef(props, "projectId");
 const kindRef = toRef(props, "kind");
-const selectedModelId = ref(props.defaultModelId);
 const thinkingMode = ref<"standard" | "pro" | "flash">("standard");
+
+function modelStorageKey(threadId?: string): string {
+  const scope = `${props.kind}:${props.projectId}`;
+  return threadId
+    ? `eval_expert_model:${scope}:thread:${threadId}`
+    : `eval_expert_model:${scope}:default`;
+}
+
+function readStoredModel(threadId?: string): string {
+  try {
+    return window.localStorage.getItem(modelStorageKey(threadId)) || "";
+  } catch {
+    return "";
+  }
+}
+
+function writeStoredModel(modelId: string, threadId?: string): void {
+  try {
+    const val = (modelId || "").trim();
+    const key = modelStorageKey(threadId);
+    if (val) window.localStorage.setItem(key, val);
+    else window.localStorage.removeItem(key);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+const selectedModelId = ref(readStoredModel() || props.defaultModelId);
+let restoringModel = false;
 
 watch(
   () => props.defaultModelId,
@@ -130,17 +158,50 @@ watch(
   { immediate: true },
 );
 
-watch(selectedModelId, () => {
-  if (chat.error.value) {
-    chat.error.value = "";
-  }
-});
-
 const chat = useEvalExpertChat(projectIdRef, kindRef, selectedModelId, {
   onCasesMutated: () => emit("casesUpdated"),
   onTrialRunUpdated: () => emit("trialRunUpdated"),
   executionMode: thinkingMode,
 });
+
+watch(selectedModelId, (val) => {
+  if (chat.error.value) {
+    chat.error.value = "";
+  }
+  if (restoringModel) return;
+  if (val) {
+    writeStoredModel(val);
+    if (chat.threadId.value) {
+      writeStoredModel(val, chat.threadId.value);
+    }
+  }
+});
+
+watch(
+  () => chat.threadId.value,
+  (newId, oldId) => {
+    if (!newId) return;
+    const saved = readStoredModel(newId);
+    if (saved) {
+      if (saved !== selectedModelId.value) {
+        restoringModel = true;
+        selectedModelId.value = saved;
+        restoringModel = false;
+      }
+      return;
+    }
+    if (!oldId && selectedModelId.value) {
+      writeStoredModel(selectedModelId.value, newId);
+    } else {
+      const fallback = readStoredModel() || props.defaultModelId;
+      if (fallback && fallback !== selectedModelId.value) {
+        restoringModel = true;
+        selectedModelId.value = fallback;
+        restoringModel = false;
+      }
+    }
+  },
+);
 
 // 优先复用完整的 RuntimeModelItem[] 给 ChatModelSelector；单元测试等只传 modelOptions 时做轻量兼容
 const selectorModels = computed<RuntimeModelItem[]>(() => {
