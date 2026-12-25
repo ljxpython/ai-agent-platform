@@ -3828,8 +3828,8 @@ def test_expert_thread_state_returns_active_run_and_error_and_join_stream() -> N
         ),
         join_thread_run_stream=AsyncMock(return_value=_fake_stream()),
     )
-    app.dependency_overrides[studio_router.get_runtime_gateway_service] = (
-        lambda: mock_gateway
+    app.dependency_overrides[studio_router.get_runtime_gateway_service] = lambda: (
+        mock_gateway
     )
 
     resp_busy = client.get(

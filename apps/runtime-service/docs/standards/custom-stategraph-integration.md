@@ -57,6 +57,7 @@ from runtime_service.runtime import (
 STATIC_GRAPH = build_static_builder().compile()
 DEPS_STORE = StaticRunDepsStore(max_entries=512, ttl_seconds=3600.0)
 
+
 def get_agent(config: RunnableConfig | None = None):
     conf = (config or {}).get("configurable") or {}
     user = conf.get("langgraph_auth_user")
@@ -113,7 +114,11 @@ child_config = build_sanitized_child_config(parent_config, domain)
 
 # 2. 推流执行（自动按 call_id 防串号并转发入参/返回值摘要到 custom 通道）
 emit_subagent_progress(
-    task_id=task_id, domain=domain, tool_name=entry_tool_name, status="started", run_id=run_id
+    task_id=task_id,
+    domain=domain,
+    tool_name=entry_tool_name,
+    status="started",
+    run_id=run_id,
 )
 output = await stream_subagent_with_progress(
     sub_agent=sub_agent,
