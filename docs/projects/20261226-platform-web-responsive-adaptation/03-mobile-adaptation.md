@@ -103,5 +103,16 @@
 - [x] 核验 `observability_390_v2.png` 顶部按钮两行齐整、黄色提示条清晰、`overlaps=[]`
 - [x] 完成 `390×844` / `375×667` 整改前后真实截图对比（7/8 路由 `overlaps=[]`；`agent_new_390x844` 未滚动首屏末尾下拉框与右下小悬浮球轻重叠，滚屏即避让）
 
-**开发与验证进度：** 2026-12-26 全部手机端模拟验证完成。**未覆盖边界**：真实 iOS Safari / Android WebView（地址栏动态高度、软键盘顶起、实际刘海屏/手势条遮挡、Safari 字体渲染）需用户真机抽查。
-**下一步：** 可进入 Task 4.5 收口整体验收报告与文档归档。
+**开发与验证进度：** 2026-12-26 全部手机端模拟验证完成。**未覆盖边界**：真实 iOS Safari / Android WebView（地址栏动态高度、软键盘顶起、实际刘海屏/手势条遮挡、Safari 字体渲染）仍待继续抽查。
+**下一步：** 若需长期 CI 回归，可按需补齐专题 04 Task 4.1 / 4.5 离线脚本。
+
+## 5. 上线后真机反馈与热修复补记（2026-12-26）
+
+部署后用户用真实手机访问 `http://49.233.222.54/` 连续反馈了 4 类真机专属问题，均已定位修复、推至 `origin/main` 并重新部署 `sshmy1`：
+
+| 提交 | 真机问题现象 | 根因与修复措施 | 验证状态 |
+| --- | --- | --- | --- |
+| `091276f10` | 评测中心「前往评测打擂 →」等多处按钮超出右边界且不能左右滑 | 13 个文件、22 处按钮条存在 `shrink-0`/`flex-nowrap`/固定宽，父容器 `overflow-hidden` 掩盖了整页 `scrollWidth` 探针。已为 `BaseButton` 补 `max-w-full`，将相关工具条改为 `flex-wrap`（含 `DatasetPanoramaPanel`、`TraceDiagnosticsPage`、`ScheduledTasksPage` 等） | `390×844` 22 路由复扫全部 `oob=0`；生产构建并上线 |
+| `b5c75f7e9` | Skills 页底部出现空白带截断卡片；对话底部控制项错位且点开透明 | `pb-24` 直接写在 `overflow-y-auto` 容器导致安卓浏览器裁切卡片，移至内层包裹；清理无效 `bg-white/98`、`ChatModelSelector` `<Transition opacity-0>` 与手机端自动 `focus()` 顶起，对齐 `ChatComposer` Row 2 并补实底背景 | 生产构建并上线 |
+| `21383db88` | 上下拖动出现黑边且头像晃动；切换权限/模型时变灰透明无法点击 | 独立 `z-[9998]` 蒙层 + `dvh`/`max()` 定位在安卓浏览器异常；`ThreadAccessPolicySelect` 与 `ChatModelSelector` 重构为单容器 `fixed inset-0 z-[9999] flex flex-col justify-end` 底部弹层；根壳改 `fixed inset-0` + `overscroll-behavior-y: none`；`< lg` 隐藏浮动小人并迁入 `MobileNavDrawer` 页脚 | `ThreadAccessPolicySelect.spec.ts` (5/5) + `ChatComposer.spec.ts` (16/16) 通过；**用户真机确认权限与模型切换已恢复可用**；原 `agent_new_390x844` 首屏小悬浮球轻重叠也随隐藏自动消除 |
+| `8043272d2` | 「任务成果」页右侧被挤成 70px 竖排；平台助手入口藏在抽屉里找不到 | `DearAgentArtifactsPage` 左侧 `<aside>` 写死 `w-72 shrink-0`，`< lg` 改为默认收起的实底滑出抽屉（加「切换会话」按钮，选完自动关闭，预览抽屉亦改实底防卡透明）；手机端 `TopContextBar` 右上角补回带小人头像的快捷按钮 | `DearAgentArtifactsPage.spec.ts` (4/4) 等 26/26 单测通过；生产构建并上线（待用户真机复核抽屉与顶栏入口） |

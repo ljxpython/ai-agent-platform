@@ -1,7 +1,7 @@
 # 专题 04：Playwright 多视口视觉巡检、看图审阅协议与防回退门禁
 
 > **所属阶段：** 全程贯穿（Phase 0 基线 → Phase 2 Mac/大屏复检 → Phase 3 手机复检 → Phase 4 固化命令）
-> **状态：** 进行中（1/5 完成，1/5 部分完成）
+> **状态：** 部分完成（3/5 完成：Task 4.2 / 4.3 / 4.4 已完成；Task 4.1 / 4.5 离线 Playwright CI 门禁按需排期）
 > **说明：** 本专题把用户明确要求的“**真实截图 → 逐张看图检查字体美观度、功能按键重叠及分辨率异常**”固化成可执行、可重复的工程协议。
 
 ## 1. 双轨检验机制（机器探测 + AI 真实看图）
@@ -49,7 +49,7 @@
 
 现有 `playwright.config.ts` 只有单一 `Desktop Chrome` 项目，缺少可复用的多视口截图和自动重叠检测脚本。
 
-**状态：** 待开始（待用户确认巡检环境 URL、账号方式与本机 Mac 实际逻辑分辨率）。
+**状态：** 待开始（可选增强——当前实测已由 `browser-skill` `bsk 0.7.1` 完成，离线 Playwright 脚本按需排期固化）。
 **完成标准：** 提供可重复执行的巡检脚本与 `package.json` 快捷命令（如 `pnpm audit:viewports`），支持按 `--group=desktop|mobile|all` 分批运行，产出结构化 JSON 报告与按 `视口/路由-主题.png` 命名的截图目录（截图临时放项目约定目录或 `.local-stack/`/artifact，避免污染 Git 历史）。
 **涉及位置：** `apps/platform-web/playwright.config.ts`、`apps/platform-web/e2e/`（新增独立巡检 spec 或脚本）、`apps/platform-web/package.json`
 
@@ -58,7 +58,7 @@
 - [ ] 验证大屏/Mac/手机三组视口均可独立跑出 PNG 与 JSON 报告
 
 **开发与验证进度：** 尚未实施、未执行验证。
-**下一步：** 用户确认目标环境、账号与 Mac 分辨率后启动。
+**下一步：** 如需离线 CI 自动回归，按需排期启动。
 
 ### Task 4.2：Phase 0 —— 产出大屏与 Mac 改造前基线截图并逐张视觉审阅
 

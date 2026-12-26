@@ -1,7 +1,7 @@
 # 专题 02：大分辨率与 Mac 笔记本适配（阶段一 · 优先交付）
 
 > **所属阶段：** 阶段一（**先做好 Mac 与大屏，再做手机端**）
-> **状态：** 已完成（done — 大屏 `1920×1080` 与 Mac `1280×800` / `1440×900` 浅深双主题核心页面已全部完成整改、真图复检与生产构建验证；`dear_agent_1280` 双侧栏同时手动强开边界已如实留档）
+> **状态：** 已完成（done — 大屏 `1920×1080` 与 Mac `1280×800` / `1440×900` 浅深双主题核心页面已全部完成整改、真图复检与生产构建验证；`dear_agent_1280` 双侧栏同时手动强开边界与既有 `WorkspaceLayout` 测试缺 `i18n` 已如实留档）
 > **依赖：** 阶段零基线截图（[专题 04](04-visual-audit-and-regression.md)）+ 底座原语（[专题 01](01-architecture-and-guardrails.md)）
 
 ## 1. 业务目标与问题场景
@@ -49,8 +49,8 @@
 - [x] 放宽 `WorkspaceProjectSwitcher` 桌面最大宽度，`1280/1920` 下「企业智能办公助手验收项目」完整显示
 - [x] `.pw-sidebar-nav` 增加 `pb-8` 底部缓冲
 
-**开发与验证进度：** 2026-12-26 真实截图复核通过：`dear_agent_1280_col_v2` 悬浮球零遮挡、`overview_1280_col` 与 `overview_1920_real` 顶栏项目名完整且无重叠。既有 `WorkspaceLayout.spec.ts` / `WorkspaceLayout.access.spec.ts` 因测试未挂载 `i18n`（`BaseDrawer.vue` 调 `useI18n()`）失败，属改动前既有问题，未越界修改。
-**下一步：** Phase 2 第二刀补齐深色模式抽查与 `WorkspaceLayout` 测试结论确认。
+**开发与验证进度：** 2026-12-26 真实截图复核通过：`dear_agent_1280_col_v2` 当时采用右侧中部停靠实现悬浮球零遮挡；`overview_1280_col` 与 `overview_1920_real` 顶栏项目名完整且无重叠。随后按用户确认，在 `6964d2a41` 与 `748cfe79c` 中将桌面端平台助手改为**全站统一默认右下角（`bottom-4 right-4`）并支持 Pointer Events 自由拖拽、防误触（6px 阈值）、全站共享记忆坐标与视口缩放 clamp**；需留意 `1280×800` 对话页若输入框靠右边缘仍可能靠近「发送」按钮，届时可直接拖开避让并持久化。既有 `WorkspaceLayout.spec.ts` / `WorkspaceLayout.access.spec.ts` 因测试未挂载 `i18n`（`BaseDrawer.vue` 调 `useI18n()`）失败，属改动前既有问题，未越界修改。
+**下一步：** 随用户 Mac 实测确认右下角默认位与拖拽手感。
 
 ### Task 2.2：升级桌面/Mac 共享组件排版（页头、筛选、表格、分页与弹窗）
 
@@ -71,46 +71,46 @@
 
 重点解决三栏聊天工作台（会话列表 + 主对话流 + 预览/Inspector）在 Mac `1280×800` 高度和宽度双双受限时，输入框矮、消息区被挤扁、工具栏按钮重叠的问题。
 
-**状态：** 待开始。
+**状态：** 已完成（done — `d258f87df` 实际落地并通过 Phase 2 复检；`dear_agent_1280` 双侧栏同时手动强开边界保留）。
 **完成标准：** 总览页 KPI 卡片在 `1280/1440/1920/2560` 下均匀成行不留孤儿空洞；Chat / Dear Agent 页面在 `1280×800` 下消息流保有舒适可视高度、历史栏与右侧面板可顺畅收起/适配、顶栏按钮无重叠、Markdown 图表/代码块不撑破气泡。
 **涉及位置：** `apps/platform-web/src/modules/overview/`、`apps/platform-web/src/modules/chat/`、`apps/platform-web/src/modules/dear-agent/`
 
-- [ ] 按阶段零截图问题整改总览页栅格与卡片排版
-- [ ] 整改 Chat / Dear Agent 三栏比例、`1280×800` 高度分配与顶栏按钮防撞
-- [ ] 回归相关单测与截图复核
+- [x] 按阶段零截图问题整改总览页栅格与卡片排版（`OverviewPage.vue`，收紧卡片密度与 UUID 展示）
+- [x] 整改 Chat / Dear Agent 侧栏宽度、`1280×800` 高度分配与输入栏适配（`DearAgentPage.vue`、`DearAgentThreadSidebar.vue`、`ChatComposer.vue`）
+- [x] 回归相关单测与截图复核（`ChatComposer.spec.ts` 16/16 通过；`overview_1280_col`、`dear_agent_1280_col_v2` 与深色模式复检通过）
 
-**开发与验证进度：** 尚未实施、未执行验证。
-**下一步：** 依赖 Task 2.1、Task 2.2。
+**开发与验证进度：** 2026-12-26 随 `d258f87df` 完成整改与复检；`dear_agent_1280_exp_v2` 在左右双侧栏同时手动强开时物理宽度偏窄属已知边界。
+**下一步：** 已交付，待后续可选抽查 `ChatPage` 独立长消息流。
 
 ### Task 2.4：整改 Agents 列表与双栏编辑器
 
 `AgentEditorPage.vue` 是 Playbook 指定的双栏表单标杆，目前直接用 `xl:grid-cols-[1.28fr_0.72fr]`，在 `1280px` 展开侧边栏时右栏被严重压缩，必须改造成容器查询示范标杆。
 
-**状态：** 待开始。
+**状态：** 已完成（done — `d258f87df` 实际落地并通过 Phase 2 复检）。
 **完成标准：** 将双栏表单迁入 `SplitWorkbench`（或等价容器查询），在 `1280px`（展开/收起双态）、`1440px`、`1512px`、`1920px` 下左右栏比例均衡、滑块/药丸预设/多选卡片网格均无重叠和断行；`AgentsPage` 卡片网格与搜索栏顺滑适配。
 **涉及位置：** `apps/platform-web/src/modules/agents/pages/AgentsPage.vue`、`apps/platform-web/src/modules/agents/pages/AgentEditorPage.vue`
 
-- [ ] 改造 `AgentEditorPage` 为容器查询驱动的双栏工作台（作为全站新示范标杆）
-- [ ] 校准 `AgentsPage` 卡片网格最小宽度与搜索筛选条
-- [ ] 截屏对比 `1280` 展开/收起、`1440`、`1920` 效果
+- [x] 改造 `AgentEditorPage` 接入 `SplitWorkbench` 容器查询双栏工作台（注：该文件总 diff 1524 行，忽略空白 `-w` 实质改动约 50 行，其余为 Prettier 格式重排）
+- [x] 校准 `AgentsPage` 列表行布局与响应式操作栏
+- [x] 复检 `1280` 展开/收起、`1440`、`1920` 与深色模式效果
 
-**开发与验证进度：** 尚未实施、未执行验证。
-**下一步：** 依赖 Task 2.1、Task 2.2。
+**开发与验证进度：** 2026-12-26 随 `d258f87df` 完成整改与浅深双主题复检；`agent_new` 与 `agents` 在 `1280×800` 均零裁切零重叠。
+**下一步：** 已交付。
 
 ### Task 2.5：整改评测大厅与 Token 看板
 
 评测大厅信息密度高、Tab 和筛选栏多；Token 看板包含 ECharts 图表，需要验证窗口缩放、侧边栏折叠后图表是否及时 resize、图例是否互相覆盖。
 
-**状态：** 待开始。
+**状态：** 已完成（done — `d258f87df` 实际落地并通过 Phase 2 复检）。
 **完成标准：** 评测大厅（资产全景、考题表、打擂大厅、定时巡检）与 `ComparisonPkDialog` 在 `1280×800` 与 `1440×900` 下工具条不重叠、卡片信息不截断到无法识别；Token 看板所有 ECharts 在视口与侧边栏变化后正常重绘，无图例压字或坐标轴截断。
 **涉及位置：** `apps/platform-web/src/modules/evaluation/`、`apps/platform-web/src/modules/usage/`
 
-- [ ] 修复评测大厅各 Tab 顶栏、筛选条、卡片与对比弹窗在 Mac 视口下的挤压/重叠
-- [ ] 修复 Token 看板图表容器与 `ResizeObserver` / 图例适配
-- [ ] 跑通评测与用量相关单测
+- [x] 修复评测大厅顶栏与标题排版（`EvaluationStudioPage.vue` 消除孤字断行与挤压）
+- [x] 修复 Token 看板容器裁剪、筛选工具条与 KPI 卡片图标保护（`UsageDashboardPage.vue`、`GatewayFilterToolbar.vue`、`GatewaySummaryCards.vue`）
+- [x] 跑通评测与用量相关单测（`UsageDashboardPage.spec.ts` 3/3 通过）
 
-**开发与验证进度：** 尚未实施、未执行验证。
-**下一步：** 依赖 Task 2.1、Task 2.2。
+**开发与验证进度：** 2026-12-26 随 `d258f87df` 完成整改与浅深双主题复检；后续 `091276f10` 另补齐评测中心子面板（`DatasetPanoramaPanel`、`CaseEditorPanel`、`RunResultsPanel` 等）手机端按钮换行。
+**下一步：** 已交付。
 
 ### Task 2.6：整改链路诊断、指标大盘并完成阶段一视觉验收
 
@@ -125,5 +125,5 @@
 - [x] 核验 `BaseGatewayChart.vue` 已通过 `@vueuse/core` `useResizeObserver` 实现容器尺寸变更重绘
 - [x] 补抓 `observability` / `trace_diag` 浅色与 6 张核心页面 `1280×800` 深色模式截图并逐张看图确认通过
 
-**开发与验证进度：** 2026-12-26 全部 8 张复检截图均清晰均衡、零裁切、零重叠；`ObservabilityDashboardPage` 内嵌框稳稳收口在 `1280×800` 首屏内。注：本轮 `pnpm build` 通过于 `TraceDiagnosticsPage` 最终 1 行高度 class 调整前，下轮改动或收口前建议按需复跑。
-**下一步：** 可正式开启阶段二（专题 03 手机端 `390×844` / `375×667` 适配）。
+**开发与验证进度：** 2026-12-26 全部 8 张复检截图均清晰均衡、零裁切、零重叠；`ObservabilityDashboardPage` 内嵌框稳稳收口在 `1280×800` 首屏内。后续热修复提交（`091276f10` ～ `748cfe79c`）已多次完整重跑 `vue-tsc --noEmit && vite build`（已包含 `TraceDiagnosticsPage` 最新高度 class 与工具条换行调整）并部署至 `sshmy1`。
+**下一步：** 阶段一与阶段二主流程均已交付。

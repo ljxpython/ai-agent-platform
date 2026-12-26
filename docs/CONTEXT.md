@@ -18,7 +18,7 @@ Task23当前批准的双机迁移、单并发连续容量及合并后联合读�
 
 用户于2026-11-21批准沉淀OOM经验：Runtime内部CHAIN采集去重写入本仓经验库；有界取证、软内存阈值与Loki标签治理写入关联EvalFlow经验库，索引已更新。该知识提交仅文档；随后Task22的正式加载与生产验收单独留证。
 
-> **最后更新：** 2026-12-21（完成 Plan Mode 越权容错与诊断透传治理（已推 `289b2e27`），并完成平台助手流式断连恢复与 `runtime-worker` 脱敏日志打通的代码实施与三端单测，详见 [平台助手流式恢复与排障能力补齐](projects/20261221-platform-assistant-stream-recovery-and-diagnostics/README.md)。）
+> **最后更新：** 2026-12-26（完成 `platform-web` 大屏/Mac/手机端多视口适配、多轮手机真机热修复与桌面端可拖动平台助手上线，当前线上版本 `748cfe79c`，详见 [前端多分辨率适配](projects/20261226-platform-web-responsive-adaptation/README.md)。）
 > **AI 读取规则：** 每次新会话开始前主动读此文件；改动完成后更新对应行。
 > **维护规则（渐进式快照）：**
 > - 「最近改动」只保留最新一条完整描述；新条目写入时将上一条折叠进「本月归并」
@@ -34,7 +34,7 @@ Task23当前批准的双机迁移、单并发连续容量及合并后联合读�
 | 服务 | 本阶段当前状态 |
 |---|---|
 | runtime-service | `sshmy1` 生产已部署最新 MLflow 诊断写/读（紧凑 3576B 标签快路径 + 空 `TraceData` 回退 + Root 结束短时 flush）、独立 `INFO` 诊断日志流、上下文关联补齐及按 Thread 检索/非法 UUID 容错；API `4055313`/Worker `4055314`、`NRestarts=0`、`8123/ok` `200`；`tests/observability/` 186 passed（`tools/images.py` 本地脱敏日志未合入 release） |
-| platform-api / platform-web | `sshmy1` Platform `4043344`、`NRestarts=0`、健康 `200`：已部署 `read_checkpoint` 有界 `before` 游标分页（消除 `run_mismatch`）、`require_scope` 默认租户 `"__default"` 对齐、`thread_runs`/`thread_activity` 及开启平台助手、Loki 与 `admin` 日志权限；回归 123 passed / 6 subtests passed。`platform-web` 已于 2026-11-25 部署至 `/www/wwwroot/agent-platform`（非 HTTPS 剪贴板降级与完整 `run_id` 复制按钮），外网首页 200 |
+| platform-api / platform-web | `sshmy1` Platform `4043344`、`NRestarts=0`、健康 `200`：已部署 `read_checkpoint` 有界 `before` 游标分页（消除 `run_mismatch`）、`require_scope` 默认租户 `"__default"` 对齐、`thread_runs`/`thread_activity` 及开启平台助手、Loki 与 `admin` 日志权限；回归 123 passed / 6 subtests passed。`platform-web` 已于 2026-12-26 部署 `748cfe79c` 至 `/www/wwwroot/agent-platform`（多视口适配、4 轮手机端真机热修复、任务成果页移动端抽屉及桌面端全站统一右下角可拖动平台助手），外网首页与资源均 200 |
 
 六组最大边界330B/WAL1144B/建立边界p95 20.214ms/维护RSS99,983,360B/万条prune708.201ms；200轮周期50消息逻辑字节少约70%，状态读取p95 108.238ms不属于建边界预算。不承诺永久状态有界，也未证明现役OOM根因。隔离014备份恢复/再015已验，生产恢复须独立目标。
 
