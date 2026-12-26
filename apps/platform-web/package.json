@@ -21,7 +21,8 @@
     "format:check": "prettier --check .",
     "check": "pnpm lint && pnpm typecheck && pnpm build",
     "test:e2e": "playwright test",
-    "test:e2e:ui": "playwright test --ui"
+    "test:e2e:ui": "playwright test --ui",
+    "audit:viewports": "node scripts/audit-viewports.mjs"
   },
   "dependencies": {
     "@langchain/core": "^1.2.3",

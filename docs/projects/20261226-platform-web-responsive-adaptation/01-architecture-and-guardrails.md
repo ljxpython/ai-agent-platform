@@ -1,7 +1,7 @@
 # 专题 01：响应式底座架构与“写业务不用操心分辨率”防复发护栏
 
 > **所属阶段：** 底座（优先于大屏/Mac 与手机端页面整改）
-> **状态：** 进行中（2/4 完成，2/4 部分完成）
+> **状态：** 已完成（4/4 完成）
 > **相关规范：** [前端视觉基线](../../../apps/platform-web/docs/frontend-visual-baseline-standard.md)、[前端开发 Playbook](../../../apps/platform-web/docs/frontend-development-playbook.md)
 
 ## 1. 目标与核心问题
@@ -112,28 +112,28 @@
 
 让后续新页面直接复用带容器查询的骨架，不必手写脆弱的窗口断点组合。
 
-**状态：** 部分完成（`SplitWorkbench`、`.pw-responsive-grid`、容器查询版 `.pw-page-header` 与 `.pw-pagination-shell` 已落地；`FilterToolbar` 增强留待后续批次）。
+**状态：** 已完成（done）。
 **完成标准：** 提供 `SplitWorkbench.vue`（双栏自动退化）、通用 `ResponsiveGrid` 类，并升级 `PageHeader`、`FilterToolbar` 使其感知父容器宽度；不强制一次性重构所有未出问题的旧页面。
-**涉及位置：** `apps/platform-web/src/components/layout/SplitWorkbench.vue`、`apps/platform-web/src/styles/index.css`、`apps/platform-web/src/components/platform/FilterToolbar.vue`
+**涉及位置：** `apps/platform-web/src/components/layout/SplitWorkbench.vue`、`apps/platform-web/src/styles/index.css`、`apps/platform-web/src/components/platform/FilterToolbar.vue`、`apps/platform-web/src/components/platform/FilterToolbar.spec.ts`
 
 - [x] 实现 `SplitWorkbench.vue`（`@4xl` / `@6xl` 双栏切换）与 `.pw-responsive-grid`
 - [x] 将 `.pw-page-header` 切换为 `@4xl` 容器宽度驱动并支持 `text-wrap: balance`
-- [ ] 增强 `FilterToolbar` 窄容器弹性换行并补充组件单测
+- [x] 增强 `FilterToolbar` 窄容器弹性换行（保留默认插槽 100% 兼容既有 `grid` 页面，新增 `@container` 与可选 `#actions` 弹性插槽）并补充组件单测
 
-**开发与验证进度：** 2026-12-26 `SplitWorkbench` 已在 `AgentEditorPage.vue` 实际接入并完成 `1280×800` 展开/折叠双态截图验证。
-**下一步：** Phase 2 第二刀按需增强 `FilterToolbar`。
+**开发与验证进度：** 2026-12-26 `SplitWorkbench` 已在 `AgentEditorPage.vue` 实际接入并完成 `1280×800` 展开/折叠双态截图验证；`FilterToolbar.vue` 已升级 `@container` 与 `#actions` 响应式槽位，`FilterToolbar.spec.ts` 2/2 通过。
+**下一步：** 已收口，后续新页面直接复用。
 
 ### Task 1.4：更新前端开发 Playbook 与视觉基线防复发条款
 
 只有代码没有规范，后续改动仍会回退成散装 `xl:grid-cols-[...]` 和固定像素宽。
 
-**状态：** 部分完成（五层防复发护栏与反模式禁令已写入两份前端规范，待补充 `useViewport` 与 `pnpm audit:viewports` 最终命令说明）。
+**状态：** 已完成（done）。
 **完成标准：** 在 `frontend-development-playbook.md` 与 `frontend-visual-baseline-standard.md` 中补齐“多视口与容器查询使用规则”“6 条防复发底线”“禁用反模式对照表”以及巡检自检要求；通过 `python3 scripts/check_docs.py`。
 **涉及位置：** `apps/platform-web/docs/frontend-development-playbook.md`、`apps/platform-web/docs/frontend-visual-baseline-standard.md`
 
 - [x] 补充五层防复发护栏、6 条新页面底线与禁用反模式
-- [ ] 补充最终固化的多视口回归命令与使用说明
+- [x] 补充最终固化的多视口回归命令（`pnpm --dir apps/platform-web audit:viewports`）与使用说明
 - [x] 运行文档校验脚本通过
 
-**开发与验证进度：** 2026-12-26 已将五层防复发护栏、容器查询规则及反模式禁令写入 Playbook 第 8 节与视觉基线规范。
-**下一步：** 随阶段二/三实测经验与巡检命令固化后收口。
+**开发与验证进度：** 2026-12-26 已将五层防复发护栏、容器查询规则、反模式禁令及 `pnpm audit:viewports` 一键回归命令写入 Playbook 第 8 节与视觉基线规范。
+**下一步：** 已收口。

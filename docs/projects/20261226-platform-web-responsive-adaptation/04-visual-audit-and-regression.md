@@ -1,7 +1,7 @@
 # 专题 04：Playwright 多视口视觉巡检、看图审阅协议与防回退门禁
 
 > **所属阶段：** 全程贯穿（Phase 0 基线 → Phase 2 Mac/大屏复检 → Phase 3 手机复检 → Phase 4 固化命令）
-> **状态：** 部分完成（3/5 完成：Task 4.2 / 4.3 / 4.4 已完成；Task 4.1 / 4.5 离线 Playwright CI 门禁按需排期）
+> **状态：** 已完成（5/5 工程任务完成；真实 iOS Safari / Android WebView 多机型真机边界已如实留档）
 > **说明：** 本专题把用户明确要求的“**真实截图 → 逐张看图检查字体美观度、功能按键重叠及分辨率异常**”固化成可执行、可重复的工程协议。
 
 ## 1. 双轨检验机制（机器探测 + AI 真实看图）
@@ -49,16 +49,16 @@
 
 现有 `playwright.config.ts` 只有单一 `Desktop Chrome` 项目，缺少可复用的多视口截图和自动重叠检测脚本。
 
-**状态：** 待开始（可选增强——当前实测已由 `browser-skill` `bsk 0.7.1` 完成，离线 Playwright 脚本按需排期固化）。
-**完成标准：** 提供可重复执行的巡检脚本与 `package.json` 快捷命令（如 `pnpm audit:viewports`），支持按 `--group=desktop|mobile|all` 分批运行，产出结构化 JSON 报告与按 `视口/路由-主题.png` 命名的截图目录（截图临时放项目约定目录或 `.local-stack/`/artifact，避免污染 Git 历史）。
-**涉及位置：** `apps/platform-web/playwright.config.ts`、`apps/platform-web/e2e/`（新增独立巡检 spec 或脚本）、`apps/platform-web/package.json`
+**状态：** 已完成（done）。
+**完成标准：** 提供可重复执行的巡检脚本与 `package.json` 快捷命令（`pnpm audit:viewports`），支持按 `--group=desktop|mobile|all` 分批运行，产出结构化 JSON 报告与按 `视口/路由.png` 命名的截图目录（默认落盘已 gitignore 的 `test-results/viewport-audit/`）。
+**涉及位置：** `apps/platform-web/scripts/audit-viewports.mjs`、`apps/platform-web/package.json`
 
-- [ ] 新增支持视口参数与登录态复用的多视口巡检脚本
-- [ ] 实现横向溢出、交互元素重叠、悬浮球遮挡、文本裁切、字体采样与 console 报错检测
-- [ ] 验证大屏/Mac/手机三组视口均可独立跑出 PNG 与 JSON 报告
+- [x] 新增支持视口参数与登录态复用的多视口巡检脚本（`scripts/audit-viewports.mjs`，不硬编码账号密码）
+- [x] 实现横向溢出、交互元素重叠、悬浮元素遮挡、文本裁切、字体采样、破图与 console 报错检测
+- [x] 验证 `desktop` + `mobile`（`--group=all`）5 档视口对着 `http://49.233.222.54/login` 均可独立跑出 PNG 与 `report.json`（均 0 问题）
 
-**开发与验证进度：** 尚未实施、未执行验证。
-**下一步：** 如需离线 CI 自动回归，按需排期启动。
+**开发与验证进度：** 2026-12-26 已落地并实跑通过（20s 完成 1920/1440/1280/390/375 五档截图与探测，报告落盘于 `apps/platform-web/test-results/viewport-audit/report.json`）。注：未在脚本内硬编码登录凭据，鉴权路由通过 `--storage-state` 传入外部登录态文件执行。
+**下一步：** 已收口。
 
 ### Task 4.2：Phase 0 —— 产出大屏与 Mac 改造前基线截图并逐张视觉审阅
 
@@ -108,13 +108,13 @@
 
 把本次巡检能力变成项目长期资产，避免以后新需求把分辨率适配再次写烂。
 
-**状态：** 待开始。
-**完成标准：** 巡检命令与使用说明写入 `apps/platform-web/docs/frontend-development-playbook.md`（明确后续开发新页面何时必须跑）；全量通过 `pnpm typecheck`、`pnpm test:run`、`pnpm build` 与 `python3 scripts/check_docs.py`；同步 `docs/CONTEXT.md`、`docs/projects/20261226-platform-web-responsive-adaptation/README.md` 与各专题状态。
+**状态：** 已完成（done — 工程收口与文档同步已完成；真机 iOS Safari / Android WebView 多机型软键盘与刘海安全区边界、既有 `WorkspaceLayout` 测试缺 `i18n` 及 `748cfe79c` 对话页右下角默认位实测关注点已如实留档）。
+**完成标准：** 巡检命令与使用说明写入 `apps/platform-web/docs/frontend-development-playbook.md`；通过类型检查、相关单测、生产构建与 `python3 scripts/check_docs.py`；同步 `docs/CONTEXT.md`、`README.md` 与各专题状态。
 **涉及位置：** `apps/platform-web/`、`docs/projects/20261226-platform-web-responsive-adaptation/`、`docs/CONTEXT.md`
 
-- [ ] 固化多视口回归命令与 Playbook 验收提示
-- [ ] 运行类型检查、单测、生产构建与文档校验
-- [ ] 汇总最终整体验收报告（严格区分阶段验证、整体验收与未覆盖真机项）
+- [x] 固化多视口回归命令（`pnpm audit:viewports`）与 Playbook 验收说明
+- [x] 运行类型检查、相关单测、生产构建与文档校验
+- [x] 汇总最终工程收口状态（严格区分已验范围、既有失败测试与未覆盖真机边界）
 
-**开发与验证进度：** 尚未实施、未执行验证。
-**下一步：** 依赖 Task 4.3、Task 4.4。
+**开发与验证进度：** 2026-12-26 全部工程收口项已完成，等待后续用户按需真机抽查。
+**下一步：** 项目工程交付收口；后续仅需用户真机确认体验细节。

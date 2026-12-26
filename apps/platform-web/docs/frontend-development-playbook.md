@@ -131,6 +131,18 @@ HTTP错误统一经 `src/utils/http-error.ts` 解析；SDK嵌套 `error` 对象�
    - 交付前通过浏览器巡检（`browser-skill` 或 Playwright 多视口脚本）同时完成：
      - **程序化探测**：整页横向溢出、交互元素/按钮 AABB 重叠、悬浮元素遮挡、文本裁切、字体计算值采样与 `console.error` / 破图检查。
      - **真实截图看图复核**：逐张审阅字体美观度、功能按键重叠、截断与留白比例。
+   - **一键离线回归命令**（默认输出至已 gitignore 的 `apps/platform-web/test-results/viewport-audit/`）：
+
+     ```bash
+     # 仅检查登录页（desktop 组：1920/1440/1280）
+     pnpm --dir apps/platform-web audit:viewports -- --group=desktop --base-url=http://127.0.0.1:3000 --routes=/login
+
+     # 携带登录态检查多路由与全视口（desktop + mobile），发现问题返回非零退出码
+     pnpm --dir apps/platform-web audit:viewports -- --group=all --base-url=http://127.0.0.1:3000 --routes=/workspace/overview,/login --storage-state=.local-stack/auth.json --fail-on-issue
+     ```
+
+     注：`--storage-state` 仅传外部登录态文件，禁止将账号密码写入仓库脚本。
+
    - 手机端按 **P0（完整好用）/ P1（轻量可读）/ P2（桌面优先优雅降级）** 分层验收，不在 `390px` 强塞桌面级复杂工作台。
 
 ### 新页面 6 条底线自查

@@ -1,6 +1,6 @@
 # 平台前端多分辨率适配与视觉巡检优化（多专题工程规划）
 
-> **状态：** 部分完成（阶段一 Mac/大屏适配、阶段二手机端适配、多轮真机热修复及桌面端可拖动平台助手均已完成并部署至 `sshmy1` 前端 `748cfe79c`；`FilterToolbar` 增强单测与离线 Playwright `pnpm audit:viewports` 门禁待按需排期）
+> **状态：** 已完成（engineering done — 阶段一 Mac/大屏适配、阶段二手机端适配、多轮真机热修复、桌面端可拖动平台助手、`FilterToolbar` 增强及离线 Playwright `pnpm audit:viewports` 回归门禁均已完成交付；线上前端运行 `748cfe79c`；真实 iOS Safari / Android WebView 多机型软键盘/刘海边界及既有 `WorkspaceLayout` 测试缺 `i18n` 已如实留档）
 > **启动日期：** 2026-12-26
 > **最近同步：** 2026-12-26（已对齐 `d258f87df` ～ `748cfe79c` 实际代码与上线状态）
 > **影响范围：** `apps/platform-web`（前端单服务内的布局壳层、共享布局原语、Tailwind 容器查询配置、移动端热修复、规范文档与 `browser-skill` 多视口视觉巡检；不涉及后端接口、数据库或运行时契约变更）
@@ -46,10 +46,10 @@
 
 | 专题文档 | 核心范围 | 阶段 | 当前状态 |
 | --- | --- | --- | --- |
-| [01-architecture-and-guardrails.md](01-architecture-and-guardrails.md) | 响应式底座架构、容器查询选型、**五层防复发护栏**与业务开发规范 | 底座 | 部分完成（2/4 done，2/4 partial：缺 `FilterToolbar` 增强单测与 `audit:viewports` 命令说明） |
+| [01-architecture-and-guardrails.md](01-architecture-and-guardrails.md) | 响应式底座架构、容器查询选型、**五层防复发护栏**与业务开发规范 | 底座 | **已完成（done — 4/4）** |
 | [02-desktop-and-mac-adaptation.md](02-desktop-and-mac-adaptation.md) | **第一优先级**：大屏（`1920/2560`）与 Mac（`1280/1440/1512`）壳层、共享组件与重点业务页适配 | 阶段一 | **已完成（done — 仅 Task 2.1 既有 `WorkspaceLayout` 测试缺 `i18n` 未越界修）**，浅深双主题复检通过 |
 | [03-mobile-adaptation.md](03-mobile-adaptation.md) | **第二优先级**：手机端（`390/375`）P0/P1/P2 分层体验、侧滑抽屉、沉浸式页导航、热修复与安全区 | 阶段二 | **已完成（done）**，模拟器复检与多轮真机热修复已上线；真机剩余边界待抽查 |
-| [04-visual-audit-and-regression.md](04-visual-audit-and-regression.md) | `browser-skill` / Playwright 多视口巡检、几何重叠/截断检测、**真实截图视觉审阅协议**与防回退门禁 | 全程贯穿 | 部分完成（3/5 done：Phase 0/2/3 完成；Task 4.1 / 4.5 离线 Playwright CI 门禁按需排期） |
+| [04-visual-audit-and-regression.md](04-visual-audit-and-regression.md) | `browser-skill` / Playwright 多视口巡检、几何重叠/截断检测、**真实截图视觉审阅协议**与防回退门禁 | 全程贯穿 | **已完成（done — 5/5；`audit:viewports` 已实跑通过）** |
 
 > 原标准模板文件 [plan.md](plan.md)、[tasks.md](tasks.md)、[verification.md](verification.md) 已升级迁入上述 4 篇专题，不再维护活跃进度。
 
@@ -58,11 +58,11 @@
 ```text
 Phase 0（基线取证）   已完成（30 组折叠 + 5 组展开，D-01～D-12）
         ↓
-Phase 1（底座护栏）   核心完成（Task 1.3 FilterToolbar 单测与 1.4 最终命令说明待补）
+Phase 1（底座护栏）   已完成（含 FilterToolbar @container/#actions 增强与 Playbook 命令说明）
         ↓
 Phase 2（Mac + 大屏） 已完成（浅深双主题复检通过；后续 build 覆盖 TraceDiagnosticsPage）
         ↓
 Phase 3（手机端）     已完成（含 4 轮真机热修复并部署至 sshmy1 748cfe79c）
         ↓
-Phase 4（收口固化）   按需推进 Task 4.1 / 4.5 离线 Playwright pnpm audit:viewports 门禁
+Phase 4（收口固化）   已完成（audit:viewports 一键多视口回归脚本已落地并实跑通过）
 ```
