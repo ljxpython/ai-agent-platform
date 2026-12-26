@@ -206,7 +206,11 @@ const isImmersive = computed(
       class="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden transition-[margin-left] duration-300"
       :class="sidebarCollapsed ? 'lg:ml-[72px]' : 'lg:ml-64'"
     >
-      <TopContextBar v-if="!isImmersive" class="shrink-0" />
+      <TopContextBar
+        v-if="!isImmersive"
+        class="shrink-0"
+        @open-assistant="handleToggleAssistant"
+      />
       <main
         class="flex min-h-0 flex-1 flex-col overflow-hidden"
         :class="isImmersive ? 'p-0 m-0' : 'pw-workspace-main'"

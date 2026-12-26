@@ -71,6 +71,7 @@ const selectedCategory = ref<ArtifactCategory>("all");
 const artifactSearch = ref("");
 const copiedHash = ref<string | null>(null);
 const isDrawerOpen = ref(false);
+const isThreadDrawerOpen = ref(false);
 
 // 过滤后的会话列表
 const filteredThreads = computed(() => {
@@ -235,6 +236,7 @@ async function loadThreads(reset = false) {
 
 // 切换会话
 function selectThread(threadId: string) {
+  isThreadDrawerOpen.value = false;
   if (selectedThreadId.value === threadId) return;
   closeDrawer();
   selectedThreadId.value = threadId;
@@ -285,14 +287,19 @@ function formatBytes(bytes?: number): string {
 
 // 键盘事件：Esc 退出抽屉
 function handleKeyDown(e: KeyboardEvent) {
-  if (e.key === "Escape" && isDrawerOpen.value) {
-    closeDrawer();
+  if (e.key === "Escape") {
+    if (isDrawerOpen.value) {
+      closeDrawer();
+    } else if (isThreadDrawerOpen.value) {
+      isThreadDrawerOpen.value = false;
+    }
   }
 }
 
 // 监听项目切换，清理所有状态
 watch(activeProjectId, () => {
   closeDrawer();
+  isThreadDrawerOpen.value = false;
   threads.value = [];
   selectedThreadId.value = "";
   threadSearch.value = "";
@@ -314,21 +321,46 @@ onUnmounted(() => {
   <div
     class="relative flex h-full w-full overflow-hidden bg-zinc-50 dark:bg-zinc-950"
   >
-    <!-- 左侧：Dear 会话切换栏 -->
+    <!-- 移动端会话抽屉蒙层（实色半透明，避免 WebView 透明度过渡卡死） -->
+    <div
+      v-if="isThreadDrawerOpen"
+      class="fixed inset-0 z-[94] bg-slate-950/45 lg:hidden"
+      @click="isThreadDrawerOpen = false"
+    />
+
+    <!-- 左侧：Dear 会话切换栏（桌面端常驻分栏，移动端为左侧滑出抽屉） -->
     <aside
-      class="flex w-72 shrink-0 flex-col border-r border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900 lg:w-80"
+      aria-label="成果会话来源"
+      class="flex-col border-r border-zinc-200 !bg-white dark:border-zinc-800 dark:!bg-zinc-900 lg:static lg:flex lg:w-80 lg:shrink-0 lg:shadow-none"
+      :class="
+        isThreadDrawerOpen
+          ? 'pw-safe-top pw-safe-bottom fixed inset-y-0 left-0 z-[95] flex w-[82vw] max-w-80 shadow-2xl'
+          : 'hidden'
+      "
     >
       <!-- 头部 -->
       <div class="border-b border-zinc-200 p-4 dark:border-zinc-800">
-        <div class="flex items-center gap-2 mb-2">
-          <span
-            class="flex h-7 w-7 items-center justify-center rounded-lg bg-primary-50 text-primary-600 dark:bg-primary-950/60 dark:text-primary-400"
+        <div class="mb-2 flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <span
+              class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary-50 text-primary-600 dark:bg-primary-950/60 dark:text-primary-400"
+            >
+              <BaseIcon name="archive" size="sm" />
+            </span>
+            <h2
+              class="truncate text-sm font-semibold text-zinc-900 dark:text-zinc-100"
+            >
+              成果会话来源
+            </h2>
+          </div>
+          <button
+            type="button"
+            class="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200 lg:hidden"
+            aria-label="关闭会话列表"
+            @click="isThreadDrawerOpen = false"
           >
-            <BaseIcon name="archive" size="sm" />
-          </span>
-          <h2 class="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-            成果会话来源
-          </h2>
+            <BaseIcon name="x" size="sm" />
+          </button>
         </div>
         <p class="text-[11px] text-zinc-500 dark:text-zinc-400 mb-3">
           选择具体 Dear 会话，检索其产出的正式文件与交付物
@@ -400,18 +432,27 @@ onUnmounted(() => {
     </aside>
 
     <!-- 右侧：会话成果聚合浏览器 -->
-    <main class="flex flex-1 flex-col overflow-hidden">
+    <main class="flex min-w-0 flex-1 flex-col overflow-hidden">
       <!-- 顶部 Header -->
       <header
-        class="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-200 bg-white px-6 py-4 dark:border-zinc-800 dark:bg-zinc-900 shrink-0"
+        class="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 bg-white px-4 py-3 sm:gap-4 sm:px-6 sm:py-4 dark:border-zinc-800 dark:bg-zinc-900 shrink-0"
       >
-        <div class="space-y-0.5">
-          <div class="flex items-center gap-2">
+        <div class="min-w-0 space-y-0.5">
+          <div class="flex flex-wrap items-center gap-2">
             <h1
               class="text-base font-semibold text-zinc-900 dark:text-zinc-100"
             >
               会话成果浏览器
             </h1>
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 lg:hidden"
+              data-testid="artifacts-thread-drawer-btn"
+              @click="isThreadDrawerOpen = true"
+            >
+              <BaseIcon name="archive" size="xs" />
+              <span>切换会话</span>
+            </button>
             <span
               v-if="currentThread"
               class="rounded-md bg-zinc-100 px-2 py-0.5 text-xs text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300 font-mono truncate max-w-[260px]"
@@ -464,7 +505,7 @@ onUnmounted(() => {
 
       <!-- 分类过滤 Tab -->
       <nav
-        class="flex items-center gap-1 border-b border-zinc-200 bg-zinc-50/60 px-6 py-2 dark:border-zinc-800 dark:bg-zinc-900/40 shrink-0 overflow-x-auto"
+        class="flex items-center gap-1 border-b border-zinc-200 bg-zinc-50/60 px-4 py-2 sm:px-6 dark:border-zinc-800 dark:bg-zinc-900/40 shrink-0 overflow-x-auto"
       >
         <button
           type="button"
@@ -529,7 +570,7 @@ onUnmounted(() => {
       </nav>
 
       <!-- 成果卡片展示网格 -->
-      <section class="flex-1 overflow-y-auto p-6">
+      <section class="flex-1 overflow-y-auto p-4 sm:p-6">
         <!-- 深链错误提示 -->
         <div v-if="deepLinkError" class="p-8 text-center text-sm text-red-500">
           <BaseIcon name="alert" size="md" class="mx-auto mb-2 text-red-500" />
@@ -736,77 +777,57 @@ onUnmounted(() => {
       </section>
     </main>
 
-    <!-- 右侧滑出抽屉（Drawer / Slide-over） -->
-    <Transition
-      enter-active-class="transition-opacity duration-300 ease-out"
-      enter-from-class="opacity-0"
-      enter-to-class="opacity-100"
-      leave-active-class="transition-opacity duration-200 ease-in"
-      leave-from-class="opacity-100"
-      leave-to-class="opacity-0"
-    >
-      <div
-        v-if="isDrawerOpen"
-        class="fixed inset-0 z-40 bg-black/40 backdrop-blur-2xs"
-        @click="closeDrawer"
-      />
-    </Transition>
+    <!-- 右侧滑出抽屉（Drawer / Slide-over，实底防 WebView 透明度卡死） -->
+    <div
+      v-if="isDrawerOpen"
+      class="fixed inset-0 z-[94] bg-slate-950/45"
+      @click="closeDrawer"
+    />
 
-    <Transition
-      enter-active-class="transition-transform duration-300 ease-out"
-      enter-from-class="translate-x-full"
-      enter-to-class="translate-x-0"
-      leave-active-class="transition-transform duration-200 ease-in"
-      leave-from-class="translate-x-0"
-      leave-to-class="translate-x-full"
+    <div
+      v-if="isDrawerOpen"
+      class="pw-safe-top pw-safe-bottom fixed inset-y-0 right-0 z-[95] flex w-full max-w-2xl flex-col border-l border-zinc-200 !bg-white shadow-2xl dark:border-zinc-800 dark:!bg-zinc-900"
     >
+      <!-- 抽屉顶部栏 -->
       <div
-        v-if="isDrawerOpen"
-        class="fixed inset-y-0 right-0 z-50 flex w-full max-w-2xl flex-col bg-white shadow-2xl dark:bg-zinc-900 border-l border-zinc-200 dark:border-zinc-800"
+        class="flex h-12 items-center justify-between border-b border-zinc-200 px-4 dark:border-zinc-800 shrink-0"
       >
-        <!-- 抽屉顶部栏 -->
-        <div
-          class="flex h-12 items-center justify-between border-b border-zinc-200 px-4 dark:border-zinc-800 shrink-0"
-        >
-          <div class="flex items-center gap-2 min-w-0">
-            <span
-              class="rounded bg-primary-50 px-2 py-0.5 text-xs font-semibold text-primary-700 dark:bg-primary-950/50 dark:text-primary-300"
-            >
-              成果预览
-            </span>
-            <span
-              class="truncate text-xs font-medium text-zinc-600 dark:text-zinc-300"
-              :title="selectedPath"
-            >
-              {{ selectedArtifact?.file_name || selectedPath }}
-            </span>
-          </div>
-
-          <button
-            type="button"
-            class="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200 transition-colors"
-            title="关闭预览 (Esc)"
-            @click="closeDrawer"
+        <div class="flex items-center gap-2 min-w-0">
+          <span
+            class="rounded bg-primary-50 px-2 py-0.5 text-xs font-semibold text-primary-700 dark:bg-primary-950/50 dark:text-primary-300"
           >
-            <BaseIcon name="x" size="sm" />
-          </button>
+            成果预览
+          </span>
+          <span
+            class="truncate text-xs font-medium text-zinc-600 dark:text-zinc-300"
+            :title="selectedPath"
+          >
+            {{ selectedArtifact?.file_name || selectedPath }}
+          </span>
         </div>
 
-        <!-- 抽屉预览核心主体：内嵌 WorkspacePreview -->
-        <div class="flex-1 overflow-hidden min-h-0">
-          <WorkspacePreview
-            :project-id="activeProjectId"
-            :thread-id="selectedThreadId"
-            :path="selectedPath"
-            :preview-result="previewResult ?? null"
-            :loading="loadingPreview"
-            :error="previewError"
-            @download="
-              () => selectedArtifact && handleDownload(selectedArtifact)
-            "
-          />
-        </div>
+        <button
+          type="button"
+          class="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200 transition-colors"
+          title="关闭预览 (Esc)"
+          @click="closeDrawer"
+        >
+          <BaseIcon name="x" size="sm" />
+        </button>
       </div>
-    </Transition>
+
+      <!-- 抽屉预览核心主体：内嵌 WorkspacePreview -->
+      <div class="flex-1 overflow-hidden min-h-0">
+        <WorkspacePreview
+          :project-id="activeProjectId"
+          :thread-id="selectedThreadId"
+          :path="selectedPath"
+          :preview-result="previewResult ?? null"
+          :loading="loadingPreview"
+          :error="previewError"
+          @download="() => selectedArtifact && handleDownload(selectedArtifact)"
+        />
+      </div>
+    </div>
   </div>
 </template>

@@ -12,6 +12,9 @@ import { useUiStore } from "@/stores/ui";
 
 const uiStore = useUiStore();
 const route = useRoute();
+const emit = defineEmits<{
+  openAssistant: [];
+}>();
 watch(
   () => route.fullPath,
   () => {
@@ -61,6 +64,23 @@ const routeEyebrow = computed(() =>
           <WorkspaceProjectSwitcher />
         </div>
         <LocaleSwitcher class="hidden sm:flex shrink-0" />
+        <button
+          type="button"
+          class="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-sky-200/80 bg-sky-50/80 p-0.5 transition active:scale-95 dark:border-sky-800/70 dark:bg-sky-950/50 lg:hidden"
+          aria-label="打开平台助手"
+          title="打开平台助手"
+          data-testid="mobile-platform-assistant-btn"
+          @click="emit('openAssistant')"
+        >
+          <img
+            src="/assistant-mascot.gif"
+            alt="平台助手"
+            class="h-full w-full object-contain pointer-events-none"
+          />
+          <span
+            class="absolute bottom-0 right-0 h-2 w-2 rounded-full bg-emerald-400 ring-1 ring-white dark:ring-dark-900"
+          />
+        </button>
         <NotificationCenterDropdown class="shrink-0" />
         <RunNotificationCenter class="hidden sm:flex shrink-0" />
         <AnnouncementCenter class="hidden sm:flex shrink-0" />

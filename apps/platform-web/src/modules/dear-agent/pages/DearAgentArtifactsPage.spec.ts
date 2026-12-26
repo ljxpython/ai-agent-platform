@@ -31,7 +31,8 @@ const mockSessionService = {
 const createSessionServiceMock = vi.fn(() => mockSessionService);
 
 vi.mock("@/services/threads/session.service", () => ({
-  createSessionService: (...args: unknown[]) => createSessionServiceMock(...args),
+  createSessionService: (...args: unknown[]) =>
+    createSessionServiceMock(...args),
 }));
 
 vi.mock("@/services/langgraph/client", () => ({
@@ -69,7 +70,8 @@ describe("DearAgentArtifactsPage", () => {
     artifact_id: "art-ppt-2",
     path: "/workspace/outputs/presentation.pptx",
     file_name: "presentation.pptx",
-    mime_type: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    mime_type:
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     size_bytes: 20480,
     sha256: "sha256-ppt-654321",
     kind: "presentation",
@@ -196,5 +198,55 @@ describe("DearAgentArtifactsPage", () => {
 
     // 抽屉应滑出展示
     expect(wrapper.text()).toContain("成果预览");
+  });
+
+  it("toggles mobile thread drawer and closes it after selecting a thread", async () => {
+    mockSessionService.list.mockResolvedValueOnce([
+      {
+        thread_id: "th-1",
+        updated_at: "2026-09-20T10:00:00Z",
+        status: "idle",
+        metadata: { title: "会话一", graph_id: "dearflow_agent" },
+      },
+      {
+        thread_id: "th-2",
+        updated_at: "2026-09-20T11:00:00Z",
+        status: "idle",
+        metadata: { title: "会话二", graph_id: "dearflow_agent" },
+      },
+    ]);
+
+    const wrapper = mount(DearAgentArtifactsPage, {
+      global: {
+        stubs: {
+          BaseIcon: true,
+          BaseInput: true,
+          BaseButton: true,
+          RouterLink: true,
+          WorkspacePreview: true,
+        },
+      },
+    });
+
+    await flushPromises();
+
+    const aside = wrapper.find('aside[aria-label="成果会话来源"]');
+    expect(aside.classes()).toContain("hidden");
+
+    await wrapper
+      .find('[data-testid="artifacts-thread-drawer-btn"]')
+      .trigger("click");
+    await nextTick();
+    expect(aside.classes()).not.toContain("hidden");
+    expect(aside.classes()).toContain("fixed");
+
+    const secondBtn = aside
+      .findAll("button")
+      .find((btn) => btn.text().includes("会话二"));
+    expect(secondBtn).toBeTruthy();
+    await secondBtn!.trigger("click");
+    await nextTick();
+
+    expect(aside.classes()).toContain("hidden");
   });
 });
