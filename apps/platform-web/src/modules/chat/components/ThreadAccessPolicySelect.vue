@@ -35,6 +35,7 @@ const emit = defineEmits<{
 }>();
 
 const isOpen = ref(false);
+const isMobileSheet = ref(false);
 const showRiskDialog = ref(false);
 const pendingTargetPolicy = ref<AccessPolicy>("workspace_write");
 const triggerRef = ref<HTMLButtonElement | null>(null);
@@ -70,6 +71,21 @@ const effectiveTooltip = computed(() => {
 function updateDropdownPosition() {
   if (!isOpen.value || !triggerRef.value) return;
 
+  isMobileSheet.value = window.innerWidth < 640;
+  if (isMobileSheet.value) {
+    dropdownStyle.value = {
+      position: "fixed",
+      left: "12px",
+      right: "12px",
+      bottom: "max(12px, env(safe-area-inset-bottom, 0px))",
+      top: "auto",
+      width: "auto",
+      maxHeight: "70dvh",
+      zIndex: 9999,
+    };
+    return;
+  }
+
   const rect = triggerRef.value.getBoundingClientRect();
   const menuHeight = 240;
   const spaceBelow = window.innerHeight - rect.bottom;
@@ -77,7 +93,7 @@ function updateDropdownPosition() {
 
   dropdownStyle.value = {
     position: "fixed",
-    left: `${Math.max(12, Math.min(rect.left, window.innerWidth - 300))}px`,
+    left: `${Math.max(12, Math.min(rect.left, window.innerWidth - 312))}px`,
     top: showAbove ? "auto" : `${rect.bottom + 6}px`,
     bottom: showAbove ? `${window.innerHeight - rect.top + 6}px` : "auto",
     width: "300px",
@@ -277,13 +293,18 @@ onBeforeUnmount(() => {
       </span>
     </button>
 
-    <!-- Teleport Popover -->
+    <!-- Teleport Popover / Mobile Bottom Sheet -->
     <Teleport to="body">
+      <div
+        v-if="isOpen && isMobileSheet"
+        class="fixed inset-0 z-[9998] bg-slate-950/45 sm:hidden"
+        @click="isOpen = false"
+      />
       <div
         v-if="isOpen"
         ref="dropdownRef"
         :style="dropdownStyle"
-        class="overflow-hidden rounded-2xl border border-gray-200/80 bg-white/98 p-1.5 shadow-[0_12px_36px_-6px_rgba(0,0,0,0.08),0_4px_12px_-2px_rgba(0,0,0,0.03)] backdrop-blur-xl dark:border-dark-700 dark:bg-dark-900/98 dark:shadow-[0_12px_36px_-6px_rgba(0,0,0,0.5)]"
+        class="overflow-y-auto rounded-2xl border border-gray-200 !bg-white p-1.5 shadow-[0_12px_36px_-6px_rgba(0,0,0,0.16),0_4px_12px_-2px_rgba(0,0,0,0.06)] dark:border-dark-700 dark:!bg-dark-900 dark:shadow-[0_12px_36px_-6px_rgba(0,0,0,0.6)]"
         role="menu"
         aria-orientation="vertical"
         data-testid="access-policy-dropdown"

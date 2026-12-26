@@ -982,7 +982,7 @@ defineExpose({
           </div>
 
           <div
-            class="flex min-h-8 w-full shrink-0 items-center justify-end gap-2 sm:ml-auto sm:w-auto"
+            class="flex min-h-8 w-full shrink-0 items-center justify-between gap-2 sm:ml-auto sm:w-auto sm:justify-end"
             :class="isFocusMode || props.compact ? 'gap-2' : 'gap-2.5'"
           >
             <ChatModelSelector

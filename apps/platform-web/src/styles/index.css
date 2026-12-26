@@ -274,7 +274,7 @@
   }
 
   .pw-chat-composer-wrap {
-    @apply shrink-0 px-3 pt-1.5 md:px-4 md:pb-2.5;
+    @apply shrink-0 bg-white px-3 pt-2 dark:bg-dark-950 md:px-4 md:pb-2.5;
     padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));
   }
 

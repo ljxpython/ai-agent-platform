@@ -214,64 +214,71 @@ const isImmersive = computed(
         <ChatSessionPool :pool="chatSessionPool" />
         <div
           class="pw-content-container flex min-h-0 w-full flex-1 flex-col [scrollbar-gutter:stable]"
-          :class="isImmersive ? 'overflow-hidden' : 'overflow-y-auto pb-24'"
+          :class="isImmersive ? 'overflow-hidden' : 'overflow-y-auto'"
         >
           <div
-            v-if="
-              routeAccessAllowed &&
-              workspaceStore.currentProjectAccess &&
-              workspaceStore.accessStatus === 'unavailable'
+            class="flex w-full flex-col"
+            :class="
+              isImmersive ? 'min-h-0 flex-1 overflow-hidden' : 'flex-1 pb-24'
             "
-            role="status"
-            class="flex shrink-0 items-center justify-between gap-3 px-4 py-2 text-sm text-amber-800 dark:text-amber-200"
           >
-            <span>权限同步暂时不可用，已保留当前页面。</span>
-            <button
-              class="pw-btn pw-btn-secondary"
-              :disabled="refreshingAccess"
-              @click="refreshAccess(true)"
-            >
-              重试
-            </button>
-          </div>
-          <router-view v-if="routeAccessAllowed" v-slot="{ Component }">
-            <keep-alive :include="['ChatPage', 'DearAgentPage']">
-              <component
-                :is="Component"
-                :key="
-                  route.name === 'workspace-chat' ||
-                  route.name === 'workspace-dear-agent'
-                    ? `${String(route.name)}:${authStore.sessionEpoch}:${String(route.params.projectId ?? '')}`
-                    : `${String(route.name ?? route.path)}:${authStore.sessionEpoch}:${route.fullPath}`
-                "
-              />
-            </keep-alive>
-          </router-view>
-          <section v-else class="p-6 space-y-4">
-            <StateBanner
-              :title="accessTitle"
-              :description="
-                routeAccess === 'denied'
-                  ? '请切换到有权限的项目，或联系项目管理员申请访问。正在进行的任务不会因页面关闭而自动停止。'
-                  : '连接暂时不可用，请稍后重试。正在进行的任务不会因此自动停止。'
+            <div
+              v-if="
+                routeAccessAllowed &&
+                workspaceStore.currentProjectAccess &&
+                workspaceStore.accessStatus === 'unavailable'
               "
-              variant="warning"
-            />
-            <button
-              v-if="routeAccess !== 'denied'"
-              class="pw-btn pw-btn-secondary"
-              :disabled="refreshingAccess || workspaceStore.accessLoading"
-              @click="refreshAccess(true)"
+              role="status"
+              class="flex shrink-0 items-center justify-between gap-3 px-4 py-2 text-sm text-amber-800 dark:text-amber-200"
             >
-              重新连接
-            </button>
-            <RouterLink
-              class="pw-btn pw-btn-secondary"
-              to="/workspace/overview"
-            >
-              返回总览 / 切换项目
-            </RouterLink>
-          </section>
+              <span>权限同步暂时不可用，已保留当前页面。</span>
+              <button
+                class="pw-btn pw-btn-secondary"
+                :disabled="refreshingAccess"
+                @click="refreshAccess(true)"
+              >
+                重试
+              </button>
+            </div>
+            <router-view v-if="routeAccessAllowed" v-slot="{ Component }">
+              <keep-alive :include="['ChatPage', 'DearAgentPage']">
+                <component
+                  :is="Component"
+                  :key="
+                    route.name === 'workspace-chat' ||
+                    route.name === 'workspace-dear-agent'
+                      ? `${String(route.name)}:${authStore.sessionEpoch}:${String(route.params.projectId ?? '')}`
+                      : `${String(route.name ?? route.path)}:${authStore.sessionEpoch}:${route.fullPath}`
+                  "
+                />
+              </keep-alive>
+            </router-view>
+            <section v-else class="p-6 space-y-4">
+              <StateBanner
+                :title="accessTitle"
+                :description="
+                  routeAccess === 'denied'
+                    ? '请切换到有权限的项目，或联系项目管理员申请访问。正在进行的任务不会因页面关闭而自动停止。'
+                    : '连接暂时不可用，请稍后重试。正在进行的任务不会因此自动停止。'
+                "
+                variant="warning"
+              />
+              <button
+                v-if="routeAccess !== 'denied'"
+                class="pw-btn pw-btn-secondary"
+                :disabled="refreshingAccess || workspaceStore.accessLoading"
+                @click="refreshAccess(true)"
+              >
+                重新连接
+              </button>
+              <RouterLink
+                class="pw-btn pw-btn-secondary"
+                to="/workspace/overview"
+              >
+                返回总览 / 切换项目
+              </RouterLink>
+            </section>
+          </div>
         </div>
       </main>
     </div>
