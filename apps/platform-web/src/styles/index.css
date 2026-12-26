@@ -9,11 +9,13 @@
   }
 
   html {
-    @apply scroll-smooth antialiased;
+    @apply scroll-smooth antialiased bg-gray-50 dark:bg-dark-950;
+    overscroll-behavior-y: none;
   }
 
   body {
     @apply min-h-screen bg-gray-50 text-gray-900 dark:bg-dark-950 dark:text-gray-100;
+    overscroll-behavior-y: none;
     font-family:
       system-ui,
       -apple-system,

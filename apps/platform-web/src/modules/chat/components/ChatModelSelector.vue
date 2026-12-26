@@ -156,14 +156,7 @@ function updateDropdownPosition() {
   isMobileSheet.value = window.innerWidth < 640;
   if (isMobileSheet.value) {
     dropdownStyle.value = {
-      position: "fixed",
-      left: "12px",
-      right: "12px",
-      bottom: "max(12px, env(safe-area-inset-bottom, 0px))",
-      top: "auto",
-      width: "auto",
-      maxHeight: "72dvh",
-      zIndex: 9999,
+      maxHeight: "72vh",
     };
     return;
   }
@@ -194,12 +187,14 @@ function updateDropdownPosition() {
 
 function open() {
   if (props.disabled) return;
+  isMobileSheet.value = window.innerWidth < 640;
   isOpen.value = true;
   searchQuery.value = "";
+  updateDropdownPosition();
   nextTick(() => {
     updateDropdownPosition();
     // 移动端不自动 focus 搜索框，避免软键盘突然弹出顶偏弹层
-    if (window.innerWidth >= 640) {
+    if (!isMobileSheet.value) {
       searchInputRef.value?.focus();
     }
   });
@@ -227,7 +222,7 @@ function selectModel(modelId: string) {
 }
 
 function handleClickOutside(event: MouseEvent) {
-  if (!isOpen.value) return;
+  if (!isOpen.value || isMobileSheet.value) return;
   const target = event.target as Node;
   if (
     triggerRef.value?.contains(target) ||
@@ -316,245 +311,267 @@ onBeforeUnmount(() => {
     <!-- 弹出的高颜值选择面板 (Teleport / 移动端实色底部抽屉) -->
     <Teleport to="body">
       <div
-        v-if="isOpen && isMobileSheet"
-        class="fixed inset-0 z-[9998] bg-slate-950/45 sm:hidden"
-        @click="close(false)"
-      />
-      <div
         v-if="isOpen"
-        ref="dropdownRef"
-        role="dialog"
-        aria-label="切换对话模型"
-        :style="dropdownStyle"
-        class="flex max-h-[460px] flex-col overflow-hidden rounded-2xl border border-gray-200 !bg-white shadow-[0_12px_36px_-6px_rgba(0,0,0,0.16),0_4px_12px_-2px_rgba(0,0,0,0.06)] dark:border-dark-700 dark:!bg-dark-900 dark:shadow-[0_12px_36px_-6px_rgba(0,0,0,0.6)]"
+        :class="
+          isMobileSheet
+            ? 'fixed inset-0 z-[9999] flex flex-col justify-end p-3 pb-5'
+            : ''
+        "
+        :style="
+          isMobileSheet
+            ? { backgroundColor: 'rgba(15, 23, 42, 0.45)' }
+            : undefined
+        "
+        @click.self="isMobileSheet && close(false)"
       >
-        <!-- 头部与快捷过滤 -->
         <div
-          class="border-b border-gray-100 bg-gray-50/70 p-3 dark:border-dark-800 dark:bg-dark-950/40"
+          ref="dropdownRef"
+          role="dialog"
+          aria-label="切换对话模型"
+          :style="dropdownStyle"
+          class="flex w-full max-h-[460px] flex-col overflow-hidden rounded-2xl border border-gray-200 !bg-white shadow-[0_12px_36px_-6px_rgba(0,0,0,0.16),0_4px_12px_-2px_rgba(0,0,0,0.06)] dark:border-dark-700 dark:!bg-dark-900 dark:shadow-[0_12px_36px_-6px_rgba(0,0,0,0.6)]"
         >
-          <div class="flex items-center justify-between mb-2.5 px-0.5">
-            <div
-              class="flex items-center gap-1.5 text-xs font-semibold text-gray-800 dark:text-dark-100"
-            >
-              <BaseIcon name="sparkle" size="xs" class="text-primary-500" />
-              <span>切换对话模型</span>
-            </div>
-            <span
-              class="rounded-full bg-gray-200/70 px-2 py-0.5 text-[10px] font-medium text-gray-600 dark:bg-dark-800 dark:text-dark-400"
-            >
-              共 {{ deduplicatedModels.length }} 款模型
-            </span>
-          </div>
-
-          <!-- 搜索框 -->
-          <div class="relative flex items-center">
-            <BaseIcon
-              name="search"
-              size="xs"
-              class="pointer-events-none absolute left-2.5 text-gray-400 dark:text-dark-400"
-            />
-            <input
-              ref="searchInputRef"
-              v-model="searchQuery"
-              type="text"
-              aria-label="搜索模型"
-              placeholder="快速搜索模型名称、ID 或渠道..."
-              class="w-full rounded-xl border border-gray-200/80 bg-white py-1.5 pl-8 pr-7 text-xs text-gray-900 placeholder:text-gray-400 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/20 dark:border-dark-700 dark:bg-dark-900 dark:text-white dark:placeholder:text-dark-500"
-            />
-            <button
-              v-if="searchQuery"
-              type="button"
-              class="absolute right-2 text-gray-400 hover:text-gray-600 dark:hover:text-dark-200"
-              aria-label="清除搜索"
-              @click="searchQuery = ''"
-            >
-              <BaseIcon name="x" size="xs" />
-            </button>
-          </div>
-        </div>
-
-        <!-- 模型清单区域 (滚动) -->
-        <div class="flex-1 overflow-y-auto p-2 space-y-2.5">
-          <!-- 推荐默认选项 (搜索时不强制隐藏，除非用户输入了筛选词且未命中) -->
+          <!-- 头部与快捷过滤 -->
           <div
-            v-if="!searchQuery"
-            class="group flex cursor-pointer items-center justify-between rounded-xl border p-2.5 transition"
-            :class="
-              !selectedModelId
-                ? 'border-primary-300 bg-primary-50/70 text-primary-900 dark:border-primary-900/60 dark:bg-primary-950/40 dark:text-primary-200'
-                : 'border-gray-100 hover:border-gray-200 hover:bg-gray-50/80 dark:border-dark-800 dark:hover:border-dark-700 dark:hover:bg-dark-800/60'
-            "
-            role="button"
-            tabindex="0"
-            @keydown.enter.prevent="selectModel('')"
-            @keydown.space.prevent="selectModel('')"
-            @click="selectModel('')"
+            class="border-b border-gray-100 bg-gray-50/70 p-3 dark:border-dark-800 dark:bg-dark-950/40"
           >
-            <div class="flex items-center gap-2.5 min-w-0">
+            <div class="flex items-center justify-between mb-2.5 px-0.5">
               <div
-                class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition"
-                :class="
-                  !selectedModelId
-                    ? 'bg-primary-500 text-white shadow-xs'
-                    : 'bg-gray-100 text-gray-500 dark:bg-dark-800 dark:text-dark-400 group-hover:bg-primary-50 group-hover:text-primary-600 dark:group-hover:bg-primary-950/50 dark:group-hover:text-primary-400'
-                "
+                class="flex items-center gap-1.5 text-xs font-semibold text-gray-800 dark:text-dark-100"
               >
-                <BaseIcon name="sparkle" size="sm" />
+                <BaseIcon name="sparkle" size="xs" class="text-primary-500" />
+                <span>切换对话模型</span>
               </div>
-              <div class="min-w-0">
-                <div class="flex items-center gap-1.5">
-                  <span
-                    class="text-xs font-semibold text-gray-900 dark:text-white"
-                  >
-                    跟随项目默认配置
-                  </span>
-                  <span
-                    class="rounded bg-emerald-50 px-1.5 py-0.2 text-[10px] font-medium text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
-                  >
-                    推荐
-                  </span>
-                </div>
-                <p
-                  class="truncate text-[11px] text-gray-500 dark:text-dark-400 mt-0.5"
+              <div class="flex items-center gap-2">
+                <span
+                  class="rounded-full bg-gray-200/70 px-2 py-0.5 text-[10px] font-medium text-gray-600 dark:bg-dark-800 dark:text-dark-400"
                 >
-                  {{
-                    defaultModelName
-                      ? `当前生效: ${defaultModelName}`
-                      : "使用项目默认模型"
-                  }}
-                </p>
+                  共 {{ deduplicatedModels.length }} 款模型
+                </span>
+                <button
+                  v-if="isMobileSheet"
+                  type="button"
+                  class="rounded-md p-1 text-gray-400 hover:bg-gray-200/60 hover:text-gray-700 dark:hover:bg-dark-800"
+                  aria-label="关闭"
+                  @click="close(false)"
+                >
+                  <BaseIcon name="x" size="xs" />
+                </button>
               </div>
             </div>
-            <BaseIcon
-              v-if="!selectedModelId"
-              name="check"
-              size="sm"
-              class="shrink-0 text-primary-600 dark:text-primary-400"
-            />
+
+            <!-- 搜索框 -->
+            <div class="relative flex items-center">
+              <BaseIcon
+                name="search"
+                size="xs"
+                class="pointer-events-none absolute left-2.5 text-gray-400 dark:text-dark-400"
+              />
+              <input
+                ref="searchInputRef"
+                v-model="searchQuery"
+                type="text"
+                aria-label="搜索模型"
+                placeholder="快速搜索模型名称、ID 或渠道..."
+                class="w-full rounded-xl border border-gray-200/80 bg-white py-1.5 pl-8 pr-7 text-xs text-gray-900 placeholder:text-gray-400 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/20 dark:border-dark-700 dark:bg-dark-900 dark:text-white dark:placeholder:text-dark-500"
+              />
+              <button
+                v-if="searchQuery"
+                type="button"
+                class="absolute right-2 text-gray-400 hover:text-gray-600 dark:hover:text-dark-200"
+                aria-label="清除搜索"
+                @click="searchQuery = ''"
+              >
+                <BaseIcon name="x" size="xs" />
+              </button>
+            </div>
           </div>
 
-          <!-- 分中转站与渠道模型列表 -->
-          <div
-            v-for="group in filteredGroupedModels"
-            :key="group.provider"
-            class="space-y-1"
-          >
-            <!-- 渠道头 -->
-            <div class="flex items-center justify-between px-2 pt-1.5 pb-0.5">
-              <div class="flex items-center gap-1.5">
-                <BaseIcon
-                  name="globe"
-                  size="xs"
-                  class="text-gray-400 dark:text-dark-500"
-                />
-                <span
-                  class="text-[11px] font-semibold text-gray-700 dark:text-dark-300"
-                >
-                  {{ group.label }}
-                </span>
-                <span
-                  class="rounded bg-gray-100 px-1.5 py-0.2 text-[10px] font-mono text-gray-500 dark:bg-dark-800 dark:text-dark-400"
-                >
-                  {{ group.provider }}
-                </span>
-              </div>
-              <span class="text-[10px] text-gray-400 dark:text-dark-500">
-                {{ group.items.length }} 款
-              </span>
-            </div>
-
-            <!-- 模型卡片 -->
+          <!-- 模型清单区域 (滚动) -->
+          <div class="flex-1 overflow-y-auto p-2 space-y-2.5">
+            <!-- 推荐默认选项 (搜索时不强制隐藏，除非用户输入了筛选词且未命中) -->
             <div
-              v-for="model in group.items"
-              :key="model.id"
-              class="group flex cursor-pointer items-center justify-between rounded-xl px-2.5 py-2 transition"
+              v-if="!searchQuery"
+              class="group flex cursor-pointer items-center justify-between rounded-xl border p-2.5 transition"
               :class="
-                selectedModelId === model.id
-                  ? 'bg-primary-50/80 text-primary-900 ring-1 ring-primary-500/30 dark:bg-primary-950/50 dark:text-primary-200 dark:ring-primary-600/40'
-                  : 'hover:bg-gray-100/70 dark:hover:bg-dark-800/60'
+                !selectedModelId
+                  ? 'border-primary-300 bg-primary-50/70 text-primary-900 dark:border-primary-900/60 dark:bg-primary-950/40 dark:text-primary-200'
+                  : 'border-gray-100 hover:border-gray-200 hover:bg-gray-50/80 dark:border-dark-800 dark:hover:border-dark-700 dark:hover:bg-dark-800/60'
               "
               role="button"
               tabindex="0"
-              @keydown.enter.prevent="selectModel(model.id)"
-              @keydown.space.prevent="selectModel(model.id)"
-              @click="selectModel(model.id)"
+              @keydown.enter.prevent="selectModel('')"
+              @keydown.space.prevent="selectModel('')"
+              @click="selectModel('')"
             >
-              <div class="min-w-0 pr-2">
-                <div class="flex items-center gap-1.5">
-                  <span
-                    class="text-xs font-medium truncate"
-                    :class="
-                      selectedModelId === model.id
-                        ? 'font-semibold text-primary-900 dark:text-white'
-                        : 'text-gray-800 dark:text-dark-200'
-                    "
-                  >
-                    {{ model.display_name || model.model }}
-                  </span>
-                  <span
-                    v-if="isDefaultModel(model)"
-                    class="shrink-0 rounded bg-emerald-50 px-1.5 py-0.2 text-[10px] font-medium text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-400"
-                  >
-                    默认
-                  </span>
-                  <span
-                    v-if="model.scope_type === 'project'"
-                    class="shrink-0 rounded bg-blue-50 px-1.5 py-0.2 text-[10px] font-medium text-blue-700 dark:bg-blue-950/50 dark:text-blue-300"
-                  >
-                    项目私有
-                  </span>
-                  <span
-                    v-else-if="model.scope_type === 'platform'"
-                    class="shrink-0 rounded bg-gray-100 px-1.5 py-0.2 text-[10px] font-medium text-gray-500 dark:bg-dark-800 dark:text-dark-400"
-                  >
-                    平台
-                  </span>
-                </div>
+              <div class="flex items-center gap-2.5 min-w-0">
                 <div
-                  class="flex items-center gap-1.5 mt-0.5 text-[11px] font-mono text-gray-400 dark:text-dark-400"
+                  class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition"
+                  :class="
+                    !selectedModelId
+                      ? 'bg-primary-500 text-white shadow-xs'
+                      : 'bg-gray-100 text-gray-500 dark:bg-dark-800 dark:text-dark-400 group-hover:bg-primary-50 group-hover:text-primary-600 dark:group-hover:bg-primary-950/50 dark:group-hover:text-primary-400'
+                  "
                 >
-                  <span class="truncate max-w-[210px]">{{ model.model }}</span>
-                  <span v-if="model.protocol" class="text-[10px] opacity-70"
-                    >({{ model.protocol }})</span
-                  >
+                  <BaseIcon name="sparkle" size="sm" />
                 </div>
+                <div class="min-w-0">
+                  <div class="flex items-center gap-1.5">
+                    <span
+                      class="text-xs font-semibold text-gray-900 dark:text-white"
+                    >
+                      跟随项目默认配置
+                    </span>
+                    <span
+                      class="rounded bg-emerald-50 px-1.5 py-0.2 text-[10px] font-medium text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
+                    >
+                      推荐
+                    </span>
+                  </div>
+                  <p
+                    class="truncate text-[11px] text-gray-500 dark:text-dark-400 mt-0.5"
+                  >
+                    {{
+                      defaultModelName
+                        ? `当前生效: ${defaultModelName}`
+                        : "使用项目默认模型"
+                    }}
+                  </p>
+                </div>
+              </div>
+              <BaseIcon
+                v-if="!selectedModelId"
+                name="check"
+                size="sm"
+                class="shrink-0 text-primary-600 dark:text-primary-400"
+              />
+            </div>
+
+            <!-- 分中转站与渠道模型列表 -->
+            <div
+              v-for="group in filteredGroupedModels"
+              :key="group.provider"
+              class="space-y-1"
+            >
+              <!-- 渠道头 -->
+              <div class="flex items-center justify-between px-2 pt-1.5 pb-0.5">
+                <div class="flex items-center gap-1.5">
+                  <BaseIcon
+                    name="globe"
+                    size="xs"
+                    class="text-gray-400 dark:text-dark-500"
+                  />
+                  <span
+                    class="text-[11px] font-semibold text-gray-700 dark:text-dark-300"
+                  >
+                    {{ group.label }}
+                  </span>
+                  <span
+                    class="rounded bg-gray-100 px-1.5 py-0.2 text-[10px] font-mono text-gray-500 dark:bg-dark-800 dark:text-dark-400"
+                  >
+                    {{ group.provider }}
+                  </span>
+                </div>
+                <span class="text-[10px] text-gray-400 dark:text-dark-500">
+                  {{ group.items.length }} 款
+                </span>
               </div>
 
-              <div class="shrink-0">
-                <BaseIcon
-                  v-if="selectedModelId === model.id"
-                  name="check"
-                  size="sm"
-                  class="text-primary-600 dark:text-primary-400"
-                />
+              <!-- 模型卡片 -->
+              <div
+                v-for="model in group.items"
+                :key="model.id"
+                class="group flex cursor-pointer items-center justify-between rounded-xl px-2.5 py-2 transition"
+                :class="
+                  selectedModelId === model.id
+                    ? 'bg-primary-50/80 text-primary-900 ring-1 ring-primary-500/30 dark:bg-primary-950/50 dark:text-primary-200 dark:ring-primary-600/40'
+                    : 'hover:bg-gray-100/70 dark:hover:bg-dark-800/60'
+                "
+                role="button"
+                tabindex="0"
+                @keydown.enter.prevent="selectModel(model.id)"
+                @keydown.space.prevent="selectModel(model.id)"
+                @click="selectModel(model.id)"
+              >
+                <div class="min-w-0 pr-2">
+                  <div class="flex items-center gap-1.5">
+                    <span
+                      class="text-xs font-medium truncate"
+                      :class="
+                        selectedModelId === model.id
+                          ? 'font-semibold text-primary-900 dark:text-white'
+                          : 'text-gray-800 dark:text-dark-200'
+                      "
+                    >
+                      {{ model.display_name || model.model }}
+                    </span>
+                    <span
+                      v-if="isDefaultModel(model)"
+                      class="shrink-0 rounded bg-emerald-50 px-1.5 py-0.2 text-[10px] font-medium text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-400"
+                    >
+                      默认
+                    </span>
+                    <span
+                      v-if="model.scope_type === 'project'"
+                      class="shrink-0 rounded bg-blue-50 px-1.5 py-0.2 text-[10px] font-medium text-blue-700 dark:bg-blue-950/50 dark:text-blue-300"
+                    >
+                      项目私有
+                    </span>
+                    <span
+                      v-else-if="model.scope_type === 'platform'"
+                      class="shrink-0 rounded bg-gray-100 px-1.5 py-0.2 text-[10px] font-medium text-gray-500 dark:bg-dark-800 dark:text-dark-400"
+                    >
+                      平台
+                    </span>
+                  </div>
+                  <div
+                    class="flex items-center gap-1.5 mt-0.5 text-[11px] font-mono text-gray-400 dark:text-dark-400"
+                  >
+                    <span class="truncate max-w-[210px]">{{
+                      model.model
+                    }}</span>
+                    <span v-if="model.protocol" class="text-[10px] opacity-70"
+                      >({{ model.protocol }})</span
+                    >
+                  </div>
+                </div>
+
+                <div class="shrink-0">
+                  <BaseIcon
+                    v-if="selectedModelId === model.id"
+                    name="check"
+                    size="sm"
+                    class="text-primary-600 dark:text-primary-400"
+                  />
+                </div>
               </div>
+            </div>
+
+            <!-- 搜索无结果 -->
+            <div
+              v-if="filteredGroupedModels.length === 0"
+              class="py-8 text-center text-xs text-gray-400 dark:text-dark-500"
+            >
+              未找到匹配“{{ searchQuery }}”的模型
             </div>
           </div>
 
-          <!-- 搜索无结果 -->
+          <!-- 底部管理快捷入口 -->
           <div
-            v-if="filteredGroupedModels.length === 0"
-            class="py-8 text-center text-xs text-gray-400 dark:text-dark-500"
+            class="border-t border-gray-100 bg-gray-50/70 px-3 py-2 text-xs flex items-center justify-between dark:border-dark-800 dark:bg-dark-950/40"
           >
-            未找到匹配“{{ searchQuery }}”的模型
+            <span class="text-[11px] text-gray-400 dark:text-dark-500">
+              需要管理中转端点？
+            </span>
+            <RouterLink
+              :to="`/workspace/projects/${projectId}/models`"
+              class="inline-flex items-center gap-1 text-[11px] font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300"
+              @click="close(false)"
+            >
+              <span>管理模型与中转站</span>
+              <BaseIcon name="chevron-right" size="xs" />
+            </RouterLink>
           </div>
-        </div>
-
-        <!-- 底部管理快捷入口 -->
-        <div
-          class="border-t border-gray-100 bg-gray-50/70 px-3 py-2 text-xs flex items-center justify-between dark:border-dark-800 dark:bg-dark-950/40"
-        >
-          <span class="text-[11px] text-gray-400 dark:text-dark-500">
-            需要管理中转端点？
-          </span>
-          <RouterLink
-            :to="`/workspace/projects/${projectId}/models`"
-            class="inline-flex items-center gap-1 text-[11px] font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300"
-            @click="close(false)"
-          >
-            <span>管理模型与中转站</span>
-            <BaseIcon name="chevron-right" size="xs" />
-          </RouterLink>
         </div>
       </div>
     </Teleport>

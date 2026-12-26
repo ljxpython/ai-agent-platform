@@ -74,14 +74,7 @@ function updateDropdownPosition() {
   isMobileSheet.value = window.innerWidth < 640;
   if (isMobileSheet.value) {
     dropdownStyle.value = {
-      position: "fixed",
-      left: "12px",
-      right: "12px",
-      bottom: "max(12px, env(safe-area-inset-bottom, 0px))",
-      top: "auto",
-      width: "auto",
-      maxHeight: "70dvh",
-      zIndex: 9999,
+      maxHeight: "72vh",
     };
     return;
   }
@@ -103,14 +96,16 @@ function updateDropdownPosition() {
 
 function toggleDropdown() {
   if (props.disabled || props.loading) return;
+  isMobileSheet.value = window.innerWidth < 640;
   isOpen.value = !isOpen.value;
   if (isOpen.value) {
+    updateDropdownPosition();
     nextTick(() => updateDropdownPosition());
   }
 }
 
 function handlePointerDown(event: PointerEvent) {
-  if (!isOpen.value) return;
+  if (!isOpen.value || isMobileSheet.value) return;
   const target = event.target as Node | null;
   if (
     triggerRef.value?.contains(target) ||
@@ -296,197 +291,217 @@ onBeforeUnmount(() => {
     <!-- Teleport Popover / Mobile Bottom Sheet -->
     <Teleport to="body">
       <div
-        v-if="isOpen && isMobileSheet"
-        class="fixed inset-0 z-[9998] bg-slate-950/45 sm:hidden"
-        @click="isOpen = false"
-      />
-      <div
         v-if="isOpen"
-        ref="dropdownRef"
-        :style="dropdownStyle"
-        class="overflow-y-auto rounded-2xl border border-gray-200 !bg-white p-1.5 shadow-[0_12px_36px_-6px_rgba(0,0,0,0.16),0_4px_12px_-2px_rgba(0,0,0,0.06)] dark:border-dark-700 dark:!bg-dark-900 dark:shadow-[0_12px_36px_-6px_rgba(0,0,0,0.6)]"
-        role="menu"
-        aria-orientation="vertical"
-        data-testid="access-policy-dropdown"
+        :class="
+          isMobileSheet
+            ? 'fixed inset-0 z-[9999] flex flex-col justify-end p-3 pb-5'
+            : ''
+        "
+        :style="
+          isMobileSheet
+            ? { backgroundColor: 'rgba(15, 23, 42, 0.45)' }
+            : undefined
+        "
+        @click.self="isMobileSheet && (isOpen = false)"
       >
         <div
-          class="px-2 py-1.5 border-b border-gray-100 dark:border-dark-800 text-[11px] font-semibold text-gray-500 dark:text-dark-400 flex items-center justify-between"
+          ref="dropdownRef"
+          :style="dropdownStyle"
+          class="w-full overflow-y-auto rounded-2xl border border-gray-200 !bg-white p-1.5 shadow-[0_12px_36px_-6px_rgba(0,0,0,0.16),0_4px_12px_-2px_rgba(0,0,0,0.06)] dark:border-dark-700 dark:!bg-dark-900 dark:shadow-[0_12px_36px_-6px_rgba(0,0,0,0.6)]"
+          role="menu"
+          aria-orientation="vertical"
+          data-testid="access-policy-dropdown"
         >
-          <span>会话访问策略</span>
-          <span
-            v-if="loading"
-            class="text-primary-600 dark:text-primary-400 text-[10px]"
+          <div
+            class="px-2 py-1.5 border-b border-gray-100 dark:border-dark-800 text-[11px] font-semibold text-gray-500 dark:text-dark-400 flex items-center justify-between"
           >
-            保存中...
-          </span>
-        </div>
-
-        <div class="py-1 space-y-1">
-          <!-- Option: Review -->
-          <button
-            type="button"
-            class="w-full text-left rounded-lg p-2 transition-colors flex items-start gap-2.5 group"
-            :class="
-              currentPolicy === 'review'
-                ? 'bg-blue-50/70 text-blue-900 dark:bg-blue-950/40 dark:text-blue-200'
-                : 'hover:bg-gray-50 dark:hover:bg-dark-800 text-gray-800 dark:text-dark-100'
-            "
-            role="menuitem"
-            data-testid="policy-option-review"
-            @click="selectPolicy('review')"
-          >
-            <span
-              class="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center text-blue-500"
-            >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-                <path
-                  d="M8.20554 0.899994L14.7901 3.36857V7.01026C14.7901 12 11.0466 14.2103 8.20554 15.3C5.36446 14.2103 1.62012 12 1.62012 7.01026V3.36857L8.20554 0.899994Z"
-                  stroke="currentColor"
-                  stroke-width="1.3"
-                  stroke-linejoin="round"
-                />
-                <path
-                  d="M12.1654 5.7552L8.9447 9.41475C8.73044 9.65816 8.53628 9.8804 8.35774 10.0423C8.1713 10.2114 7.94235 10.3717 7.64016 10.4254C7.48207 10.4535 7.32 10.4552 7.16151 10.4294C6.85843 10.3801 6.62728 10.2223 6.43836 10.0559C6.25752 9.89653 6.06037 9.67732 5.84264 9.43705L4.72925 8.20897L5.63557 7.38707L6.74897 8.61594C6.98603 8.87755 7.12974 9.03533 7.24673 9.13839C7.31033 9.19443 7.34485 9.21476 7.35823 9.22122C7.38068 9.22484 7.40352 9.22515 7.42593 9.22122C7.40522 9.22502 7.42893 9.23294 7.53583 9.136C7.65132 9.03126 7.79316 8.87139 8.02643 8.60638L11.2479 4.94763L12.1654 5.7552Z"
-                  fill="currentColor"
-                />
-              </svg>
-            </span>
-            <div class="min-w-0 flex-1">
-              <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold">审阅每项操作</span>
-                <span
-                  class="text-[10px] text-blue-600/80 dark:text-blue-400/80 font-medium"
-                  >逐次审批</span
-                >
-              </div>
-              <p
-                class="text-[11px] text-gray-500 dark:text-dark-400 leading-normal mt-0.5"
+            <span>会话访问策略</span>
+            <div class="flex items-center gap-2">
+              <span
+                v-if="loading"
+                class="text-primary-600 dark:text-primary-400 text-[10px]"
               >
-                写文件、编辑与受限命令均须逐次审批，安全严格受控。
-              </p>
-            </div>
-            <BaseIcon
-              v-if="currentPolicy === 'review'"
-              name="check"
-              size="xs"
-              class="shrink-0 text-blue-600 dark:text-blue-400 mt-1"
-            />
-          </button>
-
-          <!-- Option: Workspace Write -->
-          <button
-            type="button"
-            class="w-full text-left rounded-lg p-2 transition-colors flex items-start gap-2.5 group"
-            :class="
-              currentPolicy === 'workspace_write'
-                ? 'bg-amber-50/80 text-amber-950 dark:bg-amber-950/40 dark:text-amber-200'
-                : 'hover:bg-gray-50 dark:hover:bg-dark-800 text-gray-800 dark:text-dark-100'
-            "
-            role="menuitem"
-            data-testid="policy-option-workspace-write"
-            @click="selectPolicy('workspace_write')"
-          >
-            <span
-              class="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center text-amber-600 dark:text-amber-400"
-            >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-                <path
-                  d="M8.08887 0.251709C8.20479 0.23085 8.32486 0.241168 8.43652 0.282959L15.0215 2.75171C15.2787 2.84819 15.4492 3.09414 15.4492 3.3689V7.0105C15.4492 7.10986 15.4441 7.2081 15.4414 7.30542C15.0285 7.07175 14.5905 6.87695 14.1309 6.73022V3.82495L8.20508 1.60327L2.2793 3.82495V7.0105C2.27936 9.7171 3.4745 11.5379 5.02734 12.7947C5.01025 12.9942 5 13.1962 5 13.4001C5.00001 13.7617 5.02722 14.1169 5.08008 14.4636C2.91555 13.0393 0.961014 10.752 0.960938 7.0105V3.3689C0.960938 3.09417 1.13146 2.84821 1.38867 2.75171L7.97461 0.282959L8.08887 0.251709Z"
-                  fill="currentColor"
-                />
-                <path
-                  d="M11.3525 5.64688V6.85688H5V5.64688H11.3525Z"
-                  fill="currentColor"
-                />
-                <path
-                  d="M9.5824 8.29376V9.50376H5V8.29376H9.5824Z"
-                  fill="currentColor"
-                />
-              </svg>
-            </span>
-            <div class="min-w-0 flex-1">
-              <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold">允许工作区操作</span>
-                <span
-                  class="text-[10px] text-amber-700 dark:text-amber-300 font-medium"
-                  >免审批</span
-                >
-              </div>
-              <p
-                class="text-[11px] text-gray-500 dark:text-dark-400 leading-normal mt-0.5"
+                保存中...
+              </span>
+              <button
+                v-if="isMobileSheet"
+                type="button"
+                class="rounded-md p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-dark-800"
+                aria-label="关闭"
+                @click="isOpen = false"
               >
-                工作区内写文件与执行命令直接运行，高风险操作仍需审批。
-              </p>
+                <BaseIcon name="x" size="xs" />
+              </button>
             </div>
-            <BaseIcon
-              v-if="currentPolicy === 'workspace_write'"
-              name="check"
-              size="xs"
-              class="shrink-0 text-amber-600 dark:text-amber-400 mt-1"
-            />
-          </button>
+          </div>
 
-          <!-- Option: Full access (全权负责，图 1 同款) -->
-          <button
-            type="button"
-            class="w-full text-left rounded-lg p-2 transition-colors flex items-start gap-2.5 group"
-            :class="
-              currentPolicy === 'full_access'
-                ? 'bg-red-50/80 text-red-950 dark:bg-red-950/40 dark:text-red-200'
-                : 'hover:bg-gray-50 dark:hover:bg-dark-800 text-gray-800 dark:text-dark-100'
-            "
-            role="menuitem"
-            data-testid="policy-option-full-access"
-            :disabled="canFullAccess === false"
-            @click="selectPolicy('full_access')"
-          >
-            <span
-              class="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center text-red-600 dark:text-red-400"
+          <div class="py-1 space-y-1">
+            <!-- Option: Review -->
+            <button
+              type="button"
+              class="w-full text-left rounded-lg p-2 transition-colors flex items-start gap-2.5 group"
+              :class="
+                currentPolicy === 'review'
+                  ? 'bg-blue-50/70 text-blue-900 dark:bg-blue-950/40 dark:text-blue-200'
+                  : 'hover:bg-gray-50 dark:hover:bg-dark-800 text-gray-800 dark:text-dark-100'
+              "
+              role="menuitem"
+              data-testid="policy-option-review"
+              @click="selectPolicy('review')"
             >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-                <path
-                  d="M8.20554 0.899994L14.7901 3.36857V7.01026C14.7901 12 11.0466 14.2103 8.20554 15.3C5.36446 14.2103 1.62012 12 1.62012 7.01026V3.36857L8.20554 0.899994Z"
-                  stroke="currentColor"
-                  stroke-width="1.3"
-                  stroke-linejoin="round"
-                />
-                <path
-                  d="M8 5V8.5"
-                  stroke="currentColor"
-                  stroke-width="1.5"
-                  stroke-linecap="round"
-                />
-                <circle cx="8" cy="11" r="0.8" fill="currentColor" />
-              </svg>
-            </span>
-            <div class="min-w-0 flex-1">
-              <div class="flex items-center justify-between">
-                <span
-                  class="text-xs font-semibold text-red-600 dark:text-red-400"
-                  >Full access (全权负责)</span
-                >
-                <span
-                  class="text-[10px] text-red-600 dark:text-red-400 font-medium"
-                  >默认 · 全放行</span
-                >
-              </div>
-              <p
-                class="text-[11px] text-gray-500 dark:text-dark-400 leading-normal mt-0.5"
+              <span
+                class="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center text-blue-500"
               >
-                {{
-                  canFullAccess === false
-                    ? "仅私人会话所有者可启用；共享不会授予此权限。"
-                    : "默认放行所有工具审批，AI 拥有最高自主权，不暂停任务。"
-                }}
-              </p>
-            </div>
-            <BaseIcon
-              v-if="currentPolicy === 'full_access'"
-              name="check"
-              size="xs"
-              class="shrink-0 text-red-600 dark:text-red-400 mt-1"
-            />
-          </button>
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                  <path
+                    d="M8.20554 0.899994L14.7901 3.36857V7.01026C14.7901 12 11.0466 14.2103 8.20554 15.3C5.36446 14.2103 1.62012 12 1.62012 7.01026V3.36857L8.20554 0.899994Z"
+                    stroke="currentColor"
+                    stroke-width="1.3"
+                    stroke-linejoin="round"
+                  />
+                  <path
+                    d="M12.1654 5.7552L8.9447 9.41475C8.73044 9.65816 8.53628 9.8804 8.35774 10.0423C8.1713 10.2114 7.94235 10.3717 7.64016 10.4254C7.48207 10.4535 7.32 10.4552 7.16151 10.4294C6.85843 10.3801 6.62728 10.2223 6.43836 10.0559C6.25752 9.89653 6.06037 9.67732 5.84264 9.43705L4.72925 8.20897L5.63557 7.38707L6.74897 8.61594C6.98603 8.87755 7.12974 9.03533 7.24673 9.13839C7.31033 9.19443 7.34485 9.21476 7.35823 9.22122C7.38068 9.22484 7.40352 9.22515 7.42593 9.22122C7.40522 9.22502 7.42893 9.23294 7.53583 9.136C7.65132 9.03126 7.79316 8.87139 8.02643 8.60638L11.2479 4.94763L12.1654 5.7552Z"
+                    fill="currentColor"
+                  />
+                </svg>
+              </span>
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-semibold">审阅每项操作</span>
+                  <span
+                    class="text-[10px] text-blue-600/80 dark:text-blue-400/80 font-medium"
+                    >逐次审批</span
+                  >
+                </div>
+                <p
+                  class="text-[11px] text-gray-500 dark:text-dark-400 leading-normal mt-0.5"
+                >
+                  写文件、编辑与受限命令均须逐次审批，安全严格受控。
+                </p>
+              </div>
+              <BaseIcon
+                v-if="currentPolicy === 'review'"
+                name="check"
+                size="xs"
+                class="shrink-0 text-blue-600 dark:text-blue-400 mt-1"
+              />
+            </button>
+
+            <!-- Option: Workspace Write -->
+            <button
+              type="button"
+              class="w-full text-left rounded-lg p-2 transition-colors flex items-start gap-2.5 group"
+              :class="
+                currentPolicy === 'workspace_write'
+                  ? 'bg-amber-50/80 text-amber-950 dark:bg-amber-950/40 dark:text-amber-200'
+                  : 'hover:bg-gray-50 dark:hover:bg-dark-800 text-gray-800 dark:text-dark-100'
+              "
+              role="menuitem"
+              data-testid="policy-option-workspace-write"
+              @click="selectPolicy('workspace_write')"
+            >
+              <span
+                class="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center text-amber-600 dark:text-amber-400"
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                  <path
+                    d="M8.08887 0.251709C8.20479 0.23085 8.32486 0.241168 8.43652 0.282959L15.0215 2.75171C15.2787 2.84819 15.4492 3.09414 15.4492 3.3689V7.0105C15.4492 7.10986 15.4441 7.2081 15.4414 7.30542C15.0285 7.07175 14.5905 6.87695 14.1309 6.73022V3.82495L8.20508 1.60327L2.2793 3.82495V7.0105C2.27936 9.7171 3.4745 11.5379 5.02734 12.7947C5.01025 12.9942 5 13.1962 5 13.4001C5.00001 13.7617 5.02722 14.1169 5.08008 14.4636C2.91555 13.0393 0.961014 10.752 0.960938 7.0105V3.3689C0.960938 3.09417 1.13146 2.84821 1.38867 2.75171L7.97461 0.282959L8.08887 0.251709Z"
+                    fill="currentColor"
+                  />
+                  <path
+                    d="M11.3525 5.64688V6.85688H5V5.64688H11.3525Z"
+                    fill="currentColor"
+                  />
+                  <path
+                    d="M9.5824 8.29376V9.50376H5V8.29376H9.5824Z"
+                    fill="currentColor"
+                  />
+                </svg>
+              </span>
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-semibold">允许工作区操作</span>
+                  <span
+                    class="text-[10px] text-amber-700 dark:text-amber-300 font-medium"
+                    >免审批</span
+                  >
+                </div>
+                <p
+                  class="text-[11px] text-gray-500 dark:text-dark-400 leading-normal mt-0.5"
+                >
+                  工作区内写文件与执行命令直接运行，高风险操作仍需审批。
+                </p>
+              </div>
+              <BaseIcon
+                v-if="currentPolicy === 'workspace_write'"
+                name="check"
+                size="xs"
+                class="shrink-0 text-amber-600 dark:text-amber-400 mt-1"
+              />
+            </button>
+
+            <!-- Option: Full access (全权负责，图 1 同款) -->
+            <button
+              type="button"
+              class="w-full text-left rounded-lg p-2 transition-colors flex items-start gap-2.5 group"
+              :class="
+                currentPolicy === 'full_access'
+                  ? 'bg-red-50/80 text-red-950 dark:bg-red-950/40 dark:text-red-200'
+                  : 'hover:bg-gray-50 dark:hover:bg-dark-800 text-gray-800 dark:text-dark-100'
+              "
+              role="menuitem"
+              data-testid="policy-option-full-access"
+              :disabled="canFullAccess === false"
+              @click="selectPolicy('full_access')"
+            >
+              <span
+                class="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center text-red-600 dark:text-red-400"
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                  <path
+                    d="M8.20554 0.899994L14.7901 3.36857V7.01026C14.7901 12 11.0466 14.2103 8.20554 15.3C5.36446 14.2103 1.62012 12 1.62012 7.01026V3.36857L8.20554 0.899994Z"
+                    stroke="currentColor"
+                    stroke-width="1.3"
+                    stroke-linejoin="round"
+                  />
+                  <path
+                    d="M8 5V8.5"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                  />
+                  <circle cx="8" cy="11" r="0.8" fill="currentColor" />
+                </svg>
+              </span>
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center justify-between">
+                  <span
+                    class="text-xs font-semibold text-red-600 dark:text-red-400"
+                    >Full access (全权负责)</span
+                  >
+                  <span
+                    class="text-[10px] text-red-600 dark:text-red-400 font-medium"
+                    >默认 · 全放行</span
+                  >
+                </div>
+                <p
+                  class="text-[11px] text-gray-500 dark:text-dark-400 leading-normal mt-0.5"
+                >
+                  {{
+                    canFullAccess === false
+                      ? "仅私人会话所有者可启用；共享不会授予此权限。"
+                      : "默认放行所有工具审批，AI 拥有最高自主权，不暂停任务。"
+                  }}
+                </p>
+              </div>
+              <BaseIcon
+                v-if="currentPolicy === 'full_access'"
+                name="check"
+                size="xs"
+                class="shrink-0 text-red-600 dark:text-red-400 mt-1"
+              />
+            </button>
+          </div>
         </div>
       </div>
     </Teleport>

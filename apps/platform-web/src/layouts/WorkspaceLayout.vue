@@ -196,7 +196,7 @@ const isImmersive = computed(
 
 <template>
   <div
-    class="flex h-screen h-[100dvh] overflow-hidden bg-gray-50 text-gray-900 dark:bg-dark-950 dark:text-white"
+    class="fixed inset-0 flex overflow-hidden bg-gray-50 text-gray-900 dark:bg-dark-950 dark:text-white"
   >
     <div class="pointer-events-none fixed inset-0 bg-mesh-gradient" />
 
@@ -214,7 +214,11 @@ const isImmersive = computed(
         <ChatSessionPool :pool="chatSessionPool" />
         <div
           class="pw-content-container flex min-h-0 w-full flex-1 flex-col [scrollbar-gutter:stable]"
-          :class="isImmersive ? 'overflow-hidden' : 'overflow-y-auto'"
+          :class="
+            isImmersive
+              ? 'overflow-hidden'
+              : 'overflow-y-auto overscroll-y-contain'
+          "
         >
           <div
             class="flex w-full flex-col"
@@ -283,23 +287,20 @@ const isImmersive = computed(
       </main>
     </div>
 
-    <!-- 全局平台助手唤起浮动入口：常规页留足底部滚动避让，沉浸式聊天页停靠右侧中部并在手机端收起避免遮挡卡片 -->
+    <!-- 全局平台助手唤起浮动入口：桌面端常驻避让，手机端收进左侧导航抽屉避免拖动晃动与遮挡 -->
     <button
       type="button"
-      class="fixed z-40 p-0 bg-transparent border-0 outline-none ring-0 cursor-pointer select-none group focus:outline-none focus:ring-0 transition-all duration-300 hover:scale-110 active:scale-95"
+      class="fixed z-40 hidden lg:block p-0 bg-transparent border-0 outline-none ring-0 cursor-pointer select-none group focus:outline-none focus:ring-0 transition-all duration-300 hover:scale-110 active:scale-95"
       :class="
         isImmersive
-          ? 'hidden lg:block right-2 top-1/2 -translate-y-1/2 opacity-85 hover:opacity-100 hover:-translate-x-0.5'
-          : 'bottom-[max(0.75rem,env(safe-area-inset-bottom,0px))] right-3 sm:bottom-4 sm:right-4 hover:-translate-y-1'
+          ? 'right-2 top-1/2 -translate-y-1/2 opacity-85 hover:opacity-100 hover:-translate-x-0.5'
+          : 'bottom-4 right-4 hover:-translate-y-1'
       "
       title="点击唤起平台助手"
       data-testid="platform-assistant-toggle-btn"
       @click="handleToggleAssistant"
     >
-      <div
-        class="relative"
-        :class="isImmersive ? 'w-11 h-11' : 'w-11 h-11 sm:w-14 sm:h-14'"
-      >
+      <div class="relative" :class="isImmersive ? 'w-11 h-11' : 'w-14 h-14'">
         <!-- 纯小人透明底动图立绘 -->
         <img
           src="/assistant-mascot.gif"
@@ -314,7 +315,7 @@ const isImmersive = computed(
     </button>
 
     <!-- 移动端左侧滑出导航抽屉（常规页与沉浸式页共用） -->
-    <MobileNavDrawer />
+    <MobileNavDrawer @open-assistant="handleToggleAssistant" />
 
     <!-- 全局平台助手滑出抽屉 -->
     <PlatformAssistantDrawer />

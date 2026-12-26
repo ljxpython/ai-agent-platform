@@ -16,6 +16,15 @@ const uiStore = useUiStore();
 const themeStore = useThemeStore();
 const groups = useNavigation();
 
+const emit = defineEmits<{
+  openAssistant: [];
+}>();
+
+function openAssistant() {
+  close();
+  emit("openAssistant");
+}
+
 function isActive(path: string, exact = false): boolean {
   if (exact) return route.path === path;
   return route.path === path || route.path.startsWith(`${path}/`);
@@ -120,28 +129,38 @@ onUnmounted(() => {
         </nav>
 
         <div
-          class="flex shrink-0 items-center justify-between gap-2 border-t border-gray-100 px-3 py-3 dark:border-dark-800"
+          class="flex shrink-0 flex-col gap-1 border-t border-gray-100 px-3 py-2.5 dark:border-dark-800"
         >
           <button
             type="button"
-            class="pw-sidebar-link flex-1 justify-start"
-            @click="themeStore.toggleMode()"
+            class="pw-sidebar-link w-full justify-start"
+            @click="openAssistant"
           >
-            <BaseIcon
-              :name="themeStore.mode === 'dark' ? 'sun' : 'moon'"
-              size="md"
-              class="shrink-0"
-              :class="themeStore.mode === 'dark' ? 'text-amber-500' : ''"
-            />
-            <span>
-              {{
-                themeStore.mode === "dark"
-                  ? t("common.lightMode")
-                  : t("common.darkMode")
-              }}
-            </span>
+            <BaseIcon name="sparkle" size="md" class="shrink-0 text-sky-500" />
+            <span>平台助手</span>
           </button>
-          <LocaleSwitcher />
+          <div class="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              class="pw-sidebar-link flex-1 justify-start"
+              @click="themeStore.toggleMode()"
+            >
+              <BaseIcon
+                :name="themeStore.mode === 'dark' ? 'sun' : 'moon'"
+                size="md"
+                class="shrink-0"
+                :class="themeStore.mode === 'dark' ? 'text-amber-500' : ''"
+              />
+              <span>
+                {{
+                  themeStore.mode === "dark"
+                    ? t("common.lightMode")
+                    : t("common.darkMode")
+                }}
+              </span>
+            </button>
+            <LocaleSwitcher />
+          </div>
         </div>
       </aside>
     </div>
