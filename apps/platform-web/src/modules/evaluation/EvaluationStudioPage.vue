@@ -491,60 +491,60 @@ function openMlflowDashboard() {
 </script>
 
 <template>
-  <div class="pw-page space-y-5">
+  <div class="pw-page min-w-0 w-full max-w-[1600px] mx-auto space-y-5">
     <PageHeader
       eyebrow="AI 评测中心"
       title="独立评测工坊与白盒诊断平台"
-      description="支持题库血缘全景、内联高密度考题编辑、多图并发打擂 (1~5)、SSE 首字延迟 (TTFT) 实测与 7 维版本 PK。"
+      description="支持题库血缘全景、内联高密度考题编辑、多图并发打擂（1~5）、SSE 首字延迟（TTFT）实测与 7 维版本 PK。"
     >
       <template #actions>
-        <div class="flex flex-wrap items-center gap-2">
-          <BaseButton
-            size="sm"
-            :variant="activeTab === 'panorama' ? 'primary' : 'secondary'"
-            @click="switchTab('panorama')"
-          >
-            题库资产全景
-          </BaseButton>
-          <BaseButton
-            size="sm"
-            :variant="activeTab === 'editor' ? 'primary' : 'secondary'"
-            @click="switchTab('editor')"
-          >
-            考题表格汇总
-          </BaseButton>
-          <BaseButton
-            size="sm"
-            :variant="activeTab === 'runs' ? 'primary' : 'secondary'"
-            @click="switchTab('runs')"
-          >
-            打擂任务大厅
-          </BaseButton>
-          <BaseButton
-            size="sm"
-            :variant="activeTab === 'patrols' ? 'primary' : 'secondary'"
-            @click="switchTab('patrols')"
-          >
-            定时巡检
-          </BaseButton>
-          <BaseButton
-            size="sm"
-            variant="secondary"
-            data-testid="open-calibration-ledger-btn"
-            @click="showCalibrationLedger = true"
-          >
-            L3 标定与标尺台账
-          </BaseButton>
-          <BaseButton
-            size="sm"
-            variant="secondary"
-            @click="openMlflowDashboard"
-          >
-            MLflow 大屏 ↗
-          </BaseButton>
-        </div>
+        <BaseButton
+          size="sm"
+          variant="secondary"
+          data-testid="open-calibration-ledger-btn"
+          @click="showCalibrationLedger = true"
+        >
+          L3 标定与标尺台账
+        </BaseButton>
+        <BaseButton size="sm" variant="secondary" @click="openMlflowDashboard">
+          MLflow 大屏 ↗
+        </BaseButton>
       </template>
     </PageHeader>
+
+    <nav
+      aria-label="评测中心导航"
+      class="flex flex-wrap items-center gap-2 border-b border-gray-200 pb-3 dark:border-dark-800"
+    >
+      <BaseButton
+        size="sm"
+        :variant="activeTab === 'panorama' ? 'primary' : 'secondary'"
+        @click="switchTab('panorama')"
+      >
+        题库资产全景
+      </BaseButton>
+      <BaseButton
+        size="sm"
+        :variant="activeTab === 'editor' ? 'primary' : 'secondary'"
+        @click="switchTab('editor')"
+      >
+        考题表格汇总
+      </BaseButton>
+      <BaseButton
+        size="sm"
+        :variant="activeTab === 'runs' ? 'primary' : 'secondary'"
+        @click="switchTab('runs')"
+      >
+        打擂任务大厅
+      </BaseButton>
+      <BaseButton
+        size="sm"
+        :variant="activeTab === 'patrols' ? 'primary' : 'secondary'"
+        @click="switchTab('patrols')"
+      >
+        定时巡检
+      </BaseButton>
+    </nav>
 
     <StateBanner
       v-if="studio.error.value"

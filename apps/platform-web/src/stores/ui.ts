@@ -90,9 +90,23 @@ function persistExpandedSidebarGroups(groupState: Record<string, boolean>) {
   );
 }
 
+function hasPersistedSidebarCollapsed(): boolean {
+  if (typeof window === "undefined") {
+    return false;
+  }
+
+  try {
+    return window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
 export const useUiStore = defineStore("ui", {
   state: () => ({
     sidebarCollapsed: resolveSidebarCollapsed(),
+    sidebarHasExplicitPreference: hasPersistedSidebarCollapsed(),
+    mobileNavOpen: false,
     sidebarExpandedGroups: resolveExpandedSidebarGroups() as Record<
       string,
       boolean
@@ -100,14 +114,22 @@ export const useUiStore = defineStore("ui", {
     toasts: [] as UiToast[],
   }),
   actions: {
+    setMobileNavOpen(open: boolean) {
+      this.mobileNavOpen = open;
+    },
     toggleSidebar() {
       this.sidebarCollapsed = !this.sidebarCollapsed;
+      this.sidebarHasExplicitPreference = true;
       persistSidebarCollapsed(this.sidebarCollapsed);
     },
-    setSidebarCollapsed(collapsed: boolean) {
+    setSidebarCollapsed(collapsed: boolean, options?: { persist?: boolean }) {
+      const shouldPersist = options?.persist !== false;
+      if (shouldPersist) {
+        this.sidebarHasExplicitPreference = true;
+        persistSidebarCollapsed(collapsed);
+      }
       if (this.sidebarCollapsed === collapsed) return;
       this.sidebarCollapsed = collapsed;
-      persistSidebarCollapsed(collapsed);
     },
     ensureSidebarExpandedGroups(groupIds: string[]) {
       const nextGroupIds = Array.from(

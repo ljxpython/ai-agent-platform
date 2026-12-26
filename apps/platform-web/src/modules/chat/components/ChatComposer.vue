@@ -795,12 +795,12 @@ defineExpose({
 
       <div class="mt-2">
         <div
-          class="flex h-8 items-center justify-between gap-2 sm:flex-nowrap"
-          :class="isFocusMode || props.compact ? '' : 'sm:gap-3'"
+          class="flex min-h-8 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
+          :class="isFocusMode || props.compact ? '' : 'sm:gap-2.5'"
         >
           <div
-            class="flex h-8 min-w-0 flex-1 items-center gap-2 overflow-x-hidden no-scrollbar scrollbar-none [&::-webkit-scrollbar]:hidden"
-            :class="isFocusMode || props.compact ? 'gap-2' : 'gap-2.5'"
+            class="flex min-h-8 w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto sm:flex-1"
+            :class="isFocusMode || props.compact ? 'gap-1.5' : 'gap-2'"
           >
             <!-- 拓展功能加号菜单（录音进行中隐藏避让） -->
             <div v-if="!isVoiceActive" class="relative inline-block text-left">
@@ -860,13 +860,13 @@ defineExpose({
             <button
               v-if="!isVoiceActive"
               type="button"
-              class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-gray-200/80 bg-white/90 px-2.5 text-xs font-medium text-gray-600 shadow-2xs hover:border-gray-300 hover:bg-gray-50 hover:text-gray-900 dark:border-dark-700/80 dark:bg-dark-800/90 dark:text-dark-300 dark:hover:border-dark-600 dark:hover:text-white transition-colors"
+              class="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-gray-200/80 bg-white/90 px-2.5 text-xs font-medium text-gray-600 shadow-2xs hover:border-gray-300 hover:bg-gray-50 hover:text-gray-900 dark:border-dark-700/80 dark:bg-dark-800/90 dark:text-dark-300 dark:hover:border-dark-600 dark:hover:text-white transition-colors"
               :disabled="isRunning || hasBlockingInterrupt || isStopBlocked"
               aria-label="上传附件（图片/文档）"
               @click="openFilePicker"
             >
               <BaseIcon name="paperclip" size="xs" />
-              <span class="hidden sm:inline">附件</span>
+              <span class="hidden sm:inline whitespace-nowrap">附件</span>
             </button>
 
             <!-- 语音听写按钮（纯图标设计） -->
@@ -982,7 +982,7 @@ defineExpose({
           </div>
 
           <div
-            class="ml-auto flex h-8 shrink-0 items-center gap-2"
+            class="flex min-h-8 w-full shrink-0 items-center justify-end gap-2 sm:ml-auto sm:w-auto"
             :class="isFocusMode || props.compact ? 'gap-2' : 'gap-2.5'"
           >
             <ChatModelSelector

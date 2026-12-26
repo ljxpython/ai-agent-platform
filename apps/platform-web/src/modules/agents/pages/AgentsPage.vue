@@ -104,21 +104,14 @@ onScopeDispose(() => {
       :description="error"
     />
     <SurfaceCard>
-      <form
-        class="mb-4 flex gap-3"
-        @submit.prevent="search"
-      >
+      <form class="mb-4 flex gap-3" @submit.prevent="search">
         <input
           v-model="query"
           aria-label="搜索 Agent"
           class="pw-input flex-1"
           placeholder="搜索名称"
-        >
-        <BaseButton
-          type="submit"
-          variant="secondary"
-          :disabled="loading"
-        >
+        />
+        <BaseButton type="submit" variant="secondary" :disabled="loading">
           搜索
         </BaseButton>
       </form>
@@ -129,65 +122,77 @@ onScopeDispose(() => {
       >
         加载中…
       </p>
-      <p
-        v-else-if="!items.length"
-        class="py-12 text-center text-gray-500"
-      >
+      <p v-else-if="!items.length" class="py-12 text-center text-gray-500">
         {{ error ? "请重试读取列表" : "没有符合条件的 Agent" }}
       </p>
-      <div
-        v-else
-        class="space-y-2"
-      >
+      <div v-else class="space-y-2">
         <article
           v-for="agent in items"
           :key="agent.id"
-          class="flex items-center gap-4 rounded-xl border border-gray-100 px-4 py-3 dark:border-dark-800 hover:bg-gray-50 dark:hover:bg-dark-900 transition-colors"
+          class="flex flex-col gap-3 rounded-xl border border-gray-100 px-4 py-3 sm:flex-row sm:items-center sm:gap-4 dark:border-dark-800 hover:bg-gray-50 dark:hover:bg-dark-900 transition-colors"
         >
-          <!-- Avatar -->
-          <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary-100 text-sm font-bold text-primary-700 dark:bg-primary-950/40 dark:text-primary-300">
-            {{ avatarLetter(agent.name) }}
+          <div class="flex min-w-0 flex-1 items-center gap-3">
+            <!-- Avatar -->
+            <div
+              class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary-100 text-sm font-bold text-primary-700 dark:bg-primary-950/40 dark:text-primary-300"
+            >
+              {{ avatarLetter(agent.name) }}
+            </div>
+            <!-- 名称 + 描述 -->
+            <div class="min-w-0 flex-1">
+              <router-link
+                :to="`${basePath}/agents/${agent.id}`"
+                class="block truncate font-semibold text-gray-900 dark:text-white hover:underline"
+              >
+                {{ agent.name }}
+              </router-link>
+              <p
+                class="mt-0.5 truncate text-xs text-gray-500 dark:text-dark-300"
+              >
+                {{ agent.description || agent.graph_id }}
+              </p>
+            </div>
           </div>
-          <!-- 名称 + 描述 -->
-          <div class="min-w-0 flex-1">
-            <router-link
-              :to="`${basePath}/agents/${agent.id}`"
-              class="font-semibold text-gray-900 dark:text-white hover:underline"
-            >
-              {{ agent.name }}
-            </router-link>
-            <p class="mt-0.5 truncate text-xs text-gray-500 dark:text-dark-300">
-              {{ agent.description || agent.graph_id }}
-            </p>
-          </div>
-          <!-- Graph ID -->
-          <span class="hidden shrink-0 rounded-full bg-gray-100 px-2.5 py-0.5 text-xs text-gray-600 dark:bg-dark-800 dark:text-dark-200 sm:inline">
-            {{ agent.graph_id }}
-          </span>
-          <!-- 状态 -->
-          <StatusPill :tone="agent.status === 'active' ? 'success' : 'warning'">
-            {{ agent.status === "active" ? "启用" : "停用" }}
-          </StatusPill>
-          <!-- 操作 -->
-          <div class="flex shrink-0 gap-2">
-            <BaseButton
-              variant="secondary"
-              @click="router.push(`${basePath}/agents/${agent.id}`)"
-            >
-              编辑配置
-            </BaseButton>
-            <BaseButton
-              variant="secondary"
-              :disabled="agent.status !== 'active' || !can('project.runtime.read')"
-              @click="
-                router.push({
-                  path: `${basePath}/chat`,
-                  query: { agentId: agent.id },
-                })
-              "
-            >
-              打开聊天
-            </BaseButton>
+          <!-- Graph ID + 状态 + 操作 -->
+          <div
+            class="flex flex-wrap items-center justify-between gap-2 sm:shrink-0 sm:flex-nowrap sm:justify-end"
+          >
+            <div class="flex items-center gap-2">
+              <span
+                class="hidden shrink-0 rounded-full bg-gray-100 px-2.5 py-0.5 text-xs text-gray-600 dark:bg-dark-800 dark:text-dark-200 md:inline"
+              >
+                {{ agent.graph_id }}
+              </span>
+              <StatusPill
+                :tone="agent.status === 'active' ? 'success' : 'warning'"
+              >
+                {{ agent.status === "active" ? "启用" : "停用" }}
+              </StatusPill>
+            </div>
+            <div class="flex shrink-0 gap-2">
+              <BaseButton
+                variant="secondary"
+                size="sm"
+                @click="router.push(`${basePath}/agents/${agent.id}`)"
+              >
+                编辑配置
+              </BaseButton>
+              <BaseButton
+                variant="secondary"
+                size="sm"
+                :disabled="
+                  agent.status !== 'active' || !can('project.runtime.read')
+                "
+                @click="
+                  router.push({
+                    path: `${basePath}/chat`,
+                    query: { agentId: agent.id },
+                  })
+                "
+              >
+                打开聊天
+              </BaseButton>
+            </div>
           </div>
         </article>
       </div>

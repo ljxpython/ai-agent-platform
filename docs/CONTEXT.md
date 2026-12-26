@@ -189,6 +189,8 @@ EvalFlow全链路专项在本仓仅追加通知同origin判定、旧评测工作
 
 ## 活跃项目
 
+- [平台前端多分辨率适配与视觉巡检优化](projects/20261226-platform-web-responsive-adaptation/README.md)：主体完成（**Phase 1 底座、Phase 2 大屏/Mac 浅深双主题与 Phase 3 手机端 `390×844` / `375×667` 均已完成（done）**：全链路真实截图复检与 `pnpm build` / 20/20 单测通过，五层防复发护栏已写入 Playbook 与视觉基线规范；仅离线 CI Playwright 脚本（Task 4.5）按需固化、真机 Safari/Android 边界待抽查）。
+
 - [企业工作流混合编排助手（`enterprise_workflow_hybrid` · Stage 3 演进样板与能力治理）](projects/20261220-enterprise-workflow-hybrid/README.md)：部分完成（partial — **专题 01–04 已完成（done）**：完成跨三端 Capability-Driven 单一事实源 2B 根治、自包含 Stage 3 混合 DAG + 只读 Sub-Agent（`compliance_approval` + `contract_audit`）、`DomainBackend` 仓储解耦与 `apps/runtime-service/docs/standards/` 方法论升级；**专题 05**：三端确定性回归全绿 [`runtime-service` 54 passed + Stage 2 44 passed、`platform-api` 94 passed/24 subtests、`platform-web` 73 passed/`vue-tsc`/`vite build`、`check_docs.py` 通过] 且已产出 [对照基线](projects/20261220-enterprise-workflow-hybrid/implementation/stage2-vs-stage3-benchmark.md)，剩余 Task 5.3 本地栈真实模型 + 浏览器 5 大剧本联调待启动服务执行）。
 
 - [企业智能办公助手（多 Agent 协同编排样板）](projects/20261219-enterprise-office-assistant/README.md)：部分完成（partial — **专题 01–04 已完成（done）**：已完成跨服务一等公民对齐与知识 MCP 加固、9 节点 `StateGraph` 编排内核、Mock SQLite + 6 份制度套件及全部 8 个垂直域（`hr_admin`/`knowledge`/`meeting`/`project`/`approval`/`email`/`document`/`data`），`runtime-service` 回归 `77 passed`；专题 05 真机/浏览器与 `LightRAG` 外部仓联调待推进）。

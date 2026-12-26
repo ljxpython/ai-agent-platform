@@ -35,7 +35,7 @@ defineProps<{
     </div>
     <div
       v-if="$slots.actions"
-      class="flex flex-wrap items-center gap-2.5 transition-all duration-200 shrink-0"
+      class="flex max-w-full min-w-0 flex-wrap items-center gap-2.5 transition-all duration-200"
       :class="compact ? 'gap-1.5' : ''"
     >
       <slot name="actions" />

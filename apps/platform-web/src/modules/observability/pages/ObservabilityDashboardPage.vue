@@ -4,6 +4,7 @@ import { useRouter } from "vue-router";
 import BaseButton from "@/components/base/BaseButton.vue";
 import BaseIcon from "@/components/base/BaseIcon.vue";
 import PageHeader from "@/components/layout/PageHeader.vue";
+import DesktopHintBanner from "@/components/platform/DesktopHintBanner.vue";
 import { useThemeStore } from "@/stores/theme";
 import {
   isTracingEnabled,
@@ -106,14 +107,16 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="pw-page-shell flex flex-col h-[calc(100vh-4rem)] space-y-4">
+  <section
+    class="pw-page-shell flex flex-col h-[calc(100dvh-9rem)] min-h-[480px] min-w-0 w-full space-y-4"
+  >
     <PageHeader
       eyebrow="Governance"
       title="指标大盘"
       description="基于 Prometheus + Grafana 的全栈性能与资源监控。实时洞察微服务 QPS、P99 延时、容器内存与活跃会话。"
     >
       <template #actions>
-        <div class="flex items-center gap-2 flex-wrap sm:flex-nowrap shrink-0">
+        <div class="flex max-w-full min-w-0 flex-wrap items-center gap-2">
           <BaseButton
             variant="secondary"
             size="sm"
@@ -158,6 +161,10 @@ onUnmounted(() => {
         </div>
       </template>
     </PageHeader>
+
+    <DesktopHintBanner
+      message="指标大盘包含宽屏图表，建议横屏或使用桌面端查看。"
+    />
 
     <!-- Grafana 指标大盘内嵌容器 -->
     <div

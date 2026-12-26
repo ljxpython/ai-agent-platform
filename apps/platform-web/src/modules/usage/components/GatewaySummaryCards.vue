@@ -43,19 +43,19 @@ const formattedCost = computed(() => {
 </script>
 
 <template>
-  <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+  <div class="grid min-w-0 grid-cols-1 gap-4 @md:grid-cols-2 @4xl:grid-cols-4">
     <!-- 卡片 1：总请求数 & 错误率 -->
     <div
-      class="relative overflow-hidden rounded-2xl border border-gray-100 bg-white p-5 shadow-sm transition hover:shadow-md dark:border-dark-800 dark:bg-dark-900/90"
+      class="relative min-w-0 overflow-hidden rounded-2xl border border-gray-100 bg-white p-5 shadow-sm transition hover:shadow-md dark:border-dark-800 dark:bg-dark-900/90"
     >
-      <div class="flex items-center justify-between">
+      <div class="flex items-center justify-between gap-2">
         <span
-          class="text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-dark-400"
+          class="truncate text-xs font-semibold tracking-wider text-gray-400 dark:text-dark-400"
         >
-          总请求数 (Total Requests)
+          总请求数
         </span>
         <div
-          class="flex h-8 w-8 items-center justify-center rounded-xl bg-sky-50 text-sky-600 dark:bg-sky-950/40 dark:text-sky-400"
+          class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-sky-50 text-sky-600 dark:bg-sky-950/40 dark:text-sky-400"
         >
           <svg
             class="h-4 w-4"
@@ -106,16 +106,16 @@ const formattedCost = computed(() => {
 
     <!-- 卡片 2：P90 延迟分位数 -->
     <div
-      class="relative overflow-hidden rounded-2xl border border-gray-100 bg-white p-5 shadow-sm transition hover:shadow-md dark:border-dark-800 dark:bg-dark-900/90"
+      class="relative min-w-0 overflow-hidden rounded-2xl border border-gray-100 bg-white p-5 shadow-sm transition hover:shadow-md dark:border-dark-800 dark:bg-dark-900/90"
     >
-      <div class="flex items-center justify-between">
+      <div class="flex items-center justify-between gap-2">
         <span
-          class="text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-dark-400"
+          class="truncate text-xs font-semibold tracking-wider text-gray-400 dark:text-dark-400"
         >
-          P90 响应耗时 (P90 Latency)
+          P90 响应耗时
         </span>
         <div
-          class="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-50 text-amber-600 dark:bg-amber-950/40 dark:text-amber-400"
+          class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-600 dark:bg-amber-950/40 dark:text-amber-400"
         >
           <svg
             class="h-4 w-4"
@@ -167,16 +167,16 @@ const formattedCost = computed(() => {
 
     <!-- 卡片 3：Token 吞吐与缓存命中率 -->
     <div
-      class="relative overflow-hidden rounded-2xl border border-gray-100 bg-white p-5 shadow-sm transition hover:shadow-md dark:border-dark-800 dark:bg-dark-900/90"
+      class="relative min-w-0 overflow-hidden rounded-2xl border border-gray-100 bg-white p-5 shadow-sm transition hover:shadow-md dark:border-dark-800 dark:bg-dark-900/90"
     >
-      <div class="flex items-center justify-between">
+      <div class="flex items-center justify-between gap-2">
         <span
-          class="text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-dark-400"
+          class="truncate text-xs font-semibold tracking-wider text-gray-400 dark:text-dark-400"
         >
-          Token 吞吐与缓存利用
+          Token 吞吐
         </span>
         <div
-          class="flex h-8 w-8 items-center justify-center rounded-xl bg-violet-50 text-violet-600 dark:bg-violet-950/40 dark:text-violet-400"
+          class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-violet-50 text-violet-600 dark:bg-violet-950/40 dark:text-violet-400"
         >
           <svg
             class="h-4 w-4"
@@ -224,16 +224,16 @@ const formattedCost = computed(() => {
 
     <!-- 卡片 4：网关总成本 -->
     <div
-      class="relative overflow-hidden rounded-2xl border border-gray-100 bg-white p-5 shadow-sm transition hover:shadow-md dark:border-dark-800 dark:bg-dark-900/90"
+      class="relative min-w-0 overflow-hidden rounded-2xl border border-gray-100 bg-white p-5 shadow-sm transition hover:shadow-md dark:border-dark-800 dark:bg-dark-900/90"
     >
-      <div class="flex items-center justify-between">
+      <div class="flex items-center justify-between gap-2">
         <span
-          class="text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-dark-400"
+          class="truncate text-xs font-semibold tracking-wider text-gray-400 dark:text-dark-400"
         >
-          预估总成本 (Estimated Cost)
+          预估总成本
         </span>
         <div
-          class="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400"
+          class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400"
         >
           <svg
             class="h-4 w-4"

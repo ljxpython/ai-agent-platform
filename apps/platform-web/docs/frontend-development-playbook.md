@@ -73,7 +73,7 @@ service/state/permission/audit 规则仍由 `control-plane-page-standard.md` 管
 - 链路：加上 `platform-web -> platform-api -> runtime-service` 最短链。
 - 治理：按 `docs/projects/20260910-platform-web-refactor/06-delivery-and-acceptance.md` 的关键链路、安全、性能和回退门禁验收。
 
-页面完成必须同时满足响应式布局、错误态、空态、加载态和基本可访问性。
+页面完成必须同时满足响应式布局、错误态、空态、加载态和基本可访问性。多视口适配与防复发规则见下文「8. 多分辨率适配与五层防复发护栏」。
 
 HTTP错误统一经 `src/utils/http-error.ts` 解析；SDK嵌套 `error` 对象和 `extra` 不得覆盖。只有合法请求ID追加到可见文案，Thread创建结果未知时先按平台UUID对账。完整边界见[错误出口标准](../../../docs/standards/error-envelope.md)。
 
@@ -110,3 +110,38 @@ HTTP错误统一经 `src/utils/http-error.ts` 解析；SDK嵌套 `error` 对象�
 ### 信号而非硬阻
 
 上述数字是设计目标，不是 CI 门禁。若某组件确需更多行（如复杂表单编排、富文本渲染），在文件顶部注释说明原因。
+
+## 8. 多分辨率适配与五层防复发护栏
+
+目标是让后续新增页面**只关注业务逻辑**，不再在每个业务 SFC 里重复算侧边栏宽度和屏幕断点。所有新页面及大改页面必须遵守以下五层护栏：
+
+1. **第一层 · 全局外壳独占视口差异（Shell）**
+   - 侧边栏宽度/智能折叠、移动端侧滑抽屉、`100dvh` 高度、iOS `safe-area-inset-*` 安全区与平台助手悬浮球避让，统一由 `WorkspaceLayout.vue`、`AppSidebar.vue`、`TopContextBar.vue` 处理。
+   - **禁止**业务页面自行编写 `ml-64`、`h-screen`、`safe-area` 或全局固定导航偏移。
+2. **第二层 · 容器查询版布局原语（Layout Primitives）**
+   - 高频骨架优先复用共享布局原语（`PageHeader`、`SplitWorkbench`、自适应卡片网格、`FilterToolbar`、`DataTable` + `PaginationBar`、`BaseDialog`），业务页面只选 Archetype 并填充插槽。
+   - **禁止**在业务页裸写依赖窗口断点的复杂分栏（如 `xl:grid-cols-[1.28fr_0.72fr]`），避免侧边栏展开/收起或分屏时比例失真。
+3. **第三层 · 容器查询（`@tailwindcss/container-queries`）**
+   - 已作为 dev 依赖接入 Tailwind CSS 3.4（零运行时 JS 增量）。表单、卡片、工具栏一律按**父容器真实可用宽度**（`@container` / `@lg:` / `@xl:`）切列，而不是只看浏览器窗口总宽度。
+4. **第四层 · 流体设计令牌与视口感知（Fluid Tokens & `useViewport`）**
+   - 标题字号、区块间距、卡片内边距统一消费共享语义类（内部采用 `clamp()` 平滑过渡），避免 `1279px → 1280px` 跳变；大屏下普通表单与阅读区遵循最大宽度约束；指标与数值统一 `tabular-nums`。
+   - 需要感知视口分档的壳层逻辑统一复用基于 `@vueuse/core` 的 `useViewport()`，禁止各组件散装绑定 `window.resize`。
+5. **第五层 · 交付前多视口视觉门禁（双轨检验）**
+   - 目标视口矩阵：大屏 `1920×1080`（抽查 `2560×1440`）、Mac `1512×982` / `1440×900` / `1280×800`、手机 `390×844` / `375×667`。
+   - 交付前通过浏览器巡检（`browser-skill` 或 Playwright 多视口脚本）同时完成：
+     - **程序化探测**：整页横向溢出、交互元素/按钮 AABB 重叠、悬浮元素遮挡、文本裁切、字体计算值采样与 `console.error` / 破图检查。
+     - **真实截图看图复核**：逐张审阅字体美观度、功能按键重叠、截断与留白比例。
+   - 手机端按 **P0（完整好用）/ P1（轻量可读）/ P2（桌面优先优雅降级）** 分层验收，不在 `390px` 强塞桌面级复杂工作台。
+
+### 新页面 6 条底线自查
+
+- 是否复用了布局原语，而非手写大段 `xl:grid-cols-[...]`？
+- Flex/Grid 子项是否加了 `min-w-0`，防止长文案/ID 撑破布局？
+- 是否避免了无 `max-w-full` 保护的固定像素宽度（如 `w-[480px]`）？
+- 按钮是否配合 `whitespace-nowrap` 与父容器 `flex-wrap`，杜绝按钮重叠或挤成竖条？
+- 数值与统计指标是否使用 `tabular-nums`，字体是否走统一系统无衬线栈？
+- 是否已在目标视口真实截图确认无溢出、无重叠、无破版？
+
+> **诚实边界**：五层护栏能消除绝大多数日常 CRUD、列表、表单、详情页的分辨率心智负担；超宽多列数据表、大型自定义画布或内嵌 Grafana 仍需按场景配置横向滚动、列折叠或 P2 桌面端提示。
+
+完整演进方案与多视口验收进度见[平台前端多分辨率适配项目](../../../docs/projects/20261226-platform-web-responsive-adaptation/README.md)。

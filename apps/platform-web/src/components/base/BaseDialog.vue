@@ -157,7 +157,7 @@ onUnmounted(() => {
         <div
           ref="dialogRef"
           tabindex="-1"
-          class="pw-dialog-panel my-3 flex max-h-[calc(100vh-1.5rem)] w-full flex-col overflow-hidden sm:my-0 sm:max-h-[calc(100vh-2rem)]"
+          class="pw-dialog-panel my-3 flex max-h-[calc(100dvh-1.5rem)] w-full flex-col overflow-hidden sm:my-0 sm:max-h-[calc(100dvh-2.5rem)]"
           :class="widthClass(width)"
         >
           <div
@@ -182,7 +182,7 @@ onUnmounted(() => {
 
           <div
             v-if="$slots.footer"
-            class="flex shrink-0 justify-end border-t border-gray-100 px-6 py-4 dark:border-dark-800"
+            class="flex shrink-0 flex-wrap justify-end gap-2 border-t border-gray-100 px-6 py-4 dark:border-dark-800"
           >
             <slot name="footer" />
           </div>

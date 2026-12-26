@@ -154,7 +154,7 @@ function jumpToPage() {
 <template>
   <aside
     aria-label="对话列表"
-    class="w-72 lg:w-80 border-r border-gray-200 dark:border-dark-800 bg-white dark:bg-dark-900 flex flex-col h-full shrink-0"
+    class="w-64 xl:w-72 border-r border-gray-200 dark:border-dark-800 bg-white dark:bg-dark-900 flex flex-col h-full shrink-0"
   >
     <!-- Header: Search and New Thread (方案A: 工业级三段式布局) -->
     <div

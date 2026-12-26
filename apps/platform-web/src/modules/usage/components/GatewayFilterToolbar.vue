@@ -71,19 +71,22 @@ function selectPreset(item: {
 
 <template>
   <div
-    class="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-gray-100 bg-white p-4 shadow-sm dark:border-dark-800 dark:bg-dark-900/90"
+    class="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-2xl border border-gray-100 bg-white p-3.5 shadow-sm dark:border-dark-800 dark:bg-dark-900/90"
   >
     <!-- 左侧：时间预设 Pills -->
-    <div class="flex flex-wrap items-center gap-2">
-      <span class="text-xs font-semibold text-gray-400 dark:text-dark-500 mr-1"
+    <div class="flex min-w-0 flex-wrap items-center gap-2">
+      <span
+        class="shrink-0 whitespace-nowrap text-xs font-semibold text-gray-400 dark:text-dark-500"
         >时间跨度:</span
       >
-      <div class="inline-flex rounded-xl bg-gray-100 p-1 dark:bg-dark-800">
+      <div
+        class="inline-flex flex-wrap rounded-xl bg-gray-100 p-1 dark:bg-dark-800"
+      >
         <button
           v-for="item in timePresets"
           :key="item.value"
           type="button"
-          class="rounded-lg px-3 py-1.5 text-xs font-medium transition-all"
+          class="whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium transition-all"
           :class="
             preset === item.value
               ? 'bg-white text-gray-900 shadow-sm dark:bg-dark-700 dark:text-white'

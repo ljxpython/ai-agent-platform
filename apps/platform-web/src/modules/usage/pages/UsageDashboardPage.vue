@@ -332,20 +332,16 @@ const runsErrorMessage = computed(() => {
 
 <template>
   <div
-    class="space-y-6 p-6 max-w-[1600px] mx-auto select-text font-sans"
+    class="space-y-5 w-full min-w-0 max-w-[1600px] mx-auto select-text font-sans"
     data-testid="usage-dashboard-page"
   >
     <!-- 1. 顶部 Header -->
     <header
-      class="flex flex-wrap items-center justify-between gap-4 border-b border-gray-200 pb-5 dark:border-dark-800"
+      class="flex flex-wrap items-center justify-between gap-4 border-b border-gray-200 pb-4 dark:border-dark-800"
     >
-      <div>
+      <div class="min-w-0">
         <div class="flex flex-wrap items-center gap-2.5 sm:gap-3">
-          <h1
-            class="text-xl font-bold tracking-tight text-gray-950 dark:text-white"
-          >
-            Token 看板
-          </h1>
+          <h1 class="pw-page-title !mt-0">Token 看板</h1>
 
           <!-- 平台管理员专享：项目/全局 作用域切换分段控件 (Segmented Control) -->
           <div
@@ -484,12 +480,12 @@ const runsErrorMessage = computed(() => {
 
     <!-- Tab 导航栏 -->
     <div
-      class="flex items-center gap-2 border-b border-gray-200 dark:border-dark-800"
+      class="flex items-center gap-1 overflow-x-auto border-b border-gray-200 dark:border-dark-800"
     >
       <button
         type="button"
         data-testid="tab-btn-gateway"
-        class="flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-semibold transition"
+        class="flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-4 py-3 text-sm font-semibold transition"
         :class="
           activeTab === 'gateway'
             ? 'border-primary-500 text-primary-600 dark:text-primary-400'
@@ -498,7 +494,7 @@ const runsErrorMessage = computed(() => {
         @click="setActiveTab('gateway')"
       >
         <svg
-          class="h-4 w-4"
+          class="h-4 w-4 shrink-0"
           fill="none"
           viewBox="0 0 24 24"
           stroke="currentColor"
@@ -510,13 +506,13 @@ const runsErrorMessage = computed(() => {
             d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"
           />
         </svg>
-        <span>网关监控大盘 (Gateway Usage)</span>
+        <span>网关监控大盘</span>
       </button>
 
       <button
         type="button"
         data-testid="tab-btn-logs"
-        class="flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-semibold transition"
+        class="flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-4 py-3 text-sm font-semibold transition"
         :class="
           activeTab === 'logs'
             ? 'border-primary-500 text-primary-600 dark:text-primary-400'
@@ -525,7 +521,7 @@ const runsErrorMessage = computed(() => {
         @click="setActiveTab('logs')"
       >
         <svg
-          class="h-4 w-4"
+          class="h-4 w-4 shrink-0"
           fill="none"
           viewBox="0 0 24 24"
           stroke="currentColor"
@@ -537,7 +533,7 @@ const runsErrorMessage = computed(() => {
             d="M4 6h16M4 12h16M4 18h7"
           />
         </svg>
-        <span>调用明细日志 (Invocation Logs)</span>
+        <span>调用明细日志</span>
         <span
           v-if="activeFilterRange"
           class="inline-block h-2 w-2 rounded-full bg-primary-500"
@@ -548,7 +544,7 @@ const runsErrorMessage = computed(() => {
       <button
         type="button"
         data-testid="tab-btn-budgets"
-        class="flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-semibold transition"
+        class="flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-4 py-3 text-sm font-semibold transition"
         :class="
           activeTab === 'budgets'
             ? 'border-primary-500 text-primary-600 dark:text-primary-400'
@@ -557,7 +553,7 @@ const runsErrorMessage = computed(() => {
         @click="setActiveTab('budgets')"
       >
         <svg
-          class="h-4 w-4"
+          class="h-4 w-4 shrink-0"
           fill="none"
           viewBox="0 0 24 24"
           stroke="currentColor"
@@ -569,13 +565,13 @@ const runsErrorMessage = computed(() => {
             d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z"
           />
         </svg>
-        <span>预算策略与熔断 (Budgets)</span>
+        <span>预算策略与熔断</span>
       </button>
 
       <button
         type="button"
         data-testid="tab-btn-governance"
-        class="flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-semibold transition"
+        class="flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-4 py-3 text-sm font-semibold transition"
         :class="
           activeTab === 'governance'
             ? 'border-primary-500 text-primary-600 dark:text-primary-400'
@@ -584,7 +580,7 @@ const runsErrorMessage = computed(() => {
         @click="setActiveTab('governance')"
       >
         <svg
-          class="h-4 w-4"
+          class="h-4 w-4 shrink-0"
           fill="none"
           viewBox="0 0 24 24"
           stroke="currentColor"
@@ -596,7 +592,7 @@ const runsErrorMessage = computed(() => {
             d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
           />
         </svg>
-        <span>历史治理统计 (Governance)</span>
+        <span>历史治理统计</span>
       </button>
     </div>
 

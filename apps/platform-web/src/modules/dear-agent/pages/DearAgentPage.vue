@@ -13,6 +13,7 @@ import { useRoute, useRouter } from "vue-router";
 import { useWorkspaceProjectContext } from "@/composables/useWorkspaceProjectContext";
 import { useAuthorization } from "@/composables/useAuthorization";
 import { useAuthStore } from "@/stores/auth";
+import { useUiStore } from "@/stores/ui";
 import { useThreadActivity } from "@/modules/chat/composables/useThreadActivity";
 import { getAgent, listAgents } from "@/services/agents/agents.service";
 import type { Agent, AgentContext } from "@/services/agents/types";
@@ -66,6 +67,7 @@ const accessControlRef = ref<InstanceType<typeof ThreadAccessControl> | null>(
 const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
+const uiStore = useUiStore();
 const chatSessionStore = useChatSessionStore();
 const { activeProjectId, activeProject } = useWorkspaceProjectContext();
 const { can } = useAuthorization();
@@ -994,6 +996,14 @@ onScopeDispose(() => {
         <ChatSessionOutlet v-else-if="target" ref="outletRef">
           <template #target>
             <button
+              type="button"
+              class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-gray-200/80 bg-white/90 text-xs font-medium text-gray-600 hover:bg-gray-50 dark:border-dark-700/80 dark:bg-dark-800/90 dark:text-dark-300 lg:hidden"
+              aria-label="打开导航"
+              @click="uiStore.setMobileNavOpen(true)"
+            >
+              ☰
+            </button>
+            <button
               v-if="!focusMode"
               class="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-xs font-medium shadow-2xs transition-colors"
               :class="
@@ -1092,7 +1102,7 @@ onScopeDispose(() => {
                 class="h-4 w-px bg-gray-200 dark:bg-dark-700 mx-1 hidden sm:block shrink-0"
               />
               <div class="hidden sm:flex items-center gap-1.5 shrink-0">
-                <WorkspaceProjectSwitcher compact />
+                <WorkspaceProjectSwitcher compact class="hidden 2xl:block" />
                 <NotificationCenterDropdown />
                 <UserMenu compact />
               </div>

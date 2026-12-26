@@ -3,10 +3,12 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { storeToRefs } from "pinia";
 import AppSidebar from "@/components/layout/AppSidebar.vue";
+import MobileNavDrawer from "@/components/layout/MobileNavDrawer.vue";
 import TopContextBar from "@/components/layout/TopContextBar.vue";
 import { useUiStore } from "@/stores/ui";
 import { useAuthStore } from "@/stores/auth";
 import { useWorkspaceStore } from "@/stores/workspace";
+import { useViewport } from "@/composables/useViewport";
 import { resolveRouteAccess } from "@/services/auth/route-access";
 import { accessDeniedDetail } from "@/services/auth/access-events";
 import StateBanner from "@/components/platform/StateBanner.vue";
@@ -26,6 +28,18 @@ const uiStore = useUiStore();
 const authStore = useAuthStore();
 const workspaceStore = useWorkspaceStore();
 const platformAssistantStore = usePlatformAssistantStore();
+const { isCompactDesktop } = useViewport();
+
+// 紧凑笔记本（1024px~1365px，如 1280×800）未显式设置偏好时默认收起侧边栏，抢回 184px 主工作区
+watch(
+  isCompactDesktop,
+  (compact) => {
+    if (!uiStore.sidebarHasExplicitPreference) {
+      uiStore.setSidebarCollapsed(compact, { persist: false });
+    }
+  },
+  { immediate: true },
+);
 const chatSessionPool = createChatSessionPool();
 const chatSessionStore = useChatSessionStore();
 provideChatSessionPool(chatSessionPool);
@@ -199,8 +213,8 @@ const isImmersive = computed(
       >
         <ChatSessionPool :pool="chatSessionPool" />
         <div
-          class="flex min-h-0 w-full flex-1 flex-col [scrollbar-gutter:stable]"
-          :class="isImmersive ? 'overflow-hidden' : 'overflow-y-auto'"
+          class="pw-content-container flex min-h-0 w-full flex-1 flex-col [scrollbar-gutter:stable]"
+          :class="isImmersive ? 'overflow-hidden' : 'overflow-y-auto pb-24'"
         >
           <div
             v-if="
@@ -262,15 +276,23 @@ const isImmersive = computed(
       </main>
     </div>
 
-    <!-- 全局平台助手唤起浮动入口 (纯净桌面看板小人形态，无多余文字与背景框) -->
+    <!-- 全局平台助手唤起浮动入口：常规页留足底部滚动避让，沉浸式聊天页停靠右侧中部并在手机端收起避免遮挡卡片 -->
     <button
       type="button"
-      class="fixed bottom-6 right-6 z-40 p-0 bg-transparent border-0 outline-none ring-0 cursor-pointer select-none group focus:outline-none focus:ring-0 transition-all duration-300 hover:scale-115 hover:-translate-y-1.5 active:scale-95"
+      class="fixed z-40 p-0 bg-transparent border-0 outline-none ring-0 cursor-pointer select-none group focus:outline-none focus:ring-0 transition-all duration-300 hover:scale-110 active:scale-95"
+      :class="
+        isImmersive
+          ? 'hidden lg:block right-2 top-1/2 -translate-y-1/2 opacity-85 hover:opacity-100 hover:-translate-x-0.5'
+          : 'bottom-[max(0.75rem,env(safe-area-inset-bottom,0px))] right-3 sm:bottom-4 sm:right-4 hover:-translate-y-1'
+      "
       title="点击唤起平台助手"
       data-testid="platform-assistant-toggle-btn"
       @click="handleToggleAssistant"
     >
-      <div class="relative w-16 h-16 sm:w-18 sm:h-18">
+      <div
+        class="relative"
+        :class="isImmersive ? 'w-11 h-11' : 'w-11 h-11 sm:w-14 sm:h-14'"
+      >
         <!-- 纯小人透明底动图立绘 -->
         <img
           src="/assistant-mascot.gif"
@@ -283,6 +305,9 @@ const isImmersive = computed(
         />
       </div>
     </button>
+
+    <!-- 移动端左侧滑出导航抽屉（常规页与沉浸式页共用） -->
+    <MobileNavDrawer />
 
     <!-- 全局平台助手滑出抽屉 -->
     <PlatformAssistantDrawer />

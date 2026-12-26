@@ -132,8 +132,8 @@ onMounted(() => {
         class="truncate font-medium text-gray-800 dark:text-gray-100"
         :class="
           compact
-            ? 'max-w-[80px] 2xl:max-w-[120px] text-xs'
-            : 'max-w-[min(112px,28vw)] text-sm sm:max-w-[120px]'
+            ? 'max-w-[96px] xl:max-w-[140px] 2xl:max-w-[200px] text-xs'
+            : 'max-w-[min(128px,32vw)] text-sm sm:max-w-[180px] lg:max-w-[220px] xl:max-w-[280px]'
         "
         :title="currentProjectLabel"
       >

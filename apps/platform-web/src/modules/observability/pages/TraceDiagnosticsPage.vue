@@ -5,6 +5,7 @@ import BaseButton from "@/components/base/BaseButton.vue";
 import BaseIcon from "@/components/base/BaseIcon.vue";
 import BaseInput from "@/components/base/BaseInput.vue";
 import PageHeader from "@/components/layout/PageHeader.vue";
+import DesktopHintBanner from "@/components/platform/DesktopHintBanner.vue";
 import { platformHttpClient } from "@/services/http/client";
 import {
   buildEvalFlowDashboardUrl,
@@ -396,7 +397,7 @@ onUnmounted(() => {
 
 <template>
   <section
-    class="pw-page-shell flex flex-col min-h-[calc(100vh-4rem)] space-y-4"
+    class="pw-page-shell flex flex-col min-h-[calc(100dvh-9rem)] min-w-0 w-full max-w-[1600px] mx-auto space-y-4"
   >
     <PageHeader
       eyebrow="Governance"
@@ -459,6 +460,10 @@ onUnmounted(() => {
         </div>
       </template>
     </PageHeader>
+
+    <DesktopHintBanner
+      message="链路瀑布流与日志对齐信息密度较高，建议横屏或使用桌面端排查。"
+    />
 
     <!-- 诊断状态条与视角 Tab 切换器 -->
     <div

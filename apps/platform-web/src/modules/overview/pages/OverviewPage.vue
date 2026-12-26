@@ -120,7 +120,9 @@ onScopeDispose(() => {
 </script>
 
 <template>
-  <section class="pw-page-shell h-full min-h-0 overflow-y-auto space-y-4">
+  <section
+    class="pw-page-shell h-full min-h-0 w-full max-w-[1600px] mx-auto overflow-y-auto pb-20 space-y-4"
+  >
     <!-- 紧凑 Header：无废话副标题，操作收敛至右上角 -->
     <PageHeader eyebrow="Overview" title="工作区总览" description="" compact>
       <template #actions>
@@ -218,7 +220,7 @@ onScopeDispose(() => {
               </h2>
               <span
                 v-if="activeProject"
-                class="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"
+                class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"
               >
                 <span
                   class="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse"
@@ -394,7 +396,8 @@ onScopeDispose(() => {
               <div class="mt-1 flex flex-wrap items-center gap-2">
                 <span
                   v-if="agent.context?.model_id"
-                  class="font-mono text-[10px] bg-gray-100 dark:bg-dark-700 text-gray-600 dark:text-dark-300 px-1.5 py-0.5 rounded"
+                  class="max-w-[150px] truncate font-mono text-[10px] bg-gray-100 dark:bg-dark-700 text-gray-600 dark:text-dark-300 px-1.5 py-0.5 rounded"
+                  :title="String(agent.context.model_id)"
                 >
                   {{ agent.context.model_id }}
                 </span>

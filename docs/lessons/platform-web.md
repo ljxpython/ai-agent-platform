@@ -34,3 +34,15 @@
 - **错误：** 仅过滤 `event === "message-start"`，让无 `role` 字段但带完整 finalized `content` 的 `content-block-finish` 生命周期事件落入通用文本提取分支，导致正文、代码块与结构化卡片 JSON 稳定重复输出 2 次（如 1 道候选考题被识别为 2 道）。
 - **正确：** 在 `messages` 解析器中对带 `event` 字段的协议帧严格只消费 `content-block-delta`（显式跳过 `message-start`/`content-block-start`/`content-block-finish`/`message-finish`），仅对无 `event` 包装的原始增量块按 `assistant` 增量提取。
 - **日期：** 2026-11-29；用户批准记录，见[双专家工业级改造验证](../projects/20261129-eval-experts-industrial-upgrade/verification.md)。
+
+## [坑] 多视口验收严禁只信 `scrollWidth > innerWidth`
+- **场景：** 对多分辨率前端页面执行自动化布局巡检（如 `1280×800`、`390×844`）。
+- **错误：** 仅以 `document.documentElement.scrollWidth <= window.innerWidth` 判断无溢出。当父容器使用 `overflow-hidden` 裁剪时（如改造前 `Token 看板` 在 `1280×800`），机器探针仍报 `0px` 溢出，但右侧按钮和 KPI 卡片已被削掉一半。
+- **正确：** 必须采用“机器探测（整页溢出 + 交互元素 AABB 碰撞重叠）+ 真实 PNG 逐张看图审阅”双轨验收。
+- **日期：** 2026-12-26；用户批准记录，见[前端多分辨率适配基线](../projects/20261226-platform-web-responsive-adaptation/implementation/phase0-desktop-mac-baseline.md)。
+
+## [坑] 后台浏览器标签页下 Vue `<Transition opacity-0>` 可能滞留半透明或全透明
+- **场景：** 移动端全屏遮罩抽屉（如 `MobileNavDrawer`）使用 `<Transition enter-from-class="opacity-0" ...>` 实现淡入。
+- **错误：** 在受控/后台 Chromium 标签页或 `rAF` 被节流环境下，淡入过渡可能停在 `opacity: 0` 或半透明中间态，导致抽屉透明重影甚至看似不可见。
+- **正确：** 全屏遮罩与导航抽屉优先保持 100% 实色不透明直接挂载（如显式 `!bg-white dark:!bg-dark-950` 与独立 `z-10` 层级），避免关键导航依赖整层 `opacity` 淡入完成态。
+- **日期：** 2026-12-26；用户批准记录，见[手机端适配专题](../projects/20261226-platform-web-responsive-adaptation/03-mobile-adaptation.md)。
