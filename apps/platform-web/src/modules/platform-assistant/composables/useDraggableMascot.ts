@@ -1,27 +1,14 @@
-import {
-  computed,
-  onMounted,
-  onUnmounted,
-  ref,
-  watch,
-  type CSSProperties,
-  type Ref,
-} from "vue";
+import { computed, onMounted, onUnmounted, ref, type CSSProperties } from "vue";
 
 export interface MascotPosition {
   x: number;
   y: number;
 }
 
-const STORAGE_KEY_DEFAULT = "pw_assistant_mascot_pos_default";
-const STORAGE_KEY_IMMERSIVE = "pw_assistant_mascot_pos_immersive";
+const STORAGE_KEY = "pw_assistant_mascot_pos";
 const DRAG_THRESHOLD_PX = 6;
 const VIEWPORT_PADDING_PX = 8;
 const FALLBACK_SIZE_PX = 56;
-
-function storageKeyFor(immersive: boolean): string {
-  return immersive ? STORAGE_KEY_IMMERSIVE : STORAGE_KEY_DEFAULT;
-}
 
 function getElementSize(el: HTMLElement | null): {
   width: number;
@@ -58,13 +45,10 @@ export function clampMascotPosition(
   };
 }
 
-function loadStoredPosition(
-  immersive: boolean,
-  el: HTMLElement | null,
-): MascotPosition | null {
+function loadStoredPosition(el: HTMLElement | null): MascotPosition | null {
   if (typeof window === "undefined") return null;
   try {
-    const raw = window.localStorage.getItem(storageKeyFor(immersive));
+    const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<MascotPosition> | null;
     if (
@@ -89,10 +73,10 @@ function loadStoredPosition(
   }
 }
 
-function saveStoredPosition(immersive: boolean, pos: MascotPosition): void {
+function saveStoredPosition(pos: MascotPosition): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(storageKeyFor(immersive), JSON.stringify(pos));
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(pos));
   } catch {
     // 忽略隐私模式或配额异常
   }
@@ -100,13 +84,13 @@ function saveStoredPosition(immersive: boolean, pos: MascotPosition): void {
 
 /**
  * 桌面端平台助手悬浮入口拖拽控制器：
- * - 对话页（immersive）与普通页（default）分别记忆坐标，未拖拽时回退到各自默认停靠位
+ * - 所有页面共享同一默认停靠位（右下角）和自定义记忆坐标
  * - 使用 Pointer Events 区分轻点打开（位移 < 6px）与拖拽移动（位移 >= 6px），避免松手误触抽屉
  * - 拖拽与窗口缩放时始终夹回视口安全区内，防止小人飞出屏幕
  */
-export function useDraggableMascot(isImmersive: Ref<boolean>) {
+export function useDraggableMascot() {
   const mascotRef = ref<HTMLElement | null>(null);
-  const position = ref<MascotPosition | null>(null);
+  const position = ref<MascotPosition | null>(loadStoredPosition(null));
   const isDragging = ref(false);
 
   let suppressNextClick = false;
@@ -178,7 +162,7 @@ export function useDraggableMascot(isImmersive: Ref<boolean>) {
     activePointerId = null;
 
     if (moved && position.value) {
-      saveStoredPosition(isImmersive.value, position.value);
+      saveStoredPosition(position.value);
       suppressNextClick = true;
       clearSuppressFlagSoon();
     }
@@ -238,17 +222,8 @@ export function useDraggableMascot(isImmersive: Ref<boolean>) {
     );
   }
 
-  watch(
-    isImmersive,
-    (immersive) => {
-      position.value = loadStoredPosition(immersive, mascotRef.value);
-    },
-    { immediate: true },
-  );
-
   onMounted(() => {
     window.addEventListener("resize", handleResize);
-    // 挂载后再按真实元素尺寸修正一次边界，防止不同尺寸（44px / 56px）贴边偏差
     if (position.value) {
       handleResize();
     }

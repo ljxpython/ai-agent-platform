@@ -1,6 +1,6 @@
 import { mount } from "@vue/test-utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { defineComponent, nextTick, ref } from "vue";
+import { defineComponent, nextTick } from "vue";
 import { clampMascotPosition, useDraggableMascot } from "./useDraggableMascot";
 
 function dispatchPointer(
@@ -39,13 +39,12 @@ describe("useDraggableMascot", () => {
     });
   });
 
-  function createHarness(initialImmersive = false) {
-    const isImmersive = ref(initialImmersive);
+  function createHarness() {
     const onToggle = vi.fn();
 
     const Comp = defineComponent({
       setup() {
-        const drag = useDraggableMascot(isImmersive);
+        const drag = useDraggableMascot();
         return {
           ...drag,
           onClick: () => drag.handleMascotClick(onToggle),
@@ -78,7 +77,7 @@ describe("useDraggableMascot", () => {
       toJSON: () => ({}),
     });
 
-    return { wrapper, btn, isImmersive, onToggle };
+    return { wrapper, btn, onToggle };
   }
 
   it("clamps coordinates inside viewport safe bounds", () => {
@@ -95,7 +94,7 @@ describe("useDraggableMascot", () => {
   });
 
   it("triggers click when pointer movement is below drag threshold", async () => {
-    const { wrapper, btn, onToggle } = createHarness(false);
+    const { wrapper, btn, onToggle } = createHarness();
 
     dispatchPointer(btn, "pointerdown", { clientX: 1220, clientY: 740 });
     dispatchPointer(window, "pointermove", { clientX: 1222, clientY: 742 });
@@ -107,8 +106,8 @@ describe("useDraggableMascot", () => {
     wrapper.unmount();
   });
 
-  it("drags mascot, persists position per mode, and suppresses accidental click", async () => {
-    const { wrapper, btn, isImmersive, onToggle } = createHarness(false);
+  it("drags mascot, persists shared position, and suppresses accidental click", async () => {
+    const { wrapper, btn, onToggle } = createHarness();
 
     dispatchPointer(btn, "pointerdown", { clientX: 1220, clientY: 740 });
     dispatchPointer(window, "pointermove", { clientX: 920, clientY: 540 });
@@ -119,26 +118,20 @@ describe("useDraggableMascot", () => {
     expect(onToggle).not.toHaveBeenCalled();
     expect(wrapper.find("button").attributes("style")).toContain("left: 900px");
     expect(wrapper.find("button").attributes("style")).toContain("top: 520px");
-
-    // 切换到对话页时，未拖拽过应回退默认位置
-    isImmersive.value = true;
-    await nextTick();
-    expect(wrapper.find("button").attributes("style")).toBeUndefined();
-
-    // 切回普通页时恢复已记忆位置
-    isImmersive.value = false;
-    await nextTick();
-    expect(wrapper.find("button").attributes("style")).toContain("left: 900px");
-    expect(wrapper.find("button").attributes("style")).toContain("top: 520px");
+    expect(
+      JSON.parse(
+        window.localStorage.getItem("pw_assistant_mascot_pos") || "{}",
+      ),
+    ).toEqual({ x: 900, y: 520 });
     wrapper.unmount();
   });
 
   it("clamps stored position when viewport shrinks on resize", async () => {
     window.localStorage.setItem(
-      "pw_assistant_mascot_pos_default",
+      "pw_assistant_mascot_pos",
       JSON.stringify({ x: 1200, y: 700 }),
     );
-    const { wrapper } = createHarness(false);
+    const { wrapper } = createHarness();
     await nextTick();
 
     Object.defineProperty(window, "innerWidth", {

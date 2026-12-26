@@ -201,7 +201,7 @@ const {
   mascotStyle,
   onPointerDown: onMascotPointerDown,
   handleMascotClick,
-} = useDraggableMascot(isImmersive);
+} = useDraggableMascot();
 </script>
 
 <template>
@@ -301,7 +301,7 @@ const {
       </main>
     </div>
 
-    <!-- 全局平台助手唤起浮动入口：桌面端默认停靠（对话页右侧居中，其他页右下角）且支持拖拽避让，手机端由顶栏与导航抽屉触发 -->
+    <!-- 全局平台助手唤起浮动入口：桌面端全站统一默认右下角且支持拖拽避让，手机端由顶栏与导航抽屉触发 -->
     <button
       ref="mascotRef"
       type="button"
@@ -310,11 +310,7 @@ const {
         isMascotDragging
           ? 'cursor-grabbing opacity-95'
           : 'cursor-grab transition-all duration-300 hover:scale-110 active:scale-95',
-        mascotPosition
-          ? ''
-          : isImmersive
-            ? 'right-2 top-1/2 -translate-y-1/2 opacity-85 hover:opacity-100 hover:-translate-x-0.5'
-            : 'bottom-4 right-4 hover:-translate-y-1',
+        mascotPosition ? '' : 'bottom-4 right-4 hover:-translate-y-1',
       ]"
       :style="mascotStyle"
       title="点击唤起平台助手，按住可拖动位置"
@@ -322,7 +318,7 @@ const {
       @pointerdown="onMascotPointerDown"
       @click="handleMascotClick(handleToggleAssistant)"
     >
-      <div class="relative" :class="isImmersive ? 'w-11 h-11' : 'w-14 h-14'">
+      <div class="relative h-14 w-14">
         <!-- 纯小人透明底动图立绘 -->
         <img
           src="/assistant-mascot.gif"
