@@ -412,7 +412,7 @@ function isStructuredGroundTruth(text: string): boolean {
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="flex flex-wrap items-center gap-2.5">
           <span class="text-xs font-medium text-gray-500">当前评测集:</span>
-          <div class="w-64">
+          <div class="w-full sm:w-64">
             <BaseSelect
               v-model="currentSuiteId"
               :options="suiteSelectOptions"
@@ -436,7 +436,7 @@ function isStructuredGroundTruth(text: string): boolean {
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
-          <div class="w-52">
+          <div class="w-full sm:w-52">
             <BaseInput v-model="keyword" placeholder="搜索问题或答案..." />
           </div>
           <BaseButton
@@ -512,7 +512,7 @@ function isStructuredGroundTruth(text: string): boolean {
     <SurfaceCard v-else class="overflow-hidden">
       <div
         v-if="selectedCount > 0"
-        class="px-4 py-2 bg-primary-50/80 dark:bg-primary-950/40 border-b border-primary-200/80 dark:border-primary-900/40 flex items-center justify-between text-xs"
+        class="px-4 py-2 bg-primary-50/80 dark:bg-primary-950/40 border-b border-primary-200/80 dark:border-primary-900/40 flex flex-wrap items-center justify-between gap-2 text-xs"
       >
         <div
           class="flex items-center gap-2 text-primary-900 dark:text-primary-100"

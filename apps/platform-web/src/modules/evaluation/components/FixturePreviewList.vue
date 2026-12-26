@@ -112,7 +112,7 @@ function toggleTextPreview(name: string) {
             >{{ formatSize(item.size_bytes) }}</span
           >
         </div>
-        <div class="flex items-center gap-2 shrink-0">
+        <div class="flex flex-wrap items-center gap-2 sm:shrink-0">
           <button
             v-if="item.kind === 'image' && item.data_url"
             type="button"

@@ -405,8 +405,8 @@ onUnmounted(() => {
       description="基于 W3C TraceContext + Loki 毫秒级直连代理。输入全局 Trace ID 即时拉取跨微服务调用日志流与可视化耗时瀑布。"
     >
       <template #actions>
-        <div class="flex items-center gap-2 flex-nowrap shrink-0">
-          <div class="w-40 sm:w-56 md:w-64 shrink-0">
+        <div class="flex max-w-full min-w-0 flex-wrap items-center gap-2">
+          <div class="w-full sm:w-56 md:w-64">
             <BaseInput
               v-model="traceQueryInput"
               placeholder="输入 32 位 Trace ID..."
@@ -515,7 +515,7 @@ onUnmounted(() => {
           </button>
         </div>
         <div
-          class="inline-flex p-0.5 bg-white/80 dark:bg-dark-900/80 border border-gray-200 dark:border-dark-700 rounded-lg shadow-2xs"
+          class="inline-flex max-w-full flex-wrap p-0.5 bg-white/80 dark:bg-dark-900/80 border border-gray-200 dark:border-dark-700 rounded-lg shadow-2xs"
         >
           <button
             type="button"
@@ -604,7 +604,7 @@ onUnmounted(() => {
           >。
         </p>
       </div>
-      <div class="flex items-center gap-2 self-start md:self-auto shrink-0">
+      <div class="flex flex-wrap items-center gap-2 self-start md:self-auto">
         <BaseButton variant="secondary" size="sm" @click="applyDemoTrace">
           <BaseIcon name="sparkle" class="w-4 h-4 mr-1 text-amber-500" />
           演示：载入 EvalFlow 真实 Trace
@@ -830,7 +830,7 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <div class="flex items-center gap-2 shrink-0">
+        <div class="flex flex-wrap items-center gap-2">
           <BaseButton
             variant="ghost"
             size="sm"

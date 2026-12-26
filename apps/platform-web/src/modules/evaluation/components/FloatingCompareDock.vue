@@ -67,7 +67,7 @@ const emit = defineEmits<{
       </span>
     </div>
 
-    <div class="flex items-center gap-2 shrink-0 ml-auto">
+    <div class="flex max-w-full flex-wrap items-center gap-2 ml-auto">
       <button
         type="button"
         class="px-2.5 py-1 text-xs text-slate-300 hover:text-white transition-colors cursor-pointer"

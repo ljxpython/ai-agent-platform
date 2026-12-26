@@ -677,7 +677,7 @@ function resetFilters() {
             />
           </div>
 
-          <div class="w-52">
+          <div class="w-full sm:w-52">
             <BaseInput
               v-model="searchText"
               data-testid="arena-search-input"

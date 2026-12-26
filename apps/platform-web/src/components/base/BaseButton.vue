@@ -21,7 +21,7 @@ withDefaults(
   <button
     :type="type"
     :disabled="disabled"
-    class="pw-btn whitespace-nowrap shrink-0"
+    class="pw-btn max-w-full whitespace-nowrap shrink-0"
     :class="[
       block ? 'w-full' : '',
       size === 'xs'

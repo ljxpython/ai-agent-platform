@@ -294,9 +294,9 @@ function submitImportJsonl() {
 
     <SurfaceCard class="p-4 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="flex flex-wrap items-center gap-2">
+        <div class="flex min-w-0 flex-wrap items-center gap-2">
           <div
-            class="inline-flex rounded-lg border border-gray-200 dark:border-dark-700 p-0.5 text-xs"
+            class="inline-flex max-w-full flex-wrap rounded-lg border border-gray-200 dark:border-dark-700 p-0.5 text-xs"
           >
             <button
               type="button"
@@ -335,10 +335,10 @@ function submitImportJsonl() {
               通用基准 ({{ benchmarkSuitesCount }})
             </button>
           </div>
-          <div class="w-40">
+          <div class="w-full sm:w-40">
             <BaseSelect v-model="typeFilter" :options="typeOptions" />
           </div>
-          <div class="w-64">
+          <div class="w-full sm:w-64">
             <BaseInput
               v-model="keyword"
               placeholder="搜索题库名、描述或考题..."
@@ -381,7 +381,7 @@ function submitImportJsonl() {
         class="p-4 space-y-3 pw-card-hover"
       >
         <div class="flex flex-wrap items-start justify-between gap-3">
-          <div class="space-y-1">
+          <div class="min-w-0 flex-1 space-y-1">
             <div class="flex flex-wrap items-center gap-2">
               <h3
                 class="text-sm font-semibold text-gray-900 dark:text-dark-100"
@@ -442,7 +442,7 @@ function submitImportJsonl() {
             </p>
           </div>
 
-          <div class="flex items-center gap-2 shrink-0">
+          <div class="flex max-w-full min-w-0 flex-wrap items-center gap-2">
             <BaseButton
               v-if="suite.can_manage ?? suite.owner_project_id === projectId"
               size="sm"
@@ -481,7 +481,7 @@ function submitImportJsonl() {
           class="rounded-lg bg-gray-50/80 dark:bg-dark-800/50 border border-gray-100 dark:border-dark-700 p-3 space-y-2"
         >
           <div
-            class="flex items-center justify-between text-[11px] text-gray-500"
+            class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-500"
           >
             <span>
               考题样例预览（前 {{ suite.sample_cases?.length }} 题 ·

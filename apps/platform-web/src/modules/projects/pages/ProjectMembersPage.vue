@@ -488,7 +488,7 @@ watch(
             <div
               v-for="(member, index) in items"
               :key="member.user_id"
-              class="group flex items-center justify-between rounded-xl border border-gray-100 bg-white/90 p-3 hover:border-gray-200 dark:border-dark-700 dark:bg-dark-900/80 transition-all duration-200"
+              class="group flex flex-col gap-2.5 rounded-xl border border-gray-100 bg-white/90 p-3 sm:flex-row sm:items-center sm:justify-between hover:border-gray-200 dark:border-dark-700 dark:bg-dark-900/80 transition-all duration-200"
             >
               <div class="flex items-center gap-3 min-w-0 pr-2">
                 <div
@@ -517,7 +517,7 @@ watch(
                 </div>
               </div>
 
-              <div class="flex items-center gap-2 shrink-0">
+              <div class="flex flex-wrap items-center gap-2 sm:shrink-0">
                 <StatusPill :tone="getRoleTone(member.role)">
                   {{ formatProjectRoleLabel(member.role) }}
                 </StatusPill>

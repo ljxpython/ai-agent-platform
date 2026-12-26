@@ -262,8 +262,8 @@ function onTriggerTask(task: ScheduledTask) {
     <div
       class="flex flex-wrap items-center justify-between gap-4 p-3 rounded-2xl border border-border/70 bg-surface/90 shadow-xs backdrop-blur-xs dark:bg-dark-900/80"
     >
-      <div class="flex items-center gap-2">
-        <div class="relative w-72">
+      <div class="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto">
+        <div class="relative min-w-0 flex-1 sm:w-72 sm:flex-none">
           <input
             v-model="searchQuery"
             type="text"
