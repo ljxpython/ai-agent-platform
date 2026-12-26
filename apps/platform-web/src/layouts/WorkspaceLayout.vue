@@ -20,6 +20,7 @@ import {
 import { useChatSessionStore } from "@/modules/chat/stores/useChatSessionStore";
 import {
   PlatformAssistantDrawer,
+  useDraggableMascot,
   usePlatformAssistantStore,
 } from "@/modules/platform-assistant";
 
@@ -192,6 +193,15 @@ const { sidebarCollapsed } = storeToRefs(uiStore);
 const isImmersive = computed(
   () => route.name === "workspace-chat" || Boolean(route.meta?.immersive),
 );
+
+const {
+  mascotRef,
+  position: mascotPosition,
+  isDragging: isMascotDragging,
+  mascotStyle,
+  onPointerDown: onMascotPointerDown,
+  handleMascotClick,
+} = useDraggableMascot(isImmersive);
 </script>
 
 <template>
@@ -291,24 +301,33 @@ const isImmersive = computed(
       </main>
     </div>
 
-    <!-- 全局平台助手唤起浮动入口：桌面端常驻避让，手机端收进左侧导航抽屉避免拖动晃动与遮挡 -->
+    <!-- 全局平台助手唤起浮动入口：桌面端默认停靠（对话页右侧居中，其他页右下角）且支持拖拽避让，手机端由顶栏与导航抽屉触发 -->
     <button
+      ref="mascotRef"
       type="button"
-      class="fixed z-40 hidden lg:block p-0 bg-transparent border-0 outline-none ring-0 cursor-pointer select-none group focus:outline-none focus:ring-0 transition-all duration-300 hover:scale-110 active:scale-95"
-      :class="
-        isImmersive
-          ? 'right-2 top-1/2 -translate-y-1/2 opacity-85 hover:opacity-100 hover:-translate-x-0.5'
-          : 'bottom-4 right-4 hover:-translate-y-1'
-      "
-      title="点击唤起平台助手"
+      class="fixed z-40 hidden lg:block p-0 bg-transparent border-0 outline-none ring-0 touch-none select-none group focus:outline-none focus:ring-0"
+      :class="[
+        isMascotDragging
+          ? 'cursor-grabbing opacity-95'
+          : 'cursor-grab transition-all duration-300 hover:scale-110 active:scale-95',
+        mascotPosition
+          ? ''
+          : isImmersive
+            ? 'right-2 top-1/2 -translate-y-1/2 opacity-85 hover:opacity-100 hover:-translate-x-0.5'
+            : 'bottom-4 right-4 hover:-translate-y-1',
+      ]"
+      :style="mascotStyle"
+      title="点击唤起平台助手，按住可拖动位置"
       data-testid="platform-assistant-toggle-btn"
-      @click="handleToggleAssistant"
+      @pointerdown="onMascotPointerDown"
+      @click="handleMascotClick(handleToggleAssistant)"
     >
       <div class="relative" :class="isImmersive ? 'w-11 h-11' : 'w-14 h-14'">
         <!-- 纯小人透明底动图立绘 -->
         <img
           src="/assistant-mascot.gif"
           alt="平台助手"
+          draggable="false"
           class="w-full h-full object-contain filter drop-shadow-[0_8px_16px_rgba(56,189,248,0.4)] dark:drop-shadow-[0_8px_20px_rgba(14,165,233,0.5)] pointer-events-none"
         />
         <!-- 极简微弱在线呼吸小绿点 -->
