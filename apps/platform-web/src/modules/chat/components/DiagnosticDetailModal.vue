@@ -9,8 +9,17 @@ import {
 } from "@/services/observability/diagnostic-packet";
 import { usePlatformAssistantStore } from "@/modules/platform-assistant";
 import { buildTraceUrl } from "@/services/observability/langfuse-url";
+import { platformHttpClient } from "@/services/http/client";
+import { errorRingBuffer } from "@/services/observability/error-buffer";
 import { getRunDiagnostics } from "@/services/threads/diagnostics.service";
 import type { RunDiagnosticsV1 } from "../diagnostics/types";
+
+interface AssociatedTraceLogEntry {
+  timestamp: string;
+  service: string;
+  level: string;
+  summary: string;
+}
 
 const props = withDefaults(
   defineProps<{
@@ -19,6 +28,7 @@ const props = withDefaults(
     threadId?: string;
     runId?: string | null;
     requestId?: string;
+    traceId?: string;
     errorCode?: string;
     error?: unknown;
     canViewTrajectory?: boolean;
@@ -28,6 +38,7 @@ const props = withDefaults(
     threadId: undefined,
     runId: null,
     requestId: undefined,
+    traceId: undefined,
     errorCode: undefined,
     error: undefined,
     canViewTrajectory: true,
@@ -46,6 +57,56 @@ const copiedTraceId = ref(false);
 const backendDiagnostics = shallowRef<RunDiagnosticsV1 | null>(null);
 const loadingDiagnostics = ref(false);
 let diagnosticLoad = 0;
+
+const traceLogs = shallowRef<AssociatedTraceLogEntry[]>([]);
+const loadingTraceLogs = ref(false);
+const traceLogsState = ref<"idle" | "loaded" | "denied" | "unavailable">(
+  "idle",
+);
+let traceLogLoad = 0;
+
+async function loadTraceLogs(targetTraceId: string) {
+  const load = ++traceLogLoad;
+  traceLogs.value = [];
+  traceLogsState.value = "idle";
+  if (!props.show || !targetTraceId) {
+    loadingTraceLogs.value = false;
+    return;
+  }
+  loadingTraceLogs.value = true;
+  try {
+    const headers: Record<string, string> = {};
+    if (props.projectId) {
+      headers["x-project-id"] = props.projectId;
+    }
+    const res = await platformHttpClient.get<{
+      logs?: AssociatedTraceLogEntry[];
+    }>(
+      `/api/v1/observability/traces/${encodeURIComponent(targetTraceId)}/logs`,
+      {
+        headers,
+        params: { hours: 1 },
+      },
+    );
+    if (load !== traceLogLoad) return;
+    const allLogs = Array.isArray(res.data?.logs) ? res.data.logs : [];
+    const prioritized = allLogs.filter((l) => {
+      const lvl = (l.level || "").toLowerCase();
+      return lvl === "error" || lvl === "warning" || lvl === "warn";
+    });
+    traceLogs.value = (prioritized.length > 0 ? prioritized : allLogs).slice(
+      -10,
+    );
+    traceLogsState.value = "loaded";
+  } catch (err: unknown) {
+    if (load !== traceLogLoad) return;
+    const status = (err as { response?: { status?: number } })?.response
+      ?.status;
+    traceLogsState.value = status === 403 ? "denied" : "unavailable";
+  } finally {
+    if (load === traceLogLoad) loadingTraceLogs.value = false;
+  }
+}
 
 // 异步加载后端安全诊断快照
 async function loadDiagnostics() {
@@ -177,10 +238,28 @@ const resolvedRequestId = computed(() => {
   return "";
 });
 
-// 提取 Trace ID 与 Trace URL (对标 open-swe Open Trace)
-const traceId = computed(() => {
-  return backendDiagnostics.value?.trace?.trace_id || "";
+// 提取 Trace ID 与 Trace URL (仅在有明确 Request ID 关联时回查错误缓冲区，避免错认其他请求)
+const latestErrorRecord = computed(() => {
+  if (!resolvedRequestId.value) return null;
+  return errorRingBuffer.getLatestByRequestId(resolvedRequestId.value);
 });
+
+const traceId = computed(() => {
+  return (
+    props.traceId ||
+    backendDiagnostics.value?.trace?.trace_id ||
+    latestErrorRecord.value?.traceId ||
+    ""
+  );
+});
+
+watch(
+  () => [props.show, props.projectId, traceId.value],
+  () => {
+    void loadTraceLogs(traceId.value);
+  },
+  { immediate: true },
+);
 
 const traceProvider = computed(() => {
   return backendDiagnostics.value?.trace?.provider;
@@ -246,6 +325,10 @@ const handleCopyPacket = async () => {
     requestId: resolvedRequestId.value || undefined,
     traceId: traceId.value || undefined,
     traceUrl: traceUrl.value || undefined,
+    upstreamStatus: latestErrorRecord.value?.upstreamStatus,
+    upstreamErrorType: latestErrorRecord.value?.upstreamErrorType,
+    upstreamStage: latestErrorRecord.value?.upstreamStage,
+    traceLogs: traceLogs.value.length > 0 ? traceLogs.value : undefined,
     error: props.error || rawErrorMessage.value,
     errorCode: props.errorCode,
     backendDiagnostics:
@@ -278,6 +361,10 @@ const handleAskAssistant = () => {
     requestId: resolvedRequestId.value || undefined,
     traceId: traceId.value || undefined,
     traceUrl: traceUrl.value || undefined,
+    upstreamStatus: latestErrorRecord.value?.upstreamStatus,
+    upstreamErrorType: latestErrorRecord.value?.upstreamErrorType,
+    upstreamStage: latestErrorRecord.value?.upstreamStage,
+    traceLogs: traceLogs.value.length > 0 ? traceLogs.value : undefined,
     error: props.error || rawErrorMessage.value,
     errorCode: props.errorCode,
     backendDiagnostics:
@@ -584,6 +671,89 @@ const handleAskAssistant = () => {
               {{ props.runId || "N/A" }}
             </span>
           </div>
+        </div>
+
+        <!-- 关联服务端脱敏日志 (管理员/研发可见；无权限自动静默降级) -->
+        <div
+          v-if="traceId && (loadingTraceLogs || traceLogsState !== 'idle')"
+          class="space-y-2"
+          data-testid="diagnostic-trace-logs-section"
+        >
+          <details
+            class="group rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-800/20"
+            :open="traceLogs.length > 0"
+          >
+            <summary
+              class="flex items-center justify-between p-3 text-xs font-medium text-zinc-700 dark:text-zinc-300 cursor-pointer select-none"
+            >
+              <span>关联服务日志 (Trace Logs)</span>
+              <span class="text-[11px] text-zinc-400">
+                {{
+                  loadingTraceLogs
+                    ? "加载中..."
+                    : traceLogsState === "denied"
+                      ? "需管理员权限"
+                      : traceLogsState === "unavailable"
+                        ? "暂不可用"
+                        : `${traceLogs.length} 条`
+                }}
+              </span>
+            </summary>
+            <div
+              class="p-3 pt-2 border-t border-zinc-200/50 dark:border-zinc-800/50 text-xs overflow-x-auto"
+            >
+              <p
+                v-if="traceLogsState === 'denied'"
+                class="text-zinc-500 dark:text-zinc-400"
+                data-testid="diagnostic-trace-logs-denied"
+              >
+                当前账号无系统日志查看权限，请将 Request ID / Trace ID
+                交由管理员排查。
+              </p>
+              <p
+                v-else-if="traceLogsState === 'unavailable'"
+                class="text-zinc-500 dark:text-zinc-400"
+                data-testid="diagnostic-trace-logs-unavailable"
+              >
+                暂未查询到关联日志，可稍后重试或复制 Trace ID 在日志中心查看。
+              </p>
+              <p
+                v-else-if="!loadingTraceLogs && traceLogs.length === 0"
+                class="text-zinc-400 italic"
+              >
+                该 Trace 在最近 1 小时内无匹配日志记录。
+              </p>
+              <ul v-else class="space-y-1.5 font-mono text-[11px]">
+                <li
+                  v-for="(entry, idx) in traceLogs"
+                  :key="`${entry.timestamp}-${idx}`"
+                  class="p-2 rounded bg-zinc-100 dark:bg-zinc-950 border border-zinc-200/70 dark:border-zinc-800 break-all"
+                >
+                  <div class="flex flex-wrap items-center gap-1.5 mb-0.5">
+                    <span
+                      class="px-1 py-0.5 rounded text-[10px] uppercase font-semibold"
+                      :class="
+                        (entry.level || '').toLowerCase() === 'error'
+                          ? 'bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300'
+                          : 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300'
+                      "
+                    >
+                      {{ entry.level || "info" }}
+                    </span>
+                    <span class="text-indigo-600 dark:text-indigo-400">
+                      {{ entry.service || "unknown" }}
+                    </span>
+                    <span class="text-zinc-400">{{ entry.timestamp }}</span>
+                  </div>
+                  <div
+                    class="text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap"
+                  >
+                    {{ entry.summary }}
+                  </div>
+                </li>
+              </ul>
+            </div>
+          </details>
         </div>
 
         <!-- 详细原始错误与调用栈折叠面板 -->

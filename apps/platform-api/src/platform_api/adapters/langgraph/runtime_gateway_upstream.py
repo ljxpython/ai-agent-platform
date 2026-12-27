@@ -62,16 +62,12 @@ class LangGraphRuntimeGatewayUpstream:
                 message="Usage query timed out",
             ) from exc
         except PlatformApiError as exc:
-            if exc.code in {
-                "usage_aggregate_range_exceeded",
-                "invalid_usage_analytics_query",
-            }:
-                raise
-            if exc.status_code < 500:
+            if exc.status_code == 502 and exc.extra.get("upstream_status_code") == 401:
                 raise PlatformApiError(
                     code="usage_backend_rejected",
                     status_code=502,
                     message="Runtime rejected the platform usage query",
+                    extra=exc.extra,
                 ) from exc
             raise
 
@@ -270,37 +266,22 @@ class LangGraphRuntimeGatewayUpstream:
                 payload=payload,
             )
         except PlatformApiError as exc:
-            allowed = {
-                "memory_revision_conflict",
-                "memory_not_found",
-                "memory_expired",
-                "memory_duplicate_fact",
-                "memory_capacity_exceeded",
-                "memory_maintenance_required",
-                "memory_storage_unavailable",
-                "dear_governance_disabled",
-                "dear_memory_scope_denied",
-                "runtime.tool.not_allowed",
-                "runtime_delegation_rejected",
-                "langgraph_upstream_request_failed",
-                "langgraph_upstream_unavailable",
-                "langgraph_upstream_timeout",
-            }
-            code = (
-                "validation_failed"
-                if exc.status_code == 422
-                else exc.code
-                if exc.code in allowed
-                else "memory_upstream_error"
-            )
+            code = "validation_failed" if exc.status_code == 422 else exc.code
             raise PlatformApiError(
                 code=code,
                 status_code=exc.status_code,
-                message="Memory request failed",
+                message=exc.message or "Memory request failed",
                 details=exc.details,
                 extra={
                     key: exc.extra[key]
-                    for key in ("upstream", "upstream_status_code")
+                    for key in (
+                        "upstream",
+                        "upstream_status_code",
+                        "upstream_error_type",
+                        "upstream_stage",
+                        "upstream_trace_id",
+                        "retryable",
+                    )
                     if key in exc.extra
                 },
             ) from exc

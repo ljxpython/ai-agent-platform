@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Mapping
 from typing import Any
@@ -9,79 +10,29 @@ import langgraph_sdk
 
 from platform_api.core.errors import PlatformApiError, UpstreamServiceError
 from platform_api.core.errors.payload import safe_error_headers, safe_validation_details
+from platform_api.core.errors.redaction import (
+    redact_error_text,
+    sanitize_public_message,
+    valid_error_code,
+    valid_error_stage,
+    valid_error_type,
+    valid_trace_id,
+)
 from platform_api.core.runtime_contract import is_runtime_history_file_path
+
+logger = logging.getLogger(__name__)
 
 FORWARDED_HEADER_KEYS = ("x-request-id",)
 
-# Public Runtime codes are exact matches; unknown upstream text never becomes a client message.
-_PUBLIC_CODES = {
-    500: "runtime.privacy.redaction_failed",
-    400: (
-        "artifact_source_denied invalid_artifact_ref invalid_file_ref invalid_memory_fact "
-        "invalid_skill_frontmatter invalid_skill_metadata invalid_skill_package invalid_skill_path "
-        "invalid_source_thread_id invalid_workspace_cursor invalid_workspace_limit "
-        "invalid_workspace_path memory_fact_required memory_query_too_long "
-        "memory_setting_required reserved_public_skill_name skill_frontmatter_required skill_name_mismatch "
-        "skill_package_capacity skill_security_blocked terminal_input_invalid "
-        "unsafe_skill_package image_digest_mismatch image_path_invalid"
-    ),
-    403: (
-        "dear_governance_scope_denied dear_memory_scope_denied dear_skills_scope_denied "
-        "file_scope_denied file_target_denied terminal_scope_denied runtime.tool.not_allowed "
-        "image_scope_denied runtime_target_denied thread_project_denied stop_scope_denied"
-    ),
-    404: (
-        "artifact_not_found artifact_source_unavailable file_not_found memory_not_found "
-        "skill_not_found terminal_not_found workspace_directory_unavailable "
-        "workspace_file_unavailable workspace_not_found image_not_found stop_request_not_found"
-    ),
-    409: (
-        "artifact_hash_mismatch dear_governance_disabled dear_skills_disabled "
-        "file_content_conflict file_hash_mismatch file_workspace_unavailable "
-        "memory_capacity_exceeded memory_duplicate_fact memory_expired "
-        "memory_extraction_cancelled memory_maintenance_required memory_revision_conflict "
-        "skill_capacity skill_name_conflict skill_revision_conflict "
-        "terminal_backend_invalid terminal_disabled terminal_exited terminal_input_conflict "
-        "terminal_input_sequence terminal_instance_changed terminal_offset_ahead "
-        "terminal_workspace_unavailable workspace_capability_unavailable "
-        "workspace_directory_changed thread_active_run_conflict run_start_in_progress "
-        "idempotency_key_conflict image_content_conflict image_capability_unavailable thread_stopping"
-    ),
-    410: "cursor_expired",
-    413: (
-        "file_too_large html_preview_too_large presentation_size_or_type skill_package_size "
-        "terminal_input_too_large workspace_directory_too_large image_too_large payload_too_large"
-    ),
-    415: (
-        "artifact_image_type_mismatch empty_file invalid_artifact_image invalid_pdf_magic "
-        "invalid_xls_magic unsupported_artifact_type unsupported_file_type workspace_not_file "
-        "workspace_preview_unsupported image_type_unsupported"
-    ),
-    422: "damaged_pdf encrypted_pdf invalid_document invalid_presentation invalid_stop_cursor invalid_stop_query",
-    429: "terminal_input_busy terminal_session_limit queue_full",
-    503: "memory_storage_unavailable stop_storage_unavailable",
-}
-_PUBLIC_CODES[400] += " file_hash_mismatch"
-_PUBLIC_CODES[409] += " message_scope_required idempotency_conflict message_id_conflict"
-_PUBLIC_CODES[403] += " background_task_denied"
-_PUBLIC_CODES[404] += " background_task_not_found"
-_PUBLIC_CODES[409] += (
-    " background_task_not_supported background_task_disabled background_task_idempotency_conflict"
-)
-_PUBLIC_CODES[422] += " invalid_background_task_cursor invalid_background_task_query"
-_PUBLIC_CODES[400] += " invalid_usage_analytics_query"
-_PUBLIC_CODES[422] += " usage_aggregate_range_exceeded"
-_PUBLIC_CODES[429] += (
-    " background_task_limit_reached background_task_log_capacity_reached"
-)
-_PUBLIC_CODES[503] += (
-    " background_task_storage_unavailable background_task_control_unavailable"
-)
-_PUBLIC_CODES = {status: set(codes.split()) for status, codes in _PUBLIC_CODES.items()}
+# Only semantic copy overrides remain here; valid Runtime error codes pass through openly.
 _PUBLIC_MESSAGES = {
     "invalid_usage_analytics_query": "Invalid usage query; reduce the range or correct the filters",
     "usage_aggregate_range_exceeded": "Usage total exceeds the numeric limit; select a smaller range",
     "runtime.privacy.redaction_failed": "隐私保护处理失败，本次模型请求未发送。",
+    "memory_storage_unavailable": "Memory storage unavailable",
+    "stop_storage_unavailable": "Stop storage unavailable",
+    "background_task_storage_unavailable": "Background task unavailable",
+    "background_task_control_unavailable": "Background task unavailable",
     "workspace_directory_changed": "Directory changed",
     "cursor_expired": "Event cursor expired",
     "thread_active_run_conflict": "Thread already has an active run",
@@ -89,6 +40,73 @@ _PUBLIC_MESSAGES = {
     "idempotency_key_conflict": "Idempotency key conflict",
     "runtime.tool.not_allowed": "Tool access denied",
 }
+
+
+def _current_correlation_ids() -> tuple[str | None, str | None]:
+    try:
+        from platform_api.core.context import get_current_request_context
+
+        ctx = get_current_request_context()
+        if ctx and ctx.request:
+            return ctx.request.request_id, ctx.request.trace_id
+    except RuntimeError:
+        pass
+    return None, None
+
+
+def _log_upstream_error(
+    *,
+    status_code: int | None,
+    upstream_path: str | None,
+    upstream_code: Any,
+    public_code: str,
+    upstream_error_type: str | None = None,
+    upstream_stage: str | None = None,
+    upstream_trace_id: str | None = None,
+    raw_summary: Any = None,
+) -> None:
+    req_id, trace_id = _current_correlation_ids()
+    clean_path = (
+        upstream_path.split("?", 1)[0] if isinstance(upstream_path, str) else None
+    )
+    log_fn = (
+        logger.error if (status_code is None or status_code >= 500) else logger.warning
+    )
+    log_fn(
+        "runtime_upstream_error request_id=%s trace_id=%s upstream_trace_id=%s "
+        "path=%s upstream_status=%s upstream_code=%s public_code=%s "
+        "error_type=%s stage=%s summary=%s",
+        req_id or "-",
+        trace_id or "-",
+        upstream_trace_id or "-",
+        clean_path or "-",
+        status_code if status_code is not None else "-",
+        redact_error_text(upstream_code, max_length=96) or "-",
+        public_code,
+        upstream_error_type or "-",
+        upstream_stage or "-",
+        redact_error_text(raw_summary) or "-",
+    )
+
+
+def _log_transport_error(
+    exc: BaseException,
+    *,
+    public_code: str,
+    upstream_path: str | None = None,
+) -> None:
+    req = getattr(exc, "request", None)
+    url = getattr(req, "url", None)
+    path = upstream_path or (getattr(url, "path", None) if url is not None else None)
+    _log_upstream_error(
+        status_code=None,
+        upstream_path=path,
+        upstream_code=public_code,
+        public_code=public_code,
+        upstream_error_type=valid_error_type(type(exc).__name__),
+        upstream_stage="http.transport",
+        raw_summary=exc,
+    )
 
 
 def build_forward_headers(
@@ -114,34 +132,7 @@ def get_langgraph_client(
     )
 
 
-_EXECUTION_ERROR_TYPES = frozenset(
-    {
-        "Exception",
-        "RuntimeError",
-        "RuntimeWorkspaceError",
-        "RuntimePrivacyError",
-        "ValueError",
-        "TimeoutError",
-        "ConnectionError",
-        "RateLimitError",
-        "APIStatusError",
-        "APIConnectionError",
-        "APITimeoutError",
-        "AuthenticationError",
-        "PermissionDeniedError",
-        "BadRequestError",
-        "NotFoundError",
-        "GraphRecursionError",
-        "InvalidUpdateError",
-        "ModelCallLimitExceededError",
-        "ToolCallLimitExceededError",
-        "RunTimedOut",
-        "GatewayBudgetExceededError",
-        "GatewayBudgetUnverifiableError",
-        "TokenBudgetExceededError",
-        "TokenBudgetUnverifiableError",
-    }
-)
+# Closed exception type whitelist removed: valid Python identifiers pass through openly.
 
 _BUDGET_EXECUTION_ERRORS = {
     "GatewayBudgetExceededError": (
@@ -464,9 +455,15 @@ def project_execution_error(value: Any) -> Any:
             "code": code,
         }
     else:
+        raw_code = value.get("code")
+        code_ok = valid_error_code(raw_code)
+        safe_public = type(value.get("safe_public")) is bool and value["safe_public"]
+        public_msg = (
+            sanitize_public_message(value.get("message")) if safe_public else None
+        )
         result = {
-            "message": "Runtime execution failed",
-            "code": "runtime_execution_failed",
+            "message": public_msg or "Runtime execution failed",
+            "code": code_ok or "runtime_execution_failed",
         }
         error_type = value.get("type") or value.get("error")
         if isinstance(error_type, str):
@@ -494,13 +491,22 @@ def project_execution_error(value: Any) -> Any:
             elif "RunTimedOut" in error_type:
                 code, message = _BUDGET_EXECUTION_ERRORS["RunTimedOut"]
                 result = {"message": message, "code": code}
+        stage = valid_error_stage(value.get("stage"))
+        if stage:
+            result["stage"] = stage
+        if not public_msg and result.get("code") == "runtime_execution_failed":
+            _log_upstream_error(
+                status_code=None,
+                upstream_path=None,
+                upstream_code=raw_code,
+                public_code=result["code"],
+                upstream_error_type=valid_error_type(error_type),
+                upstream_stage=stage,
+                raw_summary=value.get("message") or error_type,
+            )
     for key in ("type", "error"):
         if key in value:
-            result[key] = (
-                value[key]
-                if isinstance(value[key], str) and value[key] in _EXECUTION_ERROR_TYPES
-                else "RuntimeError"
-            )
+            result[key] = valid_error_type(value[key]) or "RuntimeError"
     return result
 
 
@@ -568,13 +574,16 @@ def redact_runtime_private_fields(
                 ):
                     safe_error = project_execution_error(error)
                 elif isinstance(error, dict):
-                    safe_error = {"message": "runtime.execution_failed"}
-                    category = error.get("type")
-                    if (
-                        isinstance(category, str)
-                        and len(category) <= 128
-                        and category.isidentifier()
-                    ):
+                    if isinstance(projected, dict):
+                        safe_error = {
+                            k: v
+                            for k, v in projected.items()
+                            if k in {"code", "message", "type", "error", "stage"}
+                        }
+                    else:
+                        safe_error = {"message": "runtime.execution_failed"}
+                    category = valid_error_type(error.get("type"))
+                    if category:
                         safe_error["type"] = category
             if projected == _LOOP_EXECUTION_CODE or (
                 isinstance(projected, dict)
@@ -753,15 +762,10 @@ def create_runtime_upstream_error(
         for candidate in (detail.get("error"), detail.get("detail"), detail):
             if not isinstance(candidate, Mapping):
                 continue
-            candidate_code = candidate.get("code")
-            candidate_message = candidate.get("message")
-            known_code = isinstance(
-                candidate_code, str
-            ) and candidate_code in _PUBLIC_CODES.get(status_code, set())
-            has_message = isinstance(candidate_message, str) and bool(
-                candidate_message.strip()
-            )
-            if known_code or has_message:
+            if candidate.get("code") is not None or (
+                isinstance(candidate.get("message"), str)
+                and bool(candidate["message"].strip())
+            ):
                 selected = candidate
                 break
     raw_code = (
@@ -771,9 +775,29 @@ def create_runtime_upstream_error(
         if isinstance(detail, str)
         else None
     )
-    registered = isinstance(raw_code, str) and raw_code in _PUBLIC_CODES.get(
-        status_code, set()
+    valid_code = valid_error_code(raw_code)
+    safe_public = bool(
+        selected is not None
+        and type(selected.get("safe_public")) is bool
+        and selected["safe_public"]
     )
+    raw_message = selected.get("message") if selected is not None else None
+    public_message = sanitize_public_message(raw_message) if safe_public else None
+    upstream_error_type = (
+        valid_error_type(selected.get("error_type") or selected.get("type"))
+        if selected is not None
+        else None
+    )
+    upstream_stage = valid_error_stage(selected.get("stage")) if selected else None
+    retryable = (
+        selected.get("retryable")
+        if (selected is not None and type(selected.get("retryable")) is bool)
+        else None
+    )
+    upstream_trace_id = (
+        valid_trace_id(headers.get("x-trace-id")) if headers is not None else None
+    )
+
     if status_code == 401:
         public_status, code, message = (
             502,
@@ -782,37 +806,21 @@ def create_runtime_upstream_error(
         )
     elif status_code >= 500:
         public_status = 502
-        code = (
-            raw_code
-            if registered
-            and raw_code
-            in {
-                "memory_storage_unavailable",
-                "stop_storage_unavailable",
-                "background_task_storage_unavailable",
-                "background_task_control_unavailable",
-                _PRIVACY_CODE,
-            }
-            else "langgraph_upstream_request_failed"
-        )
+        code = valid_code or "langgraph_upstream_request_failed"
         message = (
-            _PUBLIC_MESSAGES[_PRIVACY_CODE]
-            if code == _PRIVACY_CODE
-            else "Memory storage unavailable"
-            if code == "memory_storage_unavailable"
-            else "Stop storage unavailable"
-            if code == "stop_storage_unavailable"
-            else "Background task unavailable"
-            if code
-            in {
-                "background_task_storage_unavailable",
-                "background_task_control_unavailable",
-            }
-            else "Runtime request failed"
+            _PUBLIC_MESSAGES.get(code) or public_message or "Runtime request failed"
         )
-    elif registered:
-        public_status, code = status_code, raw_code
-        message = _PUBLIC_MESSAGES.get(code, code.replace("_", " ").capitalize())
+    elif valid_code is not None:
+        public_status, code = status_code, valid_code
+        message = (
+            _PUBLIC_MESSAGES.get(code)
+            or public_message
+            or {
+                403: "Permission denied",
+                422: "Validation failed",
+                429: "Runtime request rate limited",
+            }.get(status_code, code.replace("_", " ").capitalize())
+        )
     else:
         public_status = status_code
         code, message = {
@@ -820,7 +828,28 @@ def create_runtime_upstream_error(
             422: ("validation_failed", "Validation failed"),
             429: ("langgraph_upstream_rate_limited", "Runtime request rate limited"),
         }.get(status_code, (fallback_code, "Runtime request failed"))
+
+    if status_code >= 500 or not safe_public or valid_code is None:
+        _log_upstream_error(
+            status_code=status_code,
+            upstream_path=upstream_path,
+            upstream_code=raw_code,
+            public_code=code,
+            upstream_error_type=upstream_error_type,
+            upstream_stage=upstream_stage,
+            upstream_trace_id=upstream_trace_id,
+            raw_summary=raw_message if raw_message is not None else detail,
+        )
+
     extra: dict[str, Any] = {}
+    if upstream_error_type:
+        extra["upstream_error_type"] = upstream_error_type
+    if upstream_stage:
+        extra["upstream_stage"] = upstream_stage
+    if upstream_trace_id:
+        extra["upstream_trace_id"] = upstream_trace_id
+    if retryable is not None:
+        extra["retryable"] = retryable
     if code == "cursor_expired" and isinstance(detail, Mapping):
         candidates = (selected.get("extra") if selected else None, selected, detail)
         recovery = None
@@ -859,16 +888,30 @@ def create_runtime_upstream_error(
     )
 
 
-def raise_runtime_upstream_error(exc: Exception, *, fallback_detail: str) -> None:
+def raise_runtime_upstream_error(
+    exc: Exception, *, fallback_detail: str, upstream_path: str | None = None
+) -> None:
     if isinstance(exc, (PlatformApiError, UpstreamServiceError)):
         raise exc
 
+    req = getattr(exc, "request", None)
+    url = getattr(req, "url", None)
+    derived_path = upstream_path or (
+        getattr(url, "path", None) if url is not None else None
+    )
+
     if isinstance(exc, httpx.TimeoutException):
+        _log_transport_error(
+            exc,
+            public_code="langgraph_upstream_timeout",
+            upstream_path=derived_path,
+        )
         raise UpstreamServiceError(
             upstream="langgraph",
             status_code=504,
             code="langgraph_upstream_timeout",
             message="LangGraph upstream timed out",
+            extra={"upstream_error_type": valid_error_type(type(exc).__name__)},
         ) from exc
 
     response = getattr(exc, "response", None)
@@ -882,20 +925,19 @@ def raise_runtime_upstream_error(exc: Exception, *, fallback_detail: str) -> Non
             status_code=status_code,
             detail=detail,
             fallback_code=fallback_detail,
+            upstream_path=derived_path,
             headers=getattr(response, "headers", None),
         ) from exc
 
-    if isinstance(exc, httpx.HTTPError):
-        raise UpstreamServiceError(
-            upstream="langgraph",
-            status_code=502,
-            code="langgraph_upstream_unavailable",
-            message="LangGraph upstream is unavailable",
-        ) from exc
-
+    _log_transport_error(
+        exc,
+        public_code="langgraph_upstream_unavailable",
+        upstream_path=derived_path,
+    )
     raise UpstreamServiceError(
         upstream="langgraph",
         status_code=502,
         code="langgraph_upstream_unavailable",
         message="LangGraph upstream is unavailable",
+        extra={"upstream_error_type": valid_error_type(type(exc).__name__)},
     ) from exc

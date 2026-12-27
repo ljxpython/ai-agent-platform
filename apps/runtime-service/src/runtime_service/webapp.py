@@ -19,7 +19,13 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from runtime_service.auth.acl_client import acl_client_lifespan
 from runtime_service.auth.platform import authenticate
 from runtime_service.background_tasks.service import background_tasks_lifespan
-from runtime_service.errors import RuntimePrivacyError, RuntimeWorkspaceError
+from runtime_service.error_redaction import redact_error_text, valid_error_type
+from runtime_service.errors import (
+    RuntimeHttpError,
+    RuntimePrivacyError,
+    RuntimeWorkspaceError,
+    http_error_detail,
+)
 from runtime_service.gateway_budget.service import budget_lifespan
 from runtime_service.http.background_tasks import router as background_tasks_router
 from runtime_service.http.crons import router as crons_router
@@ -134,6 +140,7 @@ async def traceparent_middleware(request: Request, call_next):
     raw_trace_id = request.headers.get("x-trace-id")
     raw_request_id = request.headers.get("x-request-id")
     ctx = parse_or_create_traceparent(raw_traceparent, raw_trace_id, raw_request_id)
+    request.state.trace_id = ctx.trace_id
     token = set_current_trace_context(ctx)
     try:
         response = await call_next(request)
@@ -156,20 +163,97 @@ async def prometheus_metrics() -> Response:
 async def auth_exception_handler(
     request: Request, exc: auth_exceptions.HTTPException
 ) -> JSONResponse:
+    _log_http_error(
+        request,
+        status_code=exc.status_code,
+        code="auth_rejected",
+        stage="http.auth",
+        error_type=type(exc).__name__,
+        cause=exc,
+    )
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
+
+@app.exception_handler(RuntimeHttpError)
+async def runtime_http_exception_handler(
+    request: Request, exc: RuntimeHttpError
+) -> JSONResponse:
+    cause = exc.__cause__ or exc.__context__
+    error_type = exc.error_type or (
+        type(cause).__name__ if cause is not None else type(exc).__name__
+    )
+    _log_http_error(
+        request,
+        status_code=exc.status_code,
+        code=exc.code,
+        stage=exc.stage,
+        error_type=error_type,
+        cause=cause or exc,
+    )
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "detail": http_error_detail(
+                exc.code,
+                exc.message,
+                safe_public=exc.safe_public,
+                error_type=error_type,
+                stage=exc.stage,
+                retryable=exc.retryable,
+            )
+        },
+    )
+
+
+@app.exception_handler(HTTPException)
+async def fastapi_http_exception_handler(
+    request: Request, exc: HTTPException
+) -> JSONResponse:
+    detail = exc.detail
+    cause = exc.__cause__ or exc.__context__
+    code = detail.get("code") if isinstance(detail, dict) else None
+    stage = detail.get("stage") if isinstance(detail, dict) else None
+    error_type = (detail.get("error_type") if isinstance(detail, dict) else None) or (
+        type(cause).__name__ if cause is not None else type(exc).__name__
+    )
+    _log_http_error(
+        request,
+        status_code=exc.status_code,
+        code=code,
+        stage=stage,
+        error_type=error_type,
+        cause=cause or (detail if isinstance(detail, str) else exc),
+    )
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": detail},
+        headers=exc.headers,
+    )
 
 
 @app.exception_handler(RuntimePrivacyError)
 async def privacy_exception_handler(
     request: Request, exc: RuntimePrivacyError
 ) -> JSONResponse:
+    _log_http_error(
+        request,
+        status_code=500,
+        code="runtime.privacy.redaction_failed",
+        stage=exc.stage or "http.privacy",
+        error_type=type(exc).__name__,
+        cause=exc.__cause__ or exc,
+    )
     return JSONResponse(
         status_code=500,
         content={
-            "detail": {
-                "code": "runtime.privacy.redaction_failed",
-                "message": "隐私保护处理失败，本次模型请求未发送。",
-            }
+            "detail": http_error_detail(
+                "runtime.privacy.redaction_failed",
+                "隐私保护处理失败，本次模型请求未发送。",
+                safe_public=True,
+                error_type=type(exc).__name__,
+                stage=exc.stage or "http.privacy",
+                retryable=False,
+            )
         },
     )
 
@@ -178,7 +262,8 @@ async def privacy_exception_handler(
 async def workspace_exception_handler(
     request: Request, exc: RuntimeWorkspaceError
 ) -> JSONResponse:
-    missing = request.method == "GET" and isinstance(exc.__cause__, FileNotFoundError)
+    cause = exc.__cause__
+    missing = request.method == "GET" and isinstance(cause, FileNotFoundError)
     code = exc.code
     if missing:
         if request.url.path.endswith("/images/content"):
@@ -191,20 +276,112 @@ async def workspace_exception_handler(
             code = "workspace_file_unavailable"
         else:
             code = "workspace_not_found"
+    error_type = type(cause).__name__ if cause is not None else type(exc).__name__
+    _log_http_error(
+        request,
+        status_code=404 if missing else 500,
+        code=code,
+        stage="http.workspace",
+        error_type=error_type,
+        cause=cause or exc,
+    )
     return JSONResponse(
         status_code=404 if missing else 500,
         content={
-            "detail": {
-                "code": code,
-                "message": "Workspace not found"
-                if missing
-                else "Workspace unavailable",
-            }
+            "detail": http_error_detail(
+                code,
+                "Workspace not found" if missing else "Workspace unavailable",
+                safe_public=True,
+                error_type=error_type,
+                stage="http.workspace",
+                retryable=not missing,
+            )
+        },
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    location = exc.__traceback__
+    while location and location.tb_next:
+        location = location.tb_next
+    where = (
+        f"{location.tb_frame.f_code.co_filename}:{location.tb_lineno}"
+        if location
+        else "unknown"
+    )
+    error_type = valid_error_type(type(exc).__name__) or "Exception"
+    trace_id = _log_http_error(
+        request,
+        status_code=500,
+        code="runtime_internal_error",
+        stage="http.unhandled",
+        error_type=error_type,
+        cause=exc,
+        location=where,
+    )
+    resp_headers = {"x-trace-id": trace_id} if trace_id and trace_id != "-" else None
+    return JSONResponse(
+        status_code=500,
+        headers=resp_headers,
+        content={
+            "detail": http_error_detail(
+                "runtime_internal_error",
+                "Internal runtime error",
+                safe_public=False,
+                error_type=error_type,
+                stage="http.unhandled",
+            )
         },
     )
 
 
 logger = logging.getLogger(__name__)
+
+
+def _log_http_error(
+    request: Request,
+    *,
+    status_code: int,
+    code: str | None,
+    stage: str | None,
+    error_type: str | None,
+    cause: object = None,
+    location: str | None = None,
+) -> str:
+    from runtime_service.observability.context import get_current_trace_context
+
+    trace_ctx = get_current_trace_context()
+    trace_id = (
+        (trace_ctx.trace_id if trace_ctx else None)
+        or getattr(request.state, "trace_id", None)
+        or request.headers.get("x-trace-id")
+        or "-"
+    )
+    request_id = request.headers.get("x-request-id") or "-"
+    summary = redact_error_text(cause) or "-"
+    log_fn = (
+        logger.error
+        if status_code >= 500
+        else logger.info
+        if status_code == 404
+        else logger.warning
+    )
+    log_fn(
+        "runtime_http_error trace_id=%s request_id=%s method=%s path=%s "
+        "status=%s code=%s stage=%s error_type=%s location=%s summary=%s",
+        trace_id,
+        request_id,
+        request.method,
+        request.url.path,
+        status_code,
+        redact_error_text(code, max_length=96) or "-",
+        redact_error_text(stage, max_length=64) or "-",
+        redact_error_text(error_type, max_length=64) or "-",
+        location or "-",
+        summary,
+    )
+    return trace_id
 
 
 class EnqueueMessage(BaseModel):

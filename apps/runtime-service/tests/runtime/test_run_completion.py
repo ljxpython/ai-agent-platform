@@ -27,6 +27,8 @@ def test_provider_categories_are_safe_final_codes(code):
     assert project_terminal_outcome(error) == {
         "reason_code": "runtime_execution_failed",
         "model_error_code": code,
+        "error_type": "RuntimeErrorBase",
+        "stage": None,
     }
 
 
@@ -53,6 +55,8 @@ def test_runtime_categories_reject_unknown_provider_detail(code):
     assert project_terminal_outcome(error) == {
         "reason_code": code,
         "model_error_code": None,
+        "error_type": "RuntimeErrorBase",
+        "stage": None,
     }
 
 
@@ -60,6 +64,8 @@ def test_projection_is_pure_and_uses_only_final_safe_codes():
     assert project_terminal_outcome(GraphRecursionError("CANARY-private")) == {
         "reason_code": "runtime_graph_step_limit_reached",
         "model_error_code": None,
+        "error_type": "GraphRecursionError",
+        "stage": None,
     }
     final = RuntimeErrorBase("runtime.model.retry_exhausted", "CANARY-provider")
     final.model_error_code = "provider_overloaded"
@@ -70,6 +76,8 @@ def test_projection_is_pure_and_uses_only_final_safe_codes():
     assert project_terminal_outcome(RuntimeError("CANARY-provider")) == {
         "reason_code": "runtime_execution_failed",
         "model_error_code": None,
+        "error_type": "RuntimeError",
+        "stage": None,
     }
     assert project_terminal_outcome(asyncio.CancelledError()) == {}
 

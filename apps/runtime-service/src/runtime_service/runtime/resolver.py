@@ -641,8 +641,15 @@ def resolved_runtime_config_from_snapshot(
             ),
             execution_mode=raw.get("execution_mode"),
         )
-    except (KeyError, TypeError):
-        raise _fail("runtime.snapshot.invalid") from None
+    except (KeyError, TypeError) as exc:
+        missing_field = (
+            str(exc.args[0]) if isinstance(exc, KeyError) and exc.args else None
+        )
+        raise RuntimeResolutionError(
+            "runtime.snapshot.invalid",
+            missing_field if missing_field and len(missing_field) <= 64 else None,
+            stage="runtime.snapshot",
+        ) from exc
     if config.config_hash != _config_hash(config):
         raise _fail("runtime.snapshot.hash_mismatch", "config_hash")
     if set(config.required_tool_names) & set(config.optional_tool_names):

@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 升级 `runtime-service → platform-api → platform-web` 错误处理与排障链路（本地代码、单测与跨服务 ASGI 契约已验证，待隔离栈浏览器联调与生产部署）：下线 `platform-api` 封闭静态白名单 `_PUBLIC_CODES` 与无主链路引用的死代码 `run_error_classifier.py`，改为基于 `safe_public: true` 与正则脱敏守门的开放式自描述直通；补齐 `runtime-service` 统一异常处理与 `http/`、`runtime/` 去 `from None` 留痕；前端报错与排障弹窗现采集 `x-trace-id`、展示真实错误类型与阶段，并支持在有权限时自动拉取关联服务日志（含无 `run_id` 的 HTTP 502）。
+
 ### Added
 
 - 新增 Stage 3 混合编排生产样板智能体「企业混合工作流助手」（`enterprise_workflow_hybrid`，本地全栈真实模型与浏览器联调通过，未部署生产）：在静态编译外层 9 节点 `StateGraph` 内融合直连确定性域与 2 个有界只读 Sub-Agent（`compliance_approval` 动态分支穿透、`contract_audit` 长合同多版 Diff 噪声隔离），支持外部数据防注入隔离、跨系统事实冲突校验、重名结构化澄清、按需 LightRAG MCP 懒加载、统一单次批量 HITL（批准/改参/拒绝/自审拦截/幂等恢复）与 `pro` 模式外层推理隔离；同步完成三端 Capability-Driven 单一事实源改造，全面移除 `platform-api` 与 `platform-web` 中残留的图名硬编码并升级 `apps/runtime-service/docs/standards/` 开发指南。

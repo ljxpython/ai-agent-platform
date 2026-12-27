@@ -12,6 +12,7 @@ export interface PlatformHttpError {
   code?: string;
   message: string;
   requestId?: string;
+  traceId?: string;
   details?: PlatformValidationDetail[];
   extra?: Record<string, unknown>;
   cancelled: boolean;
@@ -20,6 +21,7 @@ export interface PlatformHttpError {
 export interface PlatformUnwrappedHttpError extends Error {
   code?: string;
   requestId?: string;
+  traceId?: string;
   status?: number;
   details?: PlatformValidationDetail[];
   extra?: Record<string, unknown>;
@@ -28,6 +30,32 @@ export interface PlatformUnwrappedHttpError extends Error {
 
 const MAX_ERROR_BYTES = 64 * 1024;
 const REQUEST_ID = /^[A-Za-z0-9._-]{1,128}$/;
+const TRACE_ID = /^[A-Fa-f0-9-]{8,64}$/;
+
+export function extractUpstreamMeta(extra?: Record<string, unknown>) {
+  if (!extra) return {};
+  return {
+    upstreamStatus:
+      typeof extra.upstream_status_code === "number"
+        ? extra.upstream_status_code
+        : undefined,
+    upstreamErrorType:
+      typeof extra.upstream_error_type === "string"
+        ? extra.upstream_error_type
+        : undefined,
+    upstreamStage:
+      typeof extra.upstream_stage === "string"
+        ? extra.upstream_stage
+        : undefined,
+    upstreamTraceId:
+      typeof extra.upstream_trace_id === "string" &&
+      TRACE_ID.test(extra.upstream_trace_id)
+        ? extra.upstream_trace_id
+        : undefined,
+    retryable:
+      typeof extra.retryable === "boolean" ? extra.retryable : undefined,
+  };
+}
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -148,11 +176,19 @@ export function extractPlatformHttpError(
         : (isAxiosError(err) && !response) || err instanceof TypeError
           ? "网络连接失败，请检查网络后重试"
           : fallbackMessage);
+  const headers = object(response?.headers);
+  const headerTrace =
+    typeof headers?.["x-trace-id"] === "string" &&
+    TRACE_ID.test(headers["x-trace-id"])
+      ? headers["x-trace-id"]
+      : undefined;
+  const meta = extractUpstreamMeta(fields.extra);
   return {
     status: parsedStatus,
     code: fields.code,
     message,
     requestId: fields.requestId,
+    traceId: headerTrace || meta.upstreamTraceId,
     details: fields.details,
     extra: fields.extra,
     cancelled,
@@ -207,6 +243,7 @@ export async function unwrapPlatformHttpError(
   result.code = fields.code;
   result.status = fields.status ?? undefined;
   result.requestId = fields.requestId;
+  result.traceId = fields.traceId;
   result.details = fields.details;
   result.extra = fields.extra;
   result.cancelled = fields.cancelled;

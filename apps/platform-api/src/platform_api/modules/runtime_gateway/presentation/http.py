@@ -253,12 +253,7 @@ def _redact_sse_frame(frame: bytes, *, protocol: bool = True) -> bytes:
         event_data = project_execution_error(event_data)
     elif method == "tools" and isinstance(event_data, dict) and "error" in event_data:
         projected = project_execution_error(event_data["error"])
-        if isinstance(projected, dict) and projected.get("code") in {
-            "runtime_token_budget_exhausted",
-            "runtime_token_budget_unverifiable",
-            "runtime_gateway_budget_exhausted",
-            "runtime_gateway_budget_unverifiable",
-        }:
+        if isinstance(projected, dict) and projected.get("code"):
             event_data = {**event_data, "error": projected}
     elif (
         method == "debug"

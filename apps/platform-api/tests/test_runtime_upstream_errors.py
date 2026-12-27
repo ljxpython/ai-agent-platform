@@ -1,8 +1,8 @@
 import unittest
 
 from platform_api.adapters.langgraph.sdk_client import (
-    _PUBLIC_CODES,
     create_runtime_upstream_error,
+    project_execution_error,
 )
 from platform_api.core.errors import UpstreamServiceError
 
@@ -26,38 +26,98 @@ class RuntimeUpstreamErrorsTest(unittest.TestCase):
         ]
         for source, public, code in cases:
             with self.subTest(source=source):
-                error = self.make(source, {"detail": "secret-key"})
+                with self.assertLogs(
+                    "platform_api.adapters.langgraph.sdk_client", level="WARNING"
+                ) as logs:
+                    error = self.make(
+                        source,
+                        {"detail": "secret-key"},
+                        upstream_path="/internal/test?token=hidden",
+                    )
                 self.assertIsInstance(error, UpstreamServiceError)
                 self.assertEqual(
                     (error.upstream_status_code, error.status_code, error.code),
                     (source, public, code),
                 )
                 self.assertNotIn("secret-key", str(error.to_payload(request_id="req")))
+                log_text = " ".join(logs.output)
+                self.assertIn("/internal/test", log_text)
+                self.assertNotIn("token=hidden", log_text)
 
-    def test_catalog_codes_and_wrong_status(self):
-        self.assertIn("memory_setting_required", _PUBLIC_CODES[400])
-        self.assertNotIn("memory_setting_required", _PUBLIC_CODES[409])
-        for source, codes in _PUBLIC_CODES.items():
-            for code in codes:
-                with self.subTest(source=source, code=code):
-                    error = self.make(
-                        source, {"error": {"code": code, "message": "secret"}}
-                    )
-                    self.assertEqual(error.code, code)
-                    self.assertNotEqual(error.message, "secret")
-                    self.assertEqual(
-                        error.status_code, 502 if source >= 500 else source
-                    )
-                    wrong = self.make(
-                        418, {"error": {"code": code, "message": "secret"}}
-                    )
-                    self.assertEqual(wrong.code, "thread_create_failed")
+    def test_open_passthrough_for_unregistered_self_describing_errors(self):
+        err4xx = self.make(
+            422,
+            {
+                "detail": {
+                    "code": "brand_new_custom_rule_failed",
+                    "message": "Field X rejected because of Bearer canary-token-123",
+                    "safe_public": True,
+                    "error_type": "CustomRuleError",
+                    "stage": "http.demo",
+                    "retryable": False,
+                    "thread_id": "forged-thread-id",
+                    "reconcile_path": "/evil",
+                    "stack": "should-not-leak",
+                }
+            },
+            headers={"x-trace-id": "4bf92f3577b34da6a3ce929d0e0e4736"},
+        )
+        self.assertEqual(err4xx.status_code, 422)
+        self.assertEqual(err4xx.code, "brand_new_custom_rule_failed")
+        self.assertNotIn("canary-token-123", err4xx.message)
+        self.assertIn("[REDACTED]", err4xx.message)
+        self.assertEqual(err4xx.extra["upstream_error_type"], "CustomRuleError")
+        self.assertEqual(err4xx.extra["upstream_stage"], "http.demo")
+        self.assertEqual(err4xx.extra["retryable"], False)
+        self.assertEqual(
+            err4xx.extra["upstream_trace_id"], "4bf92f3577b34da6a3ce929d0e0e4736"
+        )
+        self.assertNotIn("thread_id", err4xx.extra)
+        self.assertNotIn("reconcile_path", err4xx.extra)
+        self.assertNotIn("stack", err4xx.extra)
 
-    def test_selected_layer_does_not_mix_fields_or_leak_raw_data(self):
+        with self.assertLogs(
+            "platform_api.adapters.langgraph.sdk_client", level="ERROR"
+        ):
+            err5xx = self.make(
+                503,
+                {
+                    "detail": {
+                        "code": "brand_new_backend_unavailable",
+                        "message": "Downstream queue is paused",
+                        "safe_public": True,
+                        "error_type": "OperationalError",
+                        "stage": "http.queue",
+                        "retryable": True,
+                    }
+                },
+            )
+        self.assertEqual(err5xx.status_code, 502)
+        self.assertEqual(err5xx.code, "brand_new_backend_unavailable")
+        self.assertEqual(err5xx.message, "Downstream queue is paused")
+        self.assertEqual(err5xx.extra["upstream_status_code"], 503)
+
+    def test_401_always_maps_to_delegation_rejected_even_if_safe_public(self):
+        error = self.make(
+            401,
+            {
+                "detail": {
+                    "code": "custom_auth_error",
+                    "message": "raw internal auth text",
+                    "safe_public": True,
+                }
+            },
+        )
+        self.assertEqual(error.status_code, 502)
+        self.assertEqual(error.code, "runtime_delegation_rejected")
+        self.assertEqual(error.message, "Runtime authentication failed")
+        self.assertEqual(error.extra["upstream_status_code"], 401)
+
+    def test_invalid_code_and_untrusted_message_are_rejected(self):
         error = self.make(
             409,
             {
-                "error": {"message": "secret", "code": "unknown"},
+                "error": {"message": "secret", "code": "INVALID CODE/FORMAT"},
                 "detail": {"code": "workspace_directory_changed"},
                 "Authorization": "secret",
             },
@@ -68,6 +128,56 @@ class RuntimeUpstreamErrorsTest(unittest.TestCase):
         self.assertEqual(
             error.extra, {"upstream": "langgraph", "upstream_status_code": 409}
         )
+
+    def test_traceback_message_is_never_public(self):
+        error = self.make(
+            500,
+            {
+                "detail": {
+                    "code": "runtime_internal_error",
+                    "message": 'Traceback (most recent call last):\n  File "x.py", line 1',
+                    "safe_public": True,
+                    "error_type": "KeyError",
+                    "stage": "http.unhandled",
+                }
+            },
+        )
+        self.assertEqual(error.status_code, 502)
+        self.assertEqual(error.message, "Runtime request failed")
+        self.assertEqual(error.extra["upstream_error_type"], "KeyError")
+        self.assertEqual(error.extra["upstream_stage"], "http.unhandled")
+
+    def test_project_execution_error_keeps_real_type_code_and_stage(self):
+        projected = project_execution_error(
+            {
+                "code": "runtime.mcp.connect_failed",
+                "message": "MCP server refused connection",
+                "safe_public": True,
+                "type": "ConnectTimeout",
+                "stage": "mcp.discover",
+            }
+        )
+        self.assertEqual(
+            projected,
+            {
+                "code": "runtime.mcp.connect_failed",
+                "message": "MCP server refused connection",
+                "type": "ConnectTimeout",
+                "stage": "mcp.discover",
+            },
+        )
+
+        unknown = project_execution_error(
+            {
+                "type": "JSONDecodeError",
+                "message": "raw secret body",
+                "stage": "tool.invoke",
+            }
+        )
+        self.assertEqual(unknown["code"], "runtime_execution_failed")
+        self.assertEqual(unknown["type"], "JSONDecodeError")
+        self.assertEqual(unknown["stage"], "tool.invoke")
+        self.assertEqual(unknown["message"], "Runtime execution failed")
 
     def test_cursor_recovery_only_uses_exact_value(self):
         for recovery, expected in (

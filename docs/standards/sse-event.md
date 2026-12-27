@@ -8,6 +8,8 @@ note: 帧安全/SDK重试/会话池/410降级已验(S1-S10)；8条并发H2/H3容
 
 # SSE 事件格式契约（draft）
 
+2026-12-27 开放式自描述错误补充（对应[开放式错误治理](../projects/20261227-open-runtime-error-passthrough/README.md)）：`project_execution_error` 与 `redact_runtime_private_fields` 移除 `_EXECUTION_ERROR_TYPES` 封闭类名限制。`error`/`lifecycle`/`tasks`/`tools` 槽位现保留合法正则 `code`、真实异常类名 `type`（不再抹平为 `RuntimeError`）及可选 `stage`；仅当 `safe_public: true` 时透传经脱敏截断的 `message`（≤240 字符，禁止堆栈特征），未声明异常保持安全兜底说明并写入脱敏日志。预算、Token、Workspace、Plan、Loop、Privacy 专用语义不变。
+
 2026-11-18 预算治理仅扩展现有 error / tools.error 安全投影：`GatewayBudgetExceededError` / `runtime.gateway_budget.exhausted` 对外为 `runtime_gateway_budget_exhausted`；不可核实对应 `GatewayBudgetUnverifiableError` / `runtime.gateway_budget.unverifiable` → `runtime_gateway_budget_unverifiable`。只精确匹配类型或完整机器码，固定安全文案，不公开金额/提示词/堆栈，不新增 SSE 类型、HTTP 流内状态或 Run 终态。真实可控模型 HTTP/Worker 流内拦截及历史原因回读已验，前端与原 S11 容量门禁仍待接续，草案不毕业。见[预算交接](../projects/20261118-gateway-budget-and-governance/frontend-handoff.md)。
 
 > **适用服务：** runtime-service（产出）、platform-api（网关脱敏/心跳）、platform-web（消费）

@@ -12,6 +12,10 @@ export interface DiagnosticErrorRecord {
   type: DiagnosticErrorType;
   status?: number;
   requestId?: string;
+  traceId?: string;
+  upstreamStatus?: number;
+  upstreamErrorType?: string;
+  upstreamStage?: string;
   url?: string;
   method?: string;
   code?: string;

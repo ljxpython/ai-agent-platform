@@ -107,20 +107,12 @@ class LangGraphRuntimeClient:
                         forwarded_headers=forwarded_headers,
                     ),
                 )
-        except httpx.TimeoutException as exc:
-            raise UpstreamServiceError(
-                upstream="langgraph",
-                status_code=504,
-                code="langgraph_upstream_timeout",
-                message="LangGraph upstream timed out",
-            ) from exc
         except httpx.HTTPError as exc:
-            raise UpstreamServiceError(
-                upstream="langgraph",
-                status_code=502,
-                code="langgraph_upstream_unavailable",
-                message="LangGraph upstream is unavailable",
-            ) from exc
+            raise_runtime_upstream_error(
+                exc,
+                fallback_detail="langgraph_upstream_request_failed",
+                upstream_path=path,
+            )
 
         await self._raise_for_status(response)
 
@@ -273,20 +265,12 @@ class LangGraphRuntimeClient:
                     content=body,
                     headers=headers,
                 )
-        except httpx.TimeoutException as exc:
-            raise UpstreamServiceError(
-                upstream="langgraph",
-                status_code=504,
-                code="langgraph_upstream_timeout",
-                message="LangGraph upstream timed out",
-            ) from exc
         except httpx.HTTPError as exc:
-            raise UpstreamServiceError(
-                upstream="langgraph",
-                status_code=502,
-                code="langgraph_upstream_unavailable",
-                message="LangGraph upstream is unavailable",
-            ) from exc
+            raise_runtime_upstream_error(
+                exc,
+                fallback_detail="langgraph_upstream_request_failed",
+                upstream_path=path,
+            )
 
         await self._raise_for_status(response)
 
@@ -420,20 +404,12 @@ class LangGraphRuntimeClient:
                     content=body,
                     headers=headers,
                 )
-        except httpx.TimeoutException as exc:
-            raise UpstreamServiceError(
-                upstream="langgraph",
-                status_code=504,
-                code="langgraph_upstream_timeout",
-                message="LangGraph upstream timed out",
-            ) from exc
         except httpx.HTTPError as exc:
-            raise UpstreamServiceError(
-                upstream="langgraph",
-                status_code=502,
-                code="langgraph_upstream_unavailable",
-                message="LangGraph upstream is unavailable",
-            ) from exc
+            raise_runtime_upstream_error(
+                exc,
+                fallback_detail="langgraph_upstream_request_failed",
+                upstream_path=path,
+            )
 
         await self._raise_for_status(response)
 

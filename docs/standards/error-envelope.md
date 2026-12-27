@@ -1,6 +1,6 @@
 ---
 status: active
-last_verified: 2026-11-18
+last_verified: 2026-12-27
 confidence: high
 source_project: docs/projects/20260926-error-response-contract/verification.md
 ---
@@ -13,9 +13,10 @@ source_project: docs/projects/20260926-error-response-contract/verification.md
 {"error":{"code":"workspace_directory_changed","message":"Directory changed","details":[]},"request_id":"req-example"}
 ```
 
-- `request_id` 位于根级且等于 `x-request-id` 响应头。`error.extra` 仅在有安全字段时出现。
-- 平台本地业务码保持原名；上游机器码必须在[精确清单](../projects/20260926-error-response-contract/error-catalog.md)登记并匹配来源 HTTP 状态。未知正文不公开。
-- Runtime 来源401对外为502 `runtime_delegation_rejected`；403保持403；5xx通常转502；超时504；`memory_storage_unavailable`、`stop_storage_unavailable` 来源503对外502且保留该机器码。`extra.upstream_status_code` 记录真实来源状态。
+- `request_id` 位于根级且等于 `x-request-id` 响应头；响应头 `x-trace-id` 贯穿三端并在 `DiagnosticDetailModal` 中关联日志。`error.extra` 仅在有安全字段时出现。
+- **开放式自描述协议（2026-12-27 生效，取代旧 `_PUBLIC_CODES` 封闭白名单）：** `runtime-service` 通过 `RuntimeHttpError` / `http_error_detail` 声明合法正则格式 `code`（`^[a-z0-9][a-z0-9_.-]{1,95}$`）、`safe_public: true`、脱敏有界 `message`（≤240 字符，禁止堆栈特征）及可选 `error_type`、`stage`、`retryable` 时，`platform-api` 直接透传，不再要求手工登记静态白名单。未声明 `safe_public` 的异常（如未捕获 500 / 第三方 SDK 异常）按选项 A 返回安全兜底文案 + 合法 `upstream_error_type` + `upstream_stage` + `upstream_trace_id`，完整脱敏摘要仅写入服务端日志并供管理员排障弹窗通过 `/api/v1/observability/traces/{trace_id}/logs` 查看。
+- Runtime 来源401仍强制对外为502 `runtime_delegation_rejected`（即使标记 `safe_public: true`）；403保持403；普通4xx保持状态码；5xx统一转502并保留合法 `code`；超时504。`extra.upstream_status_code` 记录真实来源状态。
+- `adapters/langgraph/`（`sdk_client.py`、`runtime_client.py`）与 `runtime-service/webapp.py` 对所有 5xx、传输异常及未声明错误写入结构化脱敏日志，消除沉默吞错；无主链路引用的旧分类器 `run_error_classifier.py` 已下线。
 - 前端不得把网络失败、502/503/504 解释为权限撤销，也不得以此清除登录会话。403 只触发对应作用域的权威复核，项目 `/access` 空权限与 `project_not_found` 明确收回访问；路由不存在的 404 不作为撤权依据。
 - 上游 `thread_id/reconcile_path` 不透传；仅平台创建Thread结果未知时由平台生成并附加，客户端必须先调用 reconcile，不能直接重建。
 - 422详情最多20项，只有有界 `loc/type/message`；上游原文、任意extra、Cookie/Authorization等响应头均不公开。500固定 `internal_server_error` / `Internal server error`。

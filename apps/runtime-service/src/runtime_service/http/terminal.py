@@ -119,8 +119,17 @@ async def send_input(
     owner = await _owner(thread_id, authorization, write=True)
     try:
         data = base64.b64decode(payload.data_base64, validate=True)
-    except (ValueError, binascii.Error):
-        raise HTTPException(400, {"code": "terminal_input_invalid"}) from None
+    except (ValueError, binascii.Error) as exc:
+        from runtime_service.errors import RuntimeHttpError
+
+        raise RuntimeHttpError(
+            400,
+            "terminal_input_invalid",
+            "Terminal input must be valid base64",
+            error_type=type(exc).__name__,
+            stage="http.terminal.input",
+            retryable=False,
+        ) from exc
     if not 0 < len(data) <= 4096:
         raise HTTPException(413, {"code": "terminal_input_too_large"})
     return await _call(

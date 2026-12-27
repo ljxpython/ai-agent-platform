@@ -310,4 +310,65 @@ describe("DiagnosticDetailModal.vue", () => {
     expect(target).not.toContain("unrelated-request");
     expect(target).not.toContain("provider_rate_limited");
   });
+
+  it("HTTP 502 无 runId 时凭 Request ID 回查 traceId 并自动拉取关联服务日志", async () => {
+    const { platformHttpClient } = await import("@/services/http/client");
+    errorRingBuffer.push({
+      type: "http",
+      status: 502,
+      requestId: "req-502-demo",
+      traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+      upstreamStatus: 500,
+      upstreamErrorType: "KeyError",
+      upstreamStage: "http.unhandled",
+      code: "runtime_internal_error",
+      message: "Runtime request failed",
+    });
+    const getSpy = vi.spyOn(platformHttpClient, "get").mockResolvedValueOnce({
+      data: {
+        logs: [
+          {
+            timestamp: "2026-12-27T01:20:00Z",
+            service: "runtime-service",
+            level: "error",
+            summary: "KeyError: 'missing_key'",
+          },
+        ],
+      },
+    });
+    const wrapper = mount(DiagnosticDetailModal, {
+      props: {
+        show: true,
+        projectId: "proj-1",
+        requestId: "req-502-demo",
+        errorCode: "runtime_internal_error",
+      },
+    });
+    await flushPromises();
+    expect(getSpy).toHaveBeenCalledWith(
+      "/api/v1/observability/traces/4bf92f3577b34da6a3ce929d0e0e4736/logs",
+      expect.objectContaining({ params: { hours: 1 } }),
+    );
+    expect(wrapper.text()).toContain("KeyError: 'missing_key'");
+    expect(wrapper.text()).toContain("runtime-service");
+  });
+
+  it("无日志权限（403）时静默降级提示管理员排查，不抛出异常", async () => {
+    const { platformHttpClient } = await import("@/services/http/client");
+    vi.spyOn(platformHttpClient, "get").mockRejectedValueOnce({
+      response: { status: 403 },
+    });
+    const wrapper = mount(DiagnosticDetailModal, {
+      props: {
+        show: true,
+        projectId: "proj-1",
+        traceId: "aaaa1111bbbb2222cccc3333dddd4444",
+      },
+    });
+    await flushPromises();
+    expect(
+      wrapper.find('[data-testid="diagnostic-trace-logs-denied"]').exists(),
+    ).toBe(true);
+    expect(wrapper.text()).toContain("当前账号无系统日志查看权限");
+  });
 });

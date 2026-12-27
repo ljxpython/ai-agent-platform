@@ -28,11 +28,27 @@ class CancelBody(BaseModel):
 
 
 async def storage(function, *args):
+    from runtime_service.errors import RuntimeHttpError
+
     try:
         return await asyncio.to_thread(function, *args)
-    except (psycopg.Error, OSError, KeyError, RuntimeWorkspaceError) as exc:
-        raise HTTPException(
-            503, {"code": "background_task_storage_unavailable"}
+    except RuntimeWorkspaceError as exc:
+        raise RuntimeHttpError(
+            503,
+            exc.code,
+            "Background task workspace operation failed",
+            error_type=type(exc).__name__,
+            stage="http.background_tasks",
+            retryable=True,
+        ) from exc
+    except (psycopg.Error, OSError, KeyError) as exc:
+        raise RuntimeHttpError(
+            503,
+            "background_task_storage_unavailable",
+            "Background task storage is temporarily unavailable",
+            error_type=type(exc).__name__,
+            stage="http.background_tasks",
+            retryable=True,
         ) from exc
 
 

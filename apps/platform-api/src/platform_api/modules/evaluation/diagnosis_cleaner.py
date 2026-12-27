@@ -8,30 +8,7 @@ import re
 from collections import Counter
 from typing import Any
 
-_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}"), r"\1[REDACTED]"),
-    (re.compile(r"\bsk-[A-Za-z0-9_-]{10,}\b"), "[REDACTED_API_KEY]"),
-    (
-        re.compile(
-            r"(?i)([\"']?(?:api_?key|secret|token|password|authorization|x-eval-signature|x-assistant-signature)[\"']?\s*[:=]\s*[\"']?)([^\"'\s,;}{]{6,})"
-        ),
-        r"\1[REDACTED]",
-    ),
-    (
-        re.compile(
-            r"([?&](?:token|sig|signature|key|expires|x-amz-[a-z-]+)=)[^&\s]+", re.I
-        ),
-        r"\1[REDACTED]",
-    ),
-    (
-        re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
-        "[REDACTED_EMAIL]",
-    ),
-    (re.compile(r"(?<![A-Za-z0-9])1[3-9]\d{9}(?![A-Za-z0-9])"), "[REDACTED_PHONE]"),
-    (re.compile(r"/Users/[A-Za-z0-9._-]+/"), "<local_home>/"),
-    (re.compile(r"/home/[A-Za-z0-9._-]+/"), "<local_home>/"),
-    (re.compile(r"[A-Za-z]:\\\\Users\\\\[A-Za-z0-9._-]+\\\\"), "<local_home>/"),
-)
+from platform_api.core.errors.redaction import redact_with_count
 
 _SENSITIVE_KEY_RE = re.compile(
     r"(?:api_?key|secret|password|passwd|token|authorization|cookie|credential|private_key)",
@@ -64,14 +41,7 @@ def _is_noisy_internal_log(msg: str) -> bool:
 
 def redact_text(text: str) -> tuple[str, int]:
     """Mask secrets, PII, and absolute local paths."""
-    if not text:
-        return "", 0
-    cleaned = text
-    hits_total = 0
-    for pattern, repl in _REDACTION_PATTERNS:
-        cleaned, hits = pattern.subn(repl, cleaned)
-        hits_total += hits
-    return cleaned, hits_total
+    return redact_with_count(text, include_pii_and_paths=True)
 
 
 def head_tail_truncate(text: str, max_chars: int = 1500) -> tuple[str, bool]:

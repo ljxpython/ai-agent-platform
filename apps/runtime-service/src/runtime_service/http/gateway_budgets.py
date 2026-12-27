@@ -6,10 +6,11 @@ from datetime import UTC, datetime
 from typing import Literal
 
 import psycopg
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from runtime_service.db.repositories.usage import _connection
+from runtime_service.errors import RuntimeHttpError
 from runtime_service.gateway_budget import ledger
 from runtime_service.gateway_budget.contracts import PolicySnapshot
 from runtime_service.gateway_budget.service import enabled
@@ -69,12 +70,24 @@ def execute(query, nonce):
 @router.post("/query")
 async def query_endpoint(request: Request):
     if not enabled():
-        raise HTTPException(503, {"code": "gateway_budget_not_enabled"})
+        raise RuntimeHttpError(
+            503,
+            "gateway_budget_not_enabled",
+            "Gateway budget service is not enabled",
+            stage="http.gateway_budgets",
+            retryable=False,
+        )
     body = bytearray()
     async for chunk in request.stream():
         body.extend(chunk)
         if len(body) > 262144:
-            raise HTTPException(413, {"code": "budget_body_too_large"})
+            raise RuntimeHttpError(
+                413,
+                "budget_body_too_large",
+                "Budget query payload exceeds 256 KiB limit",
+                stage="http.gateway_budgets",
+                retryable=False,
+            )
     try:
         if request.query_params:
             raise ValueError("unexpected_query")
@@ -85,11 +98,32 @@ async def query_endpoint(request: Request):
             bytes(body),
         )
         query = Query.model_validate(decode(body))
-    except (ValueError, ValidationError):
-        raise HTTPException(403, {"code": "budget_request_denied"}) from None
+    except (ValueError, ValidationError) as exc:
+        raise RuntimeHttpError(
+            403,
+            "budget_request_denied",
+            "Budget request signature or payload rejected",
+            error_type=type(exc).__name__,
+            stage="http.gateway_budgets.auth",
+            retryable=False,
+        ) from exc
     try:
         return await asyncio.to_thread(execute, query, nonce)
-    except psycopg.errors.UniqueViolation:
-        raise HTTPException(409, {"code": "budget_replay_denied"}) from None
-    except (psycopg.Error, ValueError):
-        raise HTTPException(503, {"code": "budget_accounting_unavailable"}) from None
+    except psycopg.errors.UniqueViolation as exc:
+        raise RuntimeHttpError(
+            409,
+            "budget_replay_denied",
+            "Budget request nonce was already consumed",
+            error_type=type(exc).__name__,
+            stage="http.gateway_budgets.execute",
+            retryable=False,
+        ) from exc
+    except (psycopg.Error, ValueError) as exc:
+        raise RuntimeHttpError(
+            503,
+            "budget_accounting_unavailable",
+            "Budget accounting storage is temporarily unavailable",
+            error_type=type(exc).__name__,
+            stage="http.gateway_budgets.execute",
+            retryable=True,
+        ) from exc

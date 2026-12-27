@@ -7,6 +7,7 @@ import psycopg
 from fastapi import APIRouter, Header, HTTPException, Response
 
 from runtime_service.auth.platform import authenticate, authorize_thread_targets
+from runtime_service.errors import RuntimeHttpError
 from runtime_service.observability.query import (
     query_run_diagnostics,
     query_run_trace_spans,
@@ -68,10 +69,32 @@ async def execution_evidence_endpoint(
             str(thread_id),
             str(run_id),
         )
-    except (psycopg.Error, KeyError):
-        raise HTTPException(503, {"code": "execution_evidence_unavailable"}) from None
+    except psycopg.Error as exc:
+        raise RuntimeHttpError(
+            503,
+            "execution_evidence_storage_failed",
+            "Execution evidence storage is temporarily unavailable",
+            error_type=type(exc).__name__,
+            stage="http.diagnostics",
+            retryable=True,
+        ) from exc
+    except KeyError as exc:
+        raise RuntimeHttpError(
+            503,
+            "execution_evidence_schema_invalid",
+            "Execution evidence record is missing required fields",
+            error_type=type(exc).__name__,
+            stage="http.diagnostics",
+            retryable=False,
+        ) from exc
     if not result or result["graph_id"] != scope["assistant_id"]:
-        raise HTTPException(404, {"code": "execution_evidence_missing"})
+        raise RuntimeHttpError(
+            404,
+            "execution_evidence_missing",
+            "Execution evidence not found",
+            stage="http.diagnostics",
+            retryable=False,
+        )
     response.headers["Cache-Control"] = "no-store"
     return result
 

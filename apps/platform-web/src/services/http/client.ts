@@ -2,7 +2,10 @@ import axios from "axios";
 import type { AxiosError, InternalAxiosRequestConfig } from "axios";
 import { env } from "@/config/env";
 import { notifyAccessDenied } from "@/services/auth/access-events";
-import { extractPlatformHttpError } from "@/utils/http-error";
+import {
+  extractPlatformHttpError,
+  extractUpstreamMeta,
+} from "@/utils/http-error";
 import { errorRingBuffer } from "@/services/observability/error-buffer";
 import {
   getAccessToken,
@@ -156,15 +159,25 @@ function createPlatformHttpClient() {
         return Promise.reject(error);
 
       const extracted = extractPlatformHttpError(error);
+      const upstreamMeta = extractUpstreamMeta(extracted.extra);
       const headerReqId =
         (error.response?.headers?.["x-request-id"] as string | undefined) ||
         (error.response?.headers?.["x-correlation-id"] as string | undefined);
+      const headerTraceId = error.response?.headers?.["x-trace-id"] as
+        | string
+        | undefined;
       const effectiveRequestId = extracted.requestId || headerReqId;
+      const effectiveTraceId =
+        extracted.traceId || headerTraceId || upstreamMeta.upstreamTraceId;
 
       errorRingBuffer.push({
         type: "http",
         status: extracted.status ?? error.response?.status,
         requestId: effectiveRequestId,
+        traceId: effectiveTraceId,
+        upstreamStatus: upstreamMeta.upstreamStatus,
+        upstreamErrorType: upstreamMeta.upstreamErrorType,
+        upstreamStage: upstreamMeta.upstreamStage,
         url: originalRequest?.url,
         method: originalRequest?.method?.toUpperCase(),
         code: extracted.code,
@@ -172,7 +185,14 @@ function createPlatformHttpClient() {
         detail: extracted.details || extracted.extra,
       });
 
-      if (error.response?.status === 403 && typeof window !== "undefined") {
+      const isObservabilityLogsProbe = Boolean(
+        originalRequest?.url?.includes("/api/v1/observability/traces/"),
+      );
+      if (
+        error.response?.status === 403 &&
+        typeof window !== "undefined" &&
+        !isObservabilityLogsProbe
+      ) {
         notifyAccessDenied(
           originalRequest?.url || "/",
           originalRequest?.method || "GET",

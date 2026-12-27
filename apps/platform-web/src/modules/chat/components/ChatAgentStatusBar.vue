@@ -75,6 +75,41 @@ function formatError(raw: string): string {
   ) {
     return "Agent 执行未完成，可复制排障信息交由运维排查。";
   }
+  if (raw.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const msg =
+        typeof parsed.message === "string" ? parsed.message.trim() : "";
+      const errType =
+        typeof parsed.type === "string"
+          ? parsed.type.trim()
+          : typeof parsed.upstream_error_type === "string"
+            ? parsed.upstream_error_type.trim()
+            : "";
+      const stage =
+        typeof parsed.stage === "string"
+          ? parsed.stage.trim()
+          : typeof parsed.upstream_stage === "string"
+            ? parsed.upstream_stage.trim()
+            : "";
+      if (
+        msg &&
+        msg !== "Runtime execution failed" &&
+        msg !== "Runtime request failed"
+      ) {
+        return msg;
+      }
+      const hints = [
+        errType ? `类型：${errType}` : "",
+        stage ? `阶段：${stage}` : "",
+      ].filter(Boolean);
+      if (hints.length > 0) {
+        return `Agent 执行中断（${hints.join("，")}），可复制排障信息联系管理员。`;
+      }
+    } catch {
+      // ignore non-JSON payload
+    }
+  }
   if (
     raw.startsWith("runtime.execution_failed:") ||
     raw.startsWith("runtime_execution_failed:")

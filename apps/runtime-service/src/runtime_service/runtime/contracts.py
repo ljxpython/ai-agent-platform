@@ -55,10 +55,14 @@ class ModelResiliencePolicy:
                 if not isinstance(self.fallback_model_id, str):
                     raise ValueError
                 UUID(self.fallback_model_id)
-            except ValueError:
+            except ValueError as exc:
                 raise RuntimeResolutionError(
-                    "runtime.model.invalid_resilience"
-                ) from None
+                    "runtime.model.invalid_resilience",
+                    "fallback_model_id",
+                    stage="runtime.contracts",
+                    message="fallback_model_id must be a valid UUID",
+                    safe_public=True,
+                ) from exc
 
     @classmethod
     def from_payload(cls, payload: object) -> "ModelResiliencePolicy":

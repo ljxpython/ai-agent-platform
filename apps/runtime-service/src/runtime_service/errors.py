@@ -1,15 +1,77 @@
 """Stable Runtime errors without sensitive payloads."""
 
+from __future__ import annotations
+
+from typing import Any
+
+
+def http_error_detail(
+    code: str,
+    message: str,
+    *,
+    safe_public: bool = True,
+    error_type: str | None = None,
+    stage: str | None = None,
+    retryable: bool | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "code": code,
+        "message": message,
+        "safe_public": bool(safe_public),
+    }
+    if error_type:
+        payload["error_type"] = error_type
+    if stage:
+        payload["stage"] = stage
+    if retryable is not None:
+        payload["retryable"] = bool(retryable)
+    return payload
+
+
+class RuntimeHttpError(RuntimeError):
+    """Self-describing HTTP error logged and serialized centrally by webapp.py."""
+
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        message: str,
+        *,
+        safe_public: bool = True,
+        error_type: str | None = None,
+        stage: str | None = None,
+        retryable: bool | None = None,
+    ) -> None:
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+        self.safe_public = safe_public
+        self.error_type = error_type
+        self.stage = stage
+        self.retryable = retryable
+        super().__init__(f"{code}: {message}" if message else code)
+
 
 class RuntimeErrorBase(ValueError):
-    """Base error carrying only a stable code and optional field name."""
+    """Base error carrying only a stable code and optional safe metadata."""
 
-    def __init__(self, code: str, field: str | None = None) -> None:
+    def __init__(
+        self,
+        code: str,
+        field: str | None = None,
+        *,
+        message: str | None = None,
+        stage: str | None = None,
+        safe_public: bool = False,
+    ) -> None:
         self.code = code
         self.field = field
         self.model_error_code: str | None = None
-        message = f"{code}: {field}" if field else code
-        super().__init__(message)
+        self.public_message = message
+        self.stage = stage
+        self.safe_public = safe_public
+        display = message or (f"{code}: {field}" if field else code)
+        super().__init__(display)
 
 
 class RuntimeResolutionError(RuntimeErrorBase):

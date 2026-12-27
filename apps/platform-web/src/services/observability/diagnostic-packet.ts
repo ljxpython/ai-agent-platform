@@ -18,6 +18,15 @@ export interface DiagnosticContext {
   routePath?: string;
   traceId?: string;
   traceUrl?: string;
+  upstreamStatus?: number;
+  upstreamErrorType?: string;
+  upstreamStage?: string;
+  traceLogs?: Array<{
+    timestamp?: string;
+    service?: string;
+    level?: string;
+    summary?: string;
+  }>;
   backendDiagnostics?: Record<string, unknown> | null;
 }
 
@@ -249,7 +258,32 @@ export function generateDiagnosticMarkdown(
   const traceObj = backendDiag?.trace as Record<string, unknown> | undefined;
 
   const traceId =
-    context.traceId || (traceObj?.trace_id as string) || undefined;
+    context.traceId ||
+    (traceObj?.trace_id as string) ||
+    relatedRecord?.traceId ||
+    undefined;
+  const upstreamStatus =
+    context.upstreamStatus ?? relatedRecord?.upstreamStatus;
+  const upstreamErrorType =
+    context.upstreamErrorType || relatedRecord?.upstreamErrorType;
+  const upstreamStage = context.upstreamStage || relatedRecord?.upstreamStage;
+  const traceLogsSection =
+    context.traceLogs && context.traceLogs.length > 0
+      ? `- **关联服务端日志（最近 ${Math.min(5, context.traceLogs.length)} 条脱敏摘要）**:\n${context.traceLogs
+          .slice(-5)
+          .map(
+            (l) =>
+              `  - [${(l.level || "info").toUpperCase()}] \`${l.service || "unknown"}\` ${l.timestamp || ""}: ${sanitizeDiagnosticText(l.summary || "")}`,
+          )
+          .join("\n")}\n`
+      : "";
+  const upstreamMetaLine = [
+    upstreamStatus ? `Upstream HTTP: \`${upstreamStatus}\`` : "",
+    upstreamErrorType ? `Error Type: \`${upstreamErrorType}\`` : "",
+    upstreamStage ? `Stage: \`${upstreamStage}\`` : "",
+  ]
+    .filter(Boolean)
+    .join(" | ");
   const traceUrl = context.traceUrl;
   const executionRequestId =
     (correlation?.execution_request_id as string) ||
@@ -331,8 +365,8 @@ ${tracingSection}- **错误概况**:
   - 诊断资料状态: ${String(backendDiag?.availability || "未知")}；不可用原因: ${String(backendDiag?.unavailable_reason || "无/未知")}（只描述资料，不代表业务根因）
   - 原始错误: ${sanitizeDiagnosticText(rawErrMsg || "未捕获明确错误信息")}
   - 机器代码: \`${reasonDetails.reasonCode}\`
-${relatedRecord ? `  - 已关联请求记录: ${relatedRecord.type.toUpperCase()} ${relatedRecord.status ? `[${relatedRecord.status}] ` : ""}${relatedRecord.code ? `[Code: ${relatedRecord.code}] ` : ""}${sanitizeDiagnosticText(relatedRecord.message)}\n` : ""}\
-- **初步分类与恢复建议（待诊断证据确认）**:
+${upstreamMetaLine ? `  - 上游元数据: ${upstreamMetaLine}\n` : ""}${relatedRecord ? `  - 已关联请求记录: ${relatedRecord.type.toUpperCase()} ${relatedRecord.status ? `[${relatedRecord.status}] ` : ""}${relatedRecord.code ? `[Code: ${relatedRecord.code}] ` : ""}${sanitizeDiagnosticText(relatedRecord.message)}\n` : ""}\
+${traceLogsSection}- **初步分类与恢复建议（待诊断证据确认）**:
   - 初步分类: ${completed ? "运行最终成功；上述错误可能是已恢复的中间过程，不能据此判断最终失败。" : reasonDetails.reasonText}
   - 操作建议: ${completed ? "先核对最终回答和重试结果；若页面仍报错，请保留请求编号交给支持人员核对。" : reasonDetails.followUp}
 ${

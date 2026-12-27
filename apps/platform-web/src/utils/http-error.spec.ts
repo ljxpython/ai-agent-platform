@@ -87,4 +87,32 @@ describe("platform HTTP errors", () => {
       ).cancelled,
     ).toBe(true);
   });
+
+  it("extracts x-trace-id header and structured upstream metadata", () => {
+    const traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+    const err = extractPlatformHttpError(
+      new AxiosError("Bad Gateway", "ERR_BAD_RESPONSE", {}, undefined, {
+        status: 502,
+        data: {
+          error: {
+            code: "runtime_internal_error",
+            message: "Runtime request failed",
+            extra: {
+              upstream_status_code: 500,
+              upstream_error_type: "KeyError",
+              upstream_stage: "http.unhandled",
+              retryable: false,
+            },
+          },
+          request_id: "req-502",
+        },
+        headers: { "x-trace-id": traceId },
+        config: { headers: {} as never },
+        statusText: "Bad Gateway",
+      }),
+    );
+    expect(err.traceId).toBe(traceId);
+    expect(err.extra?.upstream_error_type).toBe("KeyError");
+    expect(err.extra?.upstream_stage).toBe("http.unhandled");
+  });
 });

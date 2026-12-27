@@ -18,5 +18,9 @@ def test_privacy_http_error_keeps_fixed_contract_without_exception_details():
         "detail": {
             "code": "runtime.privacy.redaction_failed",
             "message": "隐私保护处理失败，本次模型请求未发送。",
+            "safe_public": True,
+            "error_type": "RuntimePrivacyError",
+            "stage": "http.privacy",
+            "retryable": False,
         }
     }

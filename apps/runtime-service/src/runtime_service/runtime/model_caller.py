@@ -423,9 +423,20 @@ class ResilientModelCaller:
             )
             if code is None:
                 raise
-            err = RuntimeResolutionError(code)
-            err.model_error_code = classify_exception(fb_exc)  # type: ignore[attr-defined]
-            raise err from None
+            from runtime_service.error_redaction import redact_error_text
+
+            model_err_code = classify_exception(fb_exc)
+            logger.warning(
+                "model_caller_fallback_failed code=%s model_error_code=%s "
+                "error_type=%s stage=runtime.model_call summary=%s",
+                code,
+                model_err_code,
+                type(fb_exc).__name__,
+                redact_error_text(fb_exc),
+            )
+            err = RuntimeResolutionError(code, stage="runtime.model_call")
+            err.model_error_code = model_err_code  # type: ignore[attr-defined]
+            raise err from fb_exc
         return ModelCallOutcome(
             message=msg,
             model_used="fallback",
@@ -558,9 +569,20 @@ class ResilientModelCaller:
             )
         if code is None:
             raise last_exc
-        err = RuntimeResolutionError(code)
-        err.model_error_code = classify_exception(last_exc)  # type: ignore[attr-defined]
-        raise err from None
+        from runtime_service.error_redaction import redact_error_text
+
+        model_err_code = classify_exception(last_exc)
+        logger.warning(
+            "model_caller_failed code=%s model_error_code=%s "
+            "error_type=%s stage=runtime.model_call summary=%s",
+            code,
+            model_err_code,
+            type(last_exc).__name__,
+            redact_error_text(last_exc),
+        )
+        err = RuntimeResolutionError(code, stage="runtime.model_call")
+        err.model_error_code = model_err_code  # type: ignore[attr-defined]
+        raise err from last_exc
 
     def with_response_format(
         self, response_format: Mapping[str, Any]

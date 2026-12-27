@@ -557,16 +557,48 @@ async def fetch_model_bundle(
                 response.raise_for_status()
                 payload = response.json()
     except httpx.HTTPStatusError as exc:
+        import logging
+
+        from runtime_service.error_redaction import redact_error_text
+
+        status = exc.response.status_code
         code = (
             "runtime.model.reference_denied"
-            if exc.response.status_code in {401, 403}
+            if status in {401, 403}
             else "runtime.model.initialization_failed"
         )
-        raise RuntimeResolutionError(code, "model_id") from None
-    except (httpx.HTTPError, ValueError):
+        logging.getLogger(__name__).warning(
+            "runtime_model_init_http_error model_id=%s status=%s code=%s error_type=%s",
+            model_id,
+            status,
+            code,
+            redact_error_text(type(exc).__name__, max_length=64),
+        )
         raise RuntimeResolutionError(
-            "runtime.model.initialization_failed", "model_id"
-        ) from None
+            code,
+            "model_id",
+            stage="runtime.model_init",
+            message=f"Model connection resolution failed (HTTP {status})",
+            safe_public=True,
+        ) from exc
+    except (httpx.HTTPError, ValueError) as exc:
+        import logging
+
+        from runtime_service.error_redaction import redact_error_text
+
+        logging.getLogger(__name__).warning(
+            "runtime_model_init_failed model_id=%s error_type=%s summary=%s",
+            model_id,
+            type(exc).__name__,
+            redact_error_text(exc),
+        )
+        raise RuntimeResolutionError(
+            "runtime.model.initialization_failed",
+            "model_id",
+            stage="runtime.model_init",
+            message="Model connection resolution failed",
+            safe_public=True,
+        ) from exc
     primary = _parse_connection(payload, model_id=model_id)
     if "resilience_version" not in payload and "model_resilience" not in payload:
         return ModelConnectionBundle(primary=primary)
