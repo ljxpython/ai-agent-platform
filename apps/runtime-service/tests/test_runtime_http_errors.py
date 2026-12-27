@@ -72,10 +72,18 @@ def test_unhandled_exception_keeps_type_and_stage_without_leaking_message(caplog
         "error_type": "KeyError",
         "stage": "http.unhandled",
     }
+    import json
+
     assert "secret_lookup_key_canary" not in resp.text
-    assert "secret_lookup_key_canary" in caplog.text
-    assert "11112222333344445555666677778888" in caplog.text
-    assert "req-rt-002" in caplog.text
+    record = json.loads(caplog.records[0].getMessage())
+    assert record["service"] == "runtime-service"
+    assert record["event"] == "runtime.http_error"
+    assert record["trace_id"] == "11112222333344445555666677778888"
+    assert record["request_id"] == "req-rt-002"
+    assert record["error_type"] == "KeyError"
+    assert record["error_stage"] == "http.unhandled"
+    assert "lookup_key_canary" in record["safe_error_summary"]
+    assert "secret" not in record["safe_error_summary"].lower()
 
 
 def test_projector_preserves_valid_code_error_type_and_stage():

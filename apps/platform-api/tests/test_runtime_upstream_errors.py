@@ -40,9 +40,22 @@ class RuntimeUpstreamErrorsTest(unittest.TestCase):
                     (source, public, code),
                 )
                 self.assertNotIn("secret-key", str(error.to_payload(request_id="req")))
-                log_text = " ".join(logs.output)
-                self.assertIn("/internal/test", log_text)
-                self.assertNotIn("token=hidden", log_text)
+                import json
+
+                from platform_api.modules.platform_assistant.logs import (
+                    SAFE_FIELDS,
+                    _is_safe_log_field,
+                )
+
+                raw_msg = logs.records[0].getMessage()
+                payload = json.loads(raw_msg)
+                self.assertEqual(payload["event"], "runtime.upstream_error")
+                self.assertEqual(payload["service"], "platform-api")
+                self.assertEqual(payload["code"], code)
+                self.assertTrue(set(payload) <= SAFE_FIELDS)
+                for k, v in payload.items():
+                    self.assertTrue(_is_safe_log_field(k, v), f"unsafe {k}={v!r}")
+                self.assertNotIn("token=hidden", raw_msg)
 
     def test_open_passthrough_for_unregistered_self_describing_errors(self):
         err4xx = self.make(

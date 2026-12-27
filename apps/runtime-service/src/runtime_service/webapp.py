@@ -339,6 +339,20 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
 logger = logging.getLogger(__name__)
 
 
+def _safe_log_summary(value: object) -> str:
+    import re
+
+    redacted = redact_error_text(value, max_length=200)
+    if not redacted:
+        return ""
+    cleaned = redacted.replace("[", "(").replace("]", ")")
+    cleaned = re.sub(
+        r"(?i)http://|https://|sk-|bearer|secret|password|token", "redacted", cleaned
+    )
+    cleaned = re.sub(r"[^A-Za-z0-9 _.,:;()/+-]+", " ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()[:200]
+
+
 def _log_http_error(
     request: Request,
     *,
@@ -349,6 +363,9 @@ def _log_http_error(
     cause: object = None,
     location: str | None = None,
 ) -> str:
+    import json
+    import re
+
     from runtime_service.observability.context import get_current_trace_context
 
     trace_ctx = get_current_trace_context()
@@ -358,29 +375,47 @@ def _log_http_error(
         or request.headers.get("x-trace-id")
         or "-"
     )
-    request_id = request.headers.get("x-request-id") or "-"
-    summary = redact_error_text(cause) or "-"
+    request_id = request.headers.get("x-request-id") or ""
+    project_id = request.headers.get("x-project-id") or ""
+    level_name = (
+        "error" if status_code >= 500 else "info" if status_code == 404 else "warning"
+    )
     log_fn = (
         logger.error
-        if status_code >= 500
+        if level_name == "error"
         else logger.info
-        if status_code == 404
+        if level_name == "info"
         else logger.warning
     )
-    log_fn(
-        "runtime_http_error trace_id=%s request_id=%s method=%s path=%s "
-        "status=%s code=%s stage=%s error_type=%s location=%s summary=%s",
-        trace_id,
-        request_id,
-        request.method,
+    record: dict[str, object] = {
+        "service": "runtime-service",
+        "level": level_name,
+        "event": "runtime.http_error",
+        "status_code": status_code,
+    }
+    if project_id and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", project_id):
+        record["project_id"] = project_id
+    if trace_id != "-":
+        record["trace_id"] = trace_id
+    if request_id and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", request_id):
+        record["request_id"] = request_id
+    thread_match = re.search(
+        r"/threads/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",
         request.url.path,
-        status_code,
-        redact_error_text(code, max_length=96) or "-",
-        redact_error_text(stage, max_length=64) or "-",
-        redact_error_text(error_type, max_length=64) or "-",
-        location or "-",
-        summary,
+        re.I,
     )
+    if thread_match:
+        record["thread_id"] = thread_match.group(1)
+    if code:
+        record["code"] = redact_error_text(code, max_length=96)
+    if stage:
+        record["error_stage"] = redact_error_text(stage, max_length=64)
+    if error_type:
+        record["error_type"] = redact_error_text(error_type, max_length=64)
+    summary = _safe_log_summary(cause)
+    if summary:
+        record["safe_error_summary"] = summary
+    log_fn("%s", json.dumps(record, ensure_ascii=False, separators=(",", ":")))
     return trace_id
 
 

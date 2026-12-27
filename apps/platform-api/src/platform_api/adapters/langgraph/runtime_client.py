@@ -45,6 +45,8 @@ class LangGraphRuntimeClient:
                     headers.setdefault("traceparent", ctx.request.traceparent)
                 headers.setdefault("x-request-id", ctx.request.request_id)
                 headers.setdefault("x-trace-id", ctx.request.trace_id)
+                if ctx.project and ctx.project.project_id:
+                    headers.setdefault("x-project-id", ctx.project.project_id)
         except RuntimeError:
             pass
         if self._api_key:

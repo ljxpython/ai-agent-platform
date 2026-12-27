@@ -78,6 +78,15 @@
 
 ## 四、执行记录
 
+### 2026-12-27 · `sshmy1` 生产部署与真实全链路验证（`fb9b27a0`）
+
+- 完整验证矩阵、命令输出、Trace ID 与两张浏览器截图见：[01-sshmy1-live-verification.md](implementation/01-sshmy1-live-verification.md)。
+- **已验证通过：** 三端服务 `active/running`、`NRestarts=0`；`has_PUBLIC_CODES: False`、`diagnosis_cleaner.redact_text` 复用生效；真实 `platform-api → runtime-service` 403 穿透与 `x-trace-id` 一致；直连 Loki 秒出 `runtime_http_error`；公网前端零 Console/Network 报错。
+- **实测抓到 2 个待修复发现：**
+  1. **D1（重要）：** `runtime_http_error` 与 `runtime_upstream_error` 为纯文本 `key=value` 且缺 `project_id`，已入 Loki 但被 `platform_assistant/logs.py`（`bounded_structured_project_logs_only`）过滤，导致前端弹窗/链路诊断中心暂看不到这两条错误日志（建议改为单行 JSON 并附 `project_id` 与 `SAFE_FIELDS` 字段）；
+  2. **D2（轻微）：** 不存在的 `run_id` 查 `execution-evidence` 返回 `404 langgraph_run_request_failed`。
+- **未覆盖：** 普通非管理员账号真实浏览器 `403` 弹窗截图、非 HTTPS 真机剪贴板复制、生产人为制造未捕获 `5xx`。
+
 ### 2026-12-27 · Phase 1–3 与跨服务 ASGI 契约验证
 
 - **专题 01（脱敏器）：** `runtime-service` `5 passed (1.28s)`、`platform-api` `5 passed (0.05s)`。

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import logging
 import math
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -42,16 +44,36 @@ _PUBLIC_MESSAGES = {
 }
 
 
-def _current_correlation_ids() -> tuple[str | None, str | None]:
+_THREAD_PATH_RE = re.compile(
+    r"/threads/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", re.I
+)
+_SAFE_LOG_DISALLOWED_RE = re.compile(
+    r"(?i)http://|https://|sk-|bearer|secret|password|token"
+)
+
+
+def _safe_log_summary(value: Any) -> str:
+    redacted = redact_error_text(value, max_length=200)
+    if not redacted:
+        return ""
+    cleaned = redacted.replace("[", "(").replace("]", ")")
+    cleaned = _SAFE_LOG_DISALLOWED_RE.sub("redacted", cleaned)
+    cleaned = re.sub(r"[^A-Za-z0-9 _.,:;()/+-]+", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned[:200]
+
+
+def _current_correlation_context() -> tuple[str | None, str | None, str | None]:
     try:
         from platform_api.core.context import get_current_request_context
 
         ctx = get_current_request_context()
         if ctx and ctx.request:
-            return ctx.request.request_id, ctx.request.trace_id
+            project_id = ctx.project.project_id if ctx.project else None
+            return ctx.request.request_id, ctx.request.trace_id, project_id
     except RuntimeError:
         pass
-    return None, None
+    return None, None, None
 
 
 def _log_upstream_error(
@@ -65,28 +87,40 @@ def _log_upstream_error(
     upstream_trace_id: str | None = None,
     raw_summary: Any = None,
 ) -> None:
-    req_id, trace_id = _current_correlation_ids()
+    req_id, trace_id, project_id = _current_correlation_context()
     clean_path = (
         upstream_path.split("?", 1)[0] if isinstance(upstream_path, str) else None
     )
-    log_fn = (
-        logger.error if (status_code is None or status_code >= 500) else logger.warning
-    )
-    log_fn(
-        "runtime_upstream_error request_id=%s trace_id=%s upstream_trace_id=%s "
-        "path=%s upstream_status=%s upstream_code=%s public_code=%s "
-        "error_type=%s stage=%s summary=%s",
-        req_id or "-",
-        trace_id or "-",
-        upstream_trace_id or "-",
-        clean_path or "-",
-        status_code if status_code is not None else "-",
-        redact_error_text(upstream_code, max_length=96) or "-",
-        public_code,
-        upstream_error_type or "-",
-        upstream_stage or "-",
-        redact_error_text(raw_summary) or "-",
-    )
+    thread_match = _THREAD_PATH_RE.search(clean_path or "")
+    level_name = "error" if (status_code is None or status_code >= 500) else "warning"
+    log_fn = logger.error if level_name == "error" else logger.warning
+    record: dict[str, Any] = {
+        "service": "platform-api",
+        "level": level_name,
+        "event": "runtime.upstream_error",
+        "code": public_code,
+    }
+    if project_id:
+        record["project_id"] = project_id
+    if trace_id or upstream_trace_id:
+        record["trace_id"] = trace_id or upstream_trace_id
+    if req_id:
+        record["request_id"] = req_id
+    if thread_match:
+        record["thread_id"] = thread_match.group(1)
+    if status_code is not None:
+        record["status_code"] = status_code
+    clean_upstream_code = valid_error_code(upstream_code)
+    if clean_upstream_code:
+        record["error_code"] = clean_upstream_code
+    if upstream_error_type:
+        record["error_type"] = upstream_error_type
+    if upstream_stage:
+        record["error_stage"] = upstream_stage
+    summary = _safe_log_summary(raw_summary)
+    if summary:
+        record["safe_error_summary"] = summary
+    log_fn("%s", json.dumps(record, ensure_ascii=False, separators=(",", ":")))
 
 
 def _log_transport_error(

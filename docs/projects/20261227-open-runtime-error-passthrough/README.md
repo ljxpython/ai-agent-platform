@@ -5,7 +5,7 @@
 - **启动日期：** 2026-12-27
 - **级别：** 治理改动（调整跨服务 HTTP 与 SSE 错误契约、安全脱敏边界及排障呈现）
 - **模板类型：** 多专题模板（原标准模板 `plan.md` / `tasks.md` / `verification.md` 已于 2026-12-27 按用户要求升级废弃，不再维护两套活跃状态）
-- **总体状态：** 主体已完成（专题 01–04、06 done，专题 05 partial；已完成 Ponytail 瘦身与脱敏去重，净削减 11 个文件 / 420 行，三端单测、前端构建及跨服务 ASGI 穿透全绿，仅真实隔离栈 Loki/浏览器 Final 验收与经验沉淀待确认）
+- **总体状态：** 已部署 `sshmy1`（`fb9b27a0`）并完成首轮真机 API + Loki + `/browser-skill` 验证（见[线上验证报告](implementation/01-sshmy1-live-verification.md)）；实测抓出 **D1**（`runtime_http_error`/`runtime_upstream_error` 需改为带 `project_id` 的单行 JSON 才能穿过 `logs.py` 在弹窗直接显示），待修复复验。
 - **影响服务：** `runtime-service`、`platform-api`、`platform-web`
 - **关联规范：** [error-envelope.md](../../standards/error-envelope.md)、[sse-event.md](../../standards/sse-event.md)、[trace-propagation.md](../../standards/trace-propagation.md)
 
